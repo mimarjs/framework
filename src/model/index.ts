@@ -33,6 +33,7 @@ export {
     type SimplePaginatorInit,
 } from '../pagination/index.ts'
 export { type ColumnDescription, describeModel, type ModelDescription, type RelationDescription } from './describe.ts'
+export { compareModel, compareModels, type Drift } from './drift.ts'
 export {
     InvalidModelValueError,
     ModelDefinitionError,

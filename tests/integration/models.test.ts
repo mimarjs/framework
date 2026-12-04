@@ -120,7 +120,10 @@ describe('models in an application', () => {
             ['Post', 'User'],
         )
         assert.ok(instance.app.discovered.includes('model Post (app/models/post.ts)'))
-        ;(await instance.command('migrate')).assertSuccessful()
+        const migrated = await instance.command('migrate')
+        migrated.assertSuccessful()
+        assert.equal(migrated.errorOutput, '', 'no warning: the models match their tables')
+        ;(await instance.command('model:check')).assertSuccessful().assertOutputContains('The 2 models match their tables.')
         const result = await instance.command('posts:demo')
         result.assertSuccessful()
         assert.deepEqual(JSON.parse(result.output), { headline: 'HELLO', votes: 2, instance: true })
@@ -186,6 +189,32 @@ describe('models in an application', () => {
         ;(await instance.command('model:show Comment'))
             .assertExitCode(1)
             .assertErrorOutputContains('No model is named "Comment". The models are: Post, User.')
+    })
+
+    test('model:check names each difference between a model and its table, and migrate warns about it', async () => {
+        const root = skeleton({
+            'app/models/user.ts': user,
+            'app/models/post.ts': post.replace(
+                '    title: column.string(),\n',
+                '    title: column.string(),\n    summary: column.text().nullable(),\n',
+            ),
+            'database/migrations/2026_01_01_000000_create_users_and_posts.ts': migration,
+        })
+        const instance = await boot(root)
+        ;(await instance.command('model:check'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('Post: the table "posts" does not exist. Create it in a migration, or name the model\'s table.')
+            .assertErrorOutputContains('User: the table "users" does not exist.')
+            .assertOutputContains('2 differences between the models and the database.')
+        const missing = 'Post.summary: the table "posts" has no column "summary".'
+        ;(await instance.command('migrate')).assertSuccessful().assertErrorOutputContains(missing)
+        ;(await instance.command('model:check'))
+            .assertExitCode(1)
+            .assertErrorOutputContains(missing)
+            .assertOutputContains('1 difference between the models and the database.')
+        const json = await instance.command('model:check --json')
+        json.assertExitCode(1)
+        assert.deepEqual(JSON.parse(json.output), [{ model: 'Post', table: 'posts', property: 'summary', message: missing }])
     })
 
     test('a model problem, and a file that declares no model, stop the application at boot', async () => {

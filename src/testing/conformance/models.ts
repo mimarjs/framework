@@ -11,6 +11,7 @@ import { formatJson, formatText, redact } from '../../log/index.ts'
 import { anyone, input, v, ValidationError } from '../../validation/index.ts'
 import {
     column,
+    compareModels,
     InvalidModelValueError,
     Model,
     type ModelHooks,
@@ -742,6 +743,56 @@ export function testModels(name: string, options: ConformanceDatabase): void {
             assert.throws(() => v.string().unique(Author, 'password'), {
                 code: 'E_INVALID_MODEL_VALUE',
                 message: 'unique() compares stored values, and Author.password is hidden (hashed or encrypted).',
+            })
+        })
+
+        test('the models match their tables, and each difference from a table is named', async () => {
+            class Drifted extends Model('model_drifted', {
+                id: column.id(),
+                title: column.string(),
+                note: column.string().nullable(),
+                views: column.integer(),
+                flag: column.boolean(),
+            }) {}
+            class Ghost extends Model('model_ghosts', { id: column.id() }) {}
+            await unit(async () => {
+                assert.deepEqual(await compareModels([Author, Article, Badge, LabelledBadge]), [])
+                await schema.dropIfExists('model_drifted')
+                await schema.create('model_drifted', (table) => {
+                    table.id()
+                    table.string('note')
+                    table.integer('views').nullable()
+                    table.string('flag')
+                })
+                try {
+                    const drift = await compareModels([Drifted, Ghost])
+                    assert.deepEqual(
+                        drift.map(({ model, table, property }) => `${model} ${table} ${property}`),
+                        [
+                            'Drifted model_drifted title',
+                            'Drifted model_drifted note',
+                            'Drifted model_drifted views',
+                            'Drifted model_drifted flag',
+                            'Ghost model_ghosts null',
+                        ],
+                    )
+                    assert.deepEqual(
+                        drift.map((difference) => difference.message),
+                        [
+                            'Drifted.title: the table "model_drifted" has no column "title".',
+                            'Drifted.note is nullable() in the model, and the column "note" is NOT NULL: writing null fails.',
+                            'Drifted.views is not nullable in the model, and the column "views" accepts NULL: a null read from it breaks the type. Add .nullable(), or make the column NOT NULL.',
+                            drift[3]?.message,
+                            'Ghost: the table "model_ghosts" does not exist. Create it in a migration, or name the model\'s table.',
+                        ],
+                    )
+                    assert.match(
+                        drift[3]?.message ?? '',
+                        /^Drifted\.flag is declared column\.boolean\(\), which reads a boolean, and the column "flag" is \S.*\.$/,
+                    )
+                } finally {
+                    await schema.dropIfExists('model_drifted')
+                }
             })
         })
 

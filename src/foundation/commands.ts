@@ -1,4 +1,4 @@
-// The built-in commands of this version: list, help, serve, about, route:list, model:show, env, key:generate, eval,
+// The built-in commands of this version: list, help, serve, about, route:list, model:show, model:check, env, key:generate, eval,
 // docs, down, up, the database commands and the make: generators.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -9,7 +9,7 @@ import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { generateKey } from '../crypt/index.ts'
 import { log } from '../log/index.ts'
-import { describeModel, displayName } from '../model/index.ts'
+import { compareModels, describeModel, displayName } from '../model/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { studly } from '../str/index.ts'
 import { now } from '../time/index.ts'
@@ -334,6 +334,33 @@ const up = defineCommand({
     },
 })
 
+const modelCheck = defineCommand({
+    name: 'model:check',
+    description: "Compare each model's columns with its table: missing columns, nullability, types. Fails on a difference.",
+    flags: { json: flag.boolean('Write JSON, for tools and agents.') },
+    async run({ flags, io }) {
+        const models = app().models
+        const drift = await compareModels(models)
+        if (flags.json) {
+            io.json(drift)
+            return drift.length === 0 ? 0 : 1
+        }
+        if (models.length === 0) {
+            io.info('This application has no models.')
+            return 0
+        }
+        if (drift.length === 0) {
+            io.success(`${models.length === 1 ? 'The model matches its table' : `The ${models.length} models match their tables`}.`)
+            return 0
+        }
+        for (const difference of drift) io.error(difference.message)
+        io.line(
+            `${drift.length} difference${drift.length === 1 ? '' : 's'} between the models and the database. The models are the source of the types: change the table in a migration, or the model.`,
+        )
+        return 1
+    },
+})
+
 export const builtInCommands = Object.freeze([
     list,
     help,
@@ -341,6 +368,7 @@ export const builtInCommands = Object.freeze([
     about,
     routeList,
     modelShow,
+    modelCheck,
     environment,
     keyGenerate,
     evaluate,

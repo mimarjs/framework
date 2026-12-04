@@ -14,6 +14,7 @@ import {
     type MigrationState,
     Migrator,
 } from '../migrations/index.ts'
+import { compareModels } from '../model/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Application } from './application.ts'
 
@@ -148,6 +149,15 @@ async function runMigrations(io: Io, migrator: Migrator, work: () => Promise<Mig
     return 0
 }
 
+/** In `local` and `testing`, after migrating the default connection: a warning for each model that differs from its table. */
+async function warnDrift(io: Io, app: Application, connection: string | undefined): Promise<void> {
+    if (app.environment !== 'local' && app.environment !== 'testing') return
+    const manager = app.resolve(DatabaseManager)
+    if (connection !== undefined && connection !== manager.defaultName) return
+    if (app.models.length === 0) return
+    for (const difference of await compareModels(app.models)) io.warn(difference.message)
+}
+
 const connectionFlag = () => flag.string('The connection to use. Default: the default connection.').optional()
 
 const migrate = defineCommand({
@@ -160,7 +170,9 @@ const migrate = defineCommand({
     async run({ flags, io }) {
         if (!(await io.confirmInProduction('This changes the database schema.'))) return 1
         const { app, migrator } = migratorFor('migrate', flags.connection)
-        return runMigrations(io, migrator, () => migrator.migrate(printer(io, app)))
+        const code = await runMigrations(io, migrator, () => migrator.migrate(printer(io, app)))
+        if (code === 0) await warnDrift(io, app, flags.connection)
+        return code
     },
 })
 
@@ -174,7 +186,9 @@ const fresh = defineCommand({
     async run({ flags, io }) {
         if (!(await io.confirmInProduction('This drops every table of the database.'))) return 1
         const { app, migrator } = migratorFor('migrate:fresh', flags.connection)
-        return runMigrations(io, migrator, () => migrator.fresh(printer(io, app)))
+        const code = await runMigrations(io, migrator, () => migrator.fresh(printer(io, app)))
+        if (code === 0) await warnDrift(io, app, flags.connection)
+        return code
     },
 })
 
