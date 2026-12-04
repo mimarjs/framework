@@ -1,7 +1,7 @@
-// The make:* generators. Each writes one file from a stub in ./stubs and follows the same rules: it never replaces a
-// file unless given --force, never edits another file, and prints the exact lines to add where a second file must
-// change. Names are normalized: the file name in kebab case, the export in camel case (a class-like value, such as a
-// provider, in Pascal case), whatever case the name was typed in.
+// The make:* generators. Each writes one file from a stub in ./stubs (make:model --migration two) and follows the
+// same rules: it never replaces a file unless given --force, never edits another file, and prints the exact lines to
+// add where a second file must change. Names are normalized: the file name in kebab case, the export in camel case (a
+// class-like value, such as a provider or a model, in Pascal case), whatever case the name was typed in.
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { arg, defineCommand, flag, type Io } from '../console/index.ts'
@@ -10,7 +10,7 @@ import { currentApplication } from '../scope/index.ts'
 import { camel, kebab, snake, studly } from '../str/index.ts'
 import type { Application } from './application.ts'
 import { type HandlerStub, handlerStub } from './stubs/handler.ts'
-import { commandStub, middlewareStub, migrationStub, providerStub, testStub } from './stubs/others.ts'
+import { commandStub, middlewareStub, migrationStub, modelStub, providerStub, testStub } from './stubs/others.ts'
 
 function app(): Application {
     return currentApplication('a make: command') as Application
@@ -284,18 +284,70 @@ const makeMigration = defineCommand({
                       : guess !== null
                         ? migrationStub(guess)
                         : migrationStub({ kind: 'blank' })
-            const now = application.clock.now().toZonedDateTimeISO(application.timeZone)
-            const pad = (value: number, length = 2) => String(value).padStart(length, '0')
-            const stamp = `${pad(now.year, 4)}_${pad(now.month)}_${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}`
-            const file = `${folder.replace(/\/+$/, '')}/${stamp}_${name}.ts`
-            if (existsSync(application.path(...file.split('/')))) {
-                throw new Refusal(`${file} already exists: a migration of that name was made this second. Run make:migration again.`)
-            }
-            const created = write(file, stub, false)
-            io.line(`Created ${created}`)
+            io.line(`Created ${write(migrationFile(application, folder, name), stub, false)}`)
             io.line('Run it: mimar migrate')
         })
     },
 })
 
-export const generators = Object.freeze([makeHandler, makeMiddleware, makeCommand, makeProvider, makeTest, makeMigration])
+/** The path of a new migration, named after the current second so that it runs after the others. */
+function migrationFile(application: Application, folder: string, name: string): string {
+    const now = application.clock.now().toZonedDateTimeISO(application.timeZone)
+    const pad = (value: number, length = 2) => String(value).padStart(length, '0')
+    const stamp = `${pad(now.year, 4)}_${pad(now.month)}_${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}`
+    const file = `${folder.replace(/\/+$/, '')}/${stamp}_${name}.ts`
+    if (existsSync(application.path(...file.split('/')))) {
+        throw new Refusal(`${file} already exists: a migration of that name was made this second. Run the command again.`)
+    }
+    return file
+}
+
+const makeModel = defineCommand({
+    name: 'make:model',
+    description: 'Create a model in app/models. Its table is the name in snake case plus s (blog_posts), unless --table names it.',
+    args: { name: arg.string('The model, as its class is named: Post, BlogPost, blog-post.') },
+    flags: {
+        table: flag.string('The table (instead of the name in snake case plus s).').optional(),
+        migration: flag.boolean('Also create the migration that creates the table.'),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const application = app()
+            const name = parseName(args.name.replace(/\.ts$/, ''), { example: 'make:model BlogPost' })
+            const base = name.parts[0]!
+            const exported = identifier(studly(base), ['Model'])
+            const table = flags.table ?? `${snake(base)}s`
+            if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table)) throw new Refusal(`"${table}" is not a table name. Use letters, digits and _.`)
+            const migrations = application.migrationsFolder
+            if (flags.migration && migrations === false) {
+                throw new Refusal(
+                    'Migrations are not discovered in this application (withDiscovery({ migrations: false })), so --migration would write one that never runs.',
+                )
+            }
+            const migration =
+                flags.migration && migrations !== false
+                    ? migrationFile(application, migrations, `create_${table.toLowerCase()}_table`)
+                    : undefined
+            const folder = (application.modelsFolder || 'app/models').replace(/\/+$/, '')
+            const created = write(`${[folder, ...name.folders, base].join('/')}.ts`, modelStub({ name: exported, table }), flags.force)
+            io.line(`Created ${created}`)
+            io.line(
+                flags.table === undefined
+                    ? `Its table is ${table}: the name in snake case, plus s. Pass --table to name another.`
+                    : `Its table is ${table}.`,
+            )
+            if (application.modelsFolder === false) {
+                io.line(
+                    'Models are not discovered in this application, so the boot checks will not see it until it is added with app.add().',
+                )
+            }
+            if (migration !== undefined) {
+                io.line(`Created ${write(migration, migrationStub({ kind: 'create', table }), false)}`)
+                io.line('Run it: mimar migrate')
+            } else io.line(`Create the table: mimar make:migration create_${table.toLowerCase()}_table`)
+        })
+    },
+})
+
+export const generators = Object.freeze([makeHandler, makeMiddleware, makeCommand, makeProvider, makeTest, makeMigration, makeModel])

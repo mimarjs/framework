@@ -91,6 +91,10 @@ export declare class Application implements ScopeApplication, Services {
     get discovered(): readonly string[];
     /** The models found at boot, in the order of their files. */
     get models(): readonly RuntimeModel[];
+    /** Where a model was found: its file (`app/models/post.ts`), or `app.add()`. */
+    modelSource(model: RuntimeModel): string | undefined;
+    /** The application's models folder, relative to its root, or false when discovery of models is off. */
+    get modelsFolder(): string | false;
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
     get migrationsFolder(): string | false;
     /** The migrations of the application and its packages, in the order they run. Found at boot; imported only to run. */

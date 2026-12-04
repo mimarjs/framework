@@ -82,3 +82,13 @@ ${body}
 })
 `
 }
+
+export function modelStub(stub: { readonly name: string; readonly table: string }): string {
+    return `import { column, Model } from 'mimar/model'
+
+export class ${stub.name} extends Model('${stub.table}', {
+    id: column.id(),
+    ...column.timestamps(),
+}) {}
+`
+}

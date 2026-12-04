@@ -1,5 +1,5 @@
-// The built-in commands of this version: list, help, serve, about, route:list, env, key:generate, eval, docs, down, up,
-// the database commands and the make: generators.
+// The built-in commands of this version: list, help, serve, about, route:list, model:show, env, key:generate, eval,
+// docs, down, up, the database commands and the make: generators.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -9,7 +9,9 @@ import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { generateKey } from '../crypt/index.ts'
 import { log } from '../log/index.ts'
+import { describeModel, displayName } from '../model/index.ts'
 import { currentApplication } from '../scope/index.ts'
+import { studly } from '../str/index.ts'
 import { now } from '../time/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
 import { databaseCommands } from './database-commands.ts'
@@ -153,6 +155,64 @@ const routeList = defineCommand({
     },
 })
 
+const modelShow = defineCommand({
+    name: 'model:show',
+    description: 'Describe a model: its table, columns, relationships and hooks.',
+    args: { model: arg.string('The model, by class or table: Post, blog-post, posts.') },
+    flags: { json: flag.boolean('Write JSON, for tools and agents.') },
+    run({ args, flags, io }) {
+        const application = app()
+        const models = application.models
+        const model = models.find((candidate) => displayName(candidate) === studly(args.model) || candidate.table === args.model)
+        if (model === undefined) {
+            io.error(
+                models.length === 0
+                    ? 'This application has no models. Create one: mimar make:model Post'
+                    : `No model is named "${args.model}". The models are: ${models.map(displayName).join(', ')}.`,
+            )
+            return 1
+        }
+        const description = { ...describeModel(model), file: application.modelSource(model) ?? null }
+        if (flags.json) {
+            io.json(description)
+            return
+        }
+        io.table(
+            [description.name, ''],
+            [
+                ['Table', description.table],
+                ['Primary key', description.primaryKey],
+                ['File', description.file ?? ''],
+                ['Hooks', description.hooks.length === 0 ? 'none' : description.hooks.join(', ')],
+            ],
+        )
+        io.newLine()
+        io.table(
+            ['Property', 'Column', 'Type', 'Modifiers'],
+            description.columns.map((column) => [
+                column.property,
+                column.column,
+                column.type,
+                [
+                    column.nullable && 'nullable',
+                    column.default && 'default',
+                    column.hidden && 'hidden',
+                    column.generated !== null && `generated (${column.generated})`,
+                ]
+                    .filter(Boolean)
+                    .join(', '),
+            ]),
+        )
+        if (description.relations.length > 0) {
+            io.newLine()
+            io.table(
+                ['Relationship', 'Kind', 'Model', 'Keys'],
+                description.relations.map((relation) => [relation.name, relation.kind, relation.related, relation.keys]),
+            )
+        }
+    },
+})
+
 const environment = defineCommand({
     name: 'env',
     description: 'Print the current environment (APP_ENV).',
@@ -280,6 +340,7 @@ export const builtInCommands = Object.freeze([
     serve,
     about,
     routeList,
+    modelShow,
     environment,
     keyGenerate,
     evaluate,

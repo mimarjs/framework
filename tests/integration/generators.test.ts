@@ -189,6 +189,52 @@ describe('make:*', () => {
         await instance.app.close()
     })
 
+    test('make:model writes a model whose table is the name in snake case plus s, and with --migration its migration', async () => {
+        const root = skeleton()
+        const instance = await generatorApp(root)
+        const result = await instance.command('make:model BlogPost --migration')
+        result.assertSuccessful()
+        const lines = result.output.split('\n')
+        assert.deepEqual(lines.slice(0, 2), [
+            'Created app/models/blog-post.ts',
+            'Its table is blog_posts: the name in snake case, plus s. Pass --table to name another.',
+        ])
+        assert.match(lines[2]!, /^Created database\/migrations\/\d{4}_\d{2}_\d{2}_\d{6}_create_blog_posts_table\.ts$/)
+        assert.equal(lines[3], 'Run it: mimar migrate')
+        assert.equal(
+            readFileSync(join(root, 'app/models/blog-post.ts'), 'utf8'),
+            [
+                "import { column, Model } from 'mimar/model'",
+                '',
+                "export class BlogPost extends Model('blog_posts', {",
+                '    id: column.id(),',
+                '    ...column.timestamps(),',
+                '}) {}',
+                '',
+            ].join('\n'),
+        )
+        assert.match(readFileSync(join(root, lines[2]!.slice('Created '.length)), 'utf8'), /schema\.create\('blog_posts', \(table\) => \{/)
+        ;(await instance.command('make:model admin/audit-log --table=audit_trail'))
+            .assertSuccessful()
+            .assertOutputContains('Created app/models/admin/audit-log.ts')
+            .assertOutputContains('Its table is audit_trail.')
+            .assertOutputContains('Create the table: mimar make:migration create_audit_trail_table')
+        assert.match(
+            readFileSync(join(root, 'app/models/admin/audit-log.ts'), 'utf8'),
+            /export class AuditLog extends Model\('audit_trail', \{/,
+        )
+        ;(await instance.command('make:model BlogPost'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('app/models/blog-post.ts already exists. Pass --force to replace it.')
+        ;(await instance.command('make:model model'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('The name gives the export "Model", which the file itself imports. Choose another name.')
+        ;(await instance.command('make:model Post --table=posts;drop'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('"posts;drop" is not a table name. Use letters, digits and _.')
+        await instance.app.close()
+    })
+
     test('the generated files pass tsc and Biome once the printed lines are added, and the application runs them', async () => {
         const root = skeleton()
         const instance = await generatorApp(root)
@@ -210,6 +256,7 @@ describe('make:*', () => {
         await run('make:command send-emails')
         await run('make:test posts')
         await run('make:test money --unit')
+        await run('make:model blog-post --migration')
         await instance.app.close()
 
         const routeFile = (lines: string[], extra: string[] = []) => {
@@ -250,9 +297,14 @@ describe('make:*', () => {
             { encoding: 'utf8' },
         )
         assert.equal(tsc.status, 0, `tsc found errors in the generated application:\n${tsc.stdout}${tsc.stderr}`)
-        const generated = ['app/http', 'app/console', 'app/providers/billing-service-provider.ts', 'tests/feature', 'tests/unit'].map(
-            (path) => join(root, path),
-        )
+        const generated = [
+            'app/http',
+            'app/console',
+            'app/models',
+            'app/providers/billing-service-provider.ts',
+            'tests/feature',
+            'tests/unit',
+        ].map((path) => join(root, path))
         const biome = spawnSync(
             process.execPath,
             [
@@ -282,6 +334,8 @@ describe('make:*', () => {
         ;(await served.get('/api/status')).assertOk().assertExactJson({})
         ;(await served.command('app:send-emails')).assertSuccessful().assertOutputContains('Done.')
         assert.ok(app.providers.some((provider) => provider.name === 'billing'))
+        ;(await served.command('migrate')).assertSuccessful().assertOutputContains('create_blog_posts_table')
+        ;(await served.command('model:show BlogPost')).assertSuccessful().assertOutputContains('Table        blog_posts')
         await served.app.close()
     })
 })

@@ -7,6 +7,7 @@ import {
     belongsToMany,
     checkModels,
     column,
+    describeModel,
     hasMany,
     hasOne,
     isModel,
@@ -83,6 +84,59 @@ describe('model declarations', () => {
         assert.equal(relations.user?.kind, 'belongsTo')
         assert.equal(relationsOf(Post as unknown as RuntimeModel), relations, 'the same object, read once')
         assert.deepEqual(relationsOf(Tag as unknown as RuntimeModel), {})
+    })
+
+    test('a description gives each column its type and modifiers, and each relationship the columns it joins on', () => {
+        const user = describeModel(User as unknown as RuntimeModel)
+        assert.deepEqual(user.relations, [
+            { name: 'posts', kind: 'hasMany', related: 'Post', keys: 'posts.user_id = users.id' },
+            { name: 'profile', kind: 'hasOne', related: 'Profile', keys: 'profiles.user_id = users.id' },
+        ])
+        assert.deepEqual(user.columns[2], {
+            property: 'password',
+            column: 'password',
+            type: 'password',
+            nullable: false,
+            default: false,
+            hidden: true,
+            generated: null,
+        })
+        const post = describeModel(Post as unknown as RuntimeModel)
+        assert.deepEqual(post.relations[1], {
+            name: 'tags',
+            kind: 'belongsToMany',
+            related: 'Tag',
+            keys: 'posts.id = posts_tags.post_id, posts_tags.tag_id = tags.id',
+        })
+        assert.deepEqual(
+            post.columns.map((column) => [column.column, column.nullable]),
+            [
+                ['id', false],
+                ['user_id', false],
+                ['title', false],
+                ['published_at', true],
+                ['old_title', false],
+            ],
+        )
+        class Item extends Model('items', {
+            id: column.uuid().generated(),
+            state: column.enum(['open', 'closed']),
+            embedding: column.vector(3),
+            total: column.bigint().asBigInt(),
+        }) {
+            static override primaryKey = 'id'
+        }
+        const item = describeModel(Item as unknown as RuntimeModel)
+        assert.deepEqual(
+            item.columns.map((column) => [column.type, column.generated]),
+            [
+                ['uuid', 'uuid'],
+                ['enum(open, closed)', null],
+                ['vector(3)', null],
+                ['bigint (as bigint)', null],
+            ],
+        )
+        assert.deepEqual(item.hooks, [])
     })
 
     test('Model() refuses what is not a table and columns', () => {

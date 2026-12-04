@@ -154,6 +154,7 @@ export class Application implements ScopeApplication, Services {
     #http: HttpKernel | null = null
     #ticks: TickDefinition[] = []
     #models: readonly RuntimeModel[] = []
+    #modelSources: ReadonlyMap<RuntimeModel, string> = new Map()
     #ticker: TickRunner | null = null
     #routes: RouteTable | null = null
     #problems: StartupProblem[] = []
@@ -262,6 +263,16 @@ export class Application implements ScopeApplication, Services {
     /** The models found at boot, in the order of their files. */
     get models(): readonly RuntimeModel[] {
         return this.#models
+    }
+
+    /** Where a model was found: its file (`app/models/post.ts`), or `app.add()`. */
+    modelSource(model: RuntimeModel): string | undefined {
+        return this.#modelSources.get(model)
+    }
+
+    /** The application's models folder, relative to its root, or false when discovery of models is off. */
+    get modelsFolder(): string | false {
+        return this.#setup.discovery.models
     }
 
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
@@ -550,7 +561,8 @@ export class Application implements ScopeApplication, Services {
             }
         }
         for (const message of checkModels(models)) problem('E_INVALID_MODEL', message)
-        this.#models = models.map((entry) => entry.model)
+        this.#models = Object.freeze(models.map((entry) => entry.model))
+        this.#modelSources = new Map(models.map((entry) => [entry.model, entry.source]))
         // Migrations are only named at boot: a file is imported when it runs, so a broken one cannot stop every command.
         const migrationFolders: { directory: string; own: boolean }[] = []
         if (this.#setup.discovery.migrations !== false)

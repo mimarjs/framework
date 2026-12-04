@@ -126,6 +126,68 @@ describe('models in an application', () => {
         assert.deepEqual(JSON.parse(result.output), { headline: 'HELLO', votes: 2, instance: true })
     })
 
+    test('model:show describes a model: its table, columns, relationships and hooks', async () => {
+        const root = skeleton({
+            'app/models/user.ts': user,
+            'app/models/post.ts': post
+                .replace(
+                    '    override relations() {',
+                    '    static override hooks: ModelHooks<typeof Post> = {\n        creating: (values) => values,\n    }\n\n    override relations() {',
+                )
+                .replace(
+                    "import { Model, column, belongsTo } from 'mimar/model'",
+                    "import { Model, column, belongsTo, type ModelHooks } from 'mimar/model'",
+                ),
+        })
+        const instance = await boot(root)
+        const shown = await instance.command('model:show Post')
+        shown.assertSuccessful()
+        assert.equal(
+            shown.output,
+            [
+                '  Post',
+                '  ───────────  ──────────────────',
+                '  Table        posts',
+                '  Primary key  id',
+                '  File         app/models/post.ts',
+                '  Hooks        creating',
+                '',
+                '  Property   Column      Type       Modifiers',
+                '  ─────────  ──────────  ─────────  ─────────────────────',
+                '  id         id          id         default',
+                '  userId     user_id     foreignId',
+                '  title      title       string',
+                '  votes      votes       integer    default',
+                '  createdAt  created_at  timestamp  generated (createdAt)',
+                '  updatedAt  updated_at  timestamp  generated (updatedAt)',
+                '',
+                '  Relationship  Kind       Model  Keys',
+                '  ────────────  ─────────  ─────  ────────────────────────',
+                '  user          belongsTo  User   posts.user_id = users.id',
+                '',
+            ].join('\n'),
+        )
+        const json = await instance.command('model:show users --json')
+        json.assertSuccessful()
+        const described = JSON.parse(json.output) as Record<string, unknown>
+        assert.equal(described.name, 'User')
+        assert.equal(described.file, 'app/models/user.ts')
+        assert.deepEqual(described.relations, [{ name: 'posts', kind: 'hasMany', related: 'Post', keys: 'posts.user_id = users.id' }])
+        assert.deepEqual(described.hooks, [])
+        assert.deepEqual((described.columns as unknown[])[1], {
+            property: 'name',
+            column: 'name',
+            type: 'string',
+            nullable: false,
+            default: false,
+            hidden: false,
+            generated: null,
+        })
+        ;(await instance.command('model:show Comment'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('No model is named "Comment". The models are: Post, User.')
+    })
+
     test('a model problem, and a file that declares no model, stop the application at boot', async () => {
         const root = skeleton({
             'app/models/post.ts': post.replace('headline(): string {', 'get headline(): string {'),

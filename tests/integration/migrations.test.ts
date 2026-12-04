@@ -70,7 +70,7 @@ describe('migration commands', () => {
         ;(await instance.command('make:migration create_posts_table'))
             .assertExitCode(1)
             .assertErrorOutputContains(
-                'database/migrations/2026_12_10_093000_create_posts_table.ts already exists: a migration of that name was made this second. Run make:migration again.',
+                'database/migrations/2026_12_10_093000_create_posts_table.ts already exists: a migration of that name was made this second. Run the command again.',
             )
         instance.clock.travel('1 second')
         ;(await instance.command('make:migration AddSlugToPostsTable')).assertSuccessful()

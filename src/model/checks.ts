@@ -2,8 +2,9 @@
 // setters, a constructor, fields), `relations()` only returns its map, relationships find their keys, and no two models
 // share a table. Each problem is reported with the others at startup.
 import { camel } from '../str/index.ts'
+import { relationKeys } from './keys.ts'
 import { displayName, infoOf, isModel, ModelBase, probeKey, type RuntimeModel, relationsOf, rowMethods } from './model.ts'
-import type { Relation } from './relations.ts'
+import type { BelongsToManyOptions, Relation } from './relations.ts'
 
 /** A model and where it was found, for messages. */
 export interface FoundModel {
@@ -124,24 +125,20 @@ function checkRelations(model: RuntimeModel): string[] {
         const relatedColumns = infoOf(related).meta.columns.map((column) => column.property)
         const missing = (key: string, on: string, list: readonly string[], option: string) =>
             `${declared}, which reads ${key} on ${on}, and ${on} has no such column. Its columns are: ${list.join(', ')}. Declare ${key} on ${on}, or name the key: ${relation.kind}(() => ${relatedName}, { ${option}: '…' }).`
-        switch (relation.kind) {
-            case 'belongsTo': {
-                const foreignKey = relation.options.foreignKey ?? `${relationName}Id`
-                if (!columns.includes(foreignKey)) problems.push(missing(foreignKey, name, columns, 'foreignKey'))
-                const ownerKey = relation.options.ownerKey ?? related.primaryKey
-                if (!relatedColumns.includes(ownerKey)) problems.push(missing(ownerKey, relatedName, relatedColumns, 'ownerKey'))
+        const keys = relationKeys(model, relationName, relation, related)
+        switch (keys.kind) {
+            case 'belongsTo':
+                if (!columns.includes(keys.foreignKey)) problems.push(missing(keys.foreignKey, name, columns, 'foreignKey'))
+                if (!relatedColumns.includes(keys.ownerKey)) problems.push(missing(keys.ownerKey, relatedName, relatedColumns, 'ownerKey'))
                 break
-            }
             case 'hasOne':
-            case 'hasMany': {
-                const foreignKey = relation.options.foreignKey ?? `${camel(name)}Id`
-                if (!relatedColumns.includes(foreignKey)) problems.push(missing(foreignKey, relatedName, relatedColumns, 'foreignKey'))
-                const localKey = relation.options.localKey ?? model.primaryKey
-                if (!columns.includes(localKey)) problems.push(missing(localKey, name, columns, 'localKey'))
+            case 'hasMany':
+                if (!relatedColumns.includes(keys.foreignKey))
+                    problems.push(missing(keys.foreignKey, relatedName, relatedColumns, 'foreignKey'))
+                if (!columns.includes(keys.localKey)) problems.push(missing(keys.localKey, name, columns, 'localKey'))
                 break
-            }
             case 'belongsToMany': {
-                const pivot = relation.options.pivot ?? {}
+                const pivot = (relation.options as BelongsToManyOptions).pivot ?? {}
                 if (related.table === model.table && (pivot.foreignKey === undefined || pivot.relatedKey === undefined)) {
                     problems.push(
                         `${declared}, which joins ${model.table} to itself, so the pivot table's keys cannot be derived. Name them: belongsToMany(() => ${relatedName}, { pivot: { table: '…', foreignKey: '…', relatedKey: '…' } }).`,
