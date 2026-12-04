@@ -72,6 +72,11 @@
             "types": "./dist/db/index.d.ts",
             "default": "./dist/db/index.js"
         },
+        "./db/kysely": {
+            "mimar-source": "./src/db/kysely/index.ts",
+            "types": "./dist/db/kysely/index.d.ts",
+            "default": "./dist/db/kysely/index.js"
+        },
         "./schema": {
             "mimar-source": "./src/schema/index.ts",
             "types": "./dist/schema/index.d.ts",
@@ -222,10 +227,14 @@
         "busboy": "^1.6.0"
     },
     "peerDependencies": {
+        "kysely": "^0.29.0",
         "mysql2": "^3.26.0",
         "pg": "^8.23.0"
     },
     "peerDependenciesMeta": {
+        "kysely": {
+            "optional": true
+        },
         "mysql2": {
             "optional": true
         },
@@ -239,6 +248,7 @@
         "@types/node": "^26.6.11",
         "autocannon": "9.0.0",
         "better-sqlite3": "^13.2.0",
+        "kysely": "^0.29.9",
         "mysql2": "^3.26.1",
         "pg": "^8.23.1",
         "typescript": "^7.0.2"

@@ -1,5 +1,5 @@
-// The database drivers, the query builder's grammars, the schema builder, the migrator and the database session driver
-// against real databases, through the conformance suites.
+// The database drivers, the query builder's grammars, the schema builder, the migrator, the database session driver and the
+// Kysely bridge against real databases, through the conformance suites.
 // SQLite always runs, on `node:sqlite` and on the `better-sqlite3` fallback; PostgreSQL and MySQL run when
 // TEST_DATABASES names them (`pnpm test:db`), against TEST_POSTGRES_URL and TEST_MYSQL_URL (by default CI's database
 // services).
@@ -14,6 +14,7 @@ import {
     testRelationships,
     testSchemaBuilder,
 } from 'mimar/testing/conformance'
+import { testKysely } from './database-kysely.ts'
 import { testDatabaseSessions } from './database-sessions.ts'
 
 const databases = new Set((process.env.TEST_DATABASES ?? 'sqlite').split(',').map((name) => name.trim()))
@@ -39,6 +40,7 @@ testRelationships('sqlite', { connection: { driver: 'sqlite', database: 'conform
 testPagination('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 testFactories('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 testDatabaseSessions('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
+testKysely('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
 
 if (databases.has('postgres')) {
     const connection = { url: process.env.TEST_POSTGRES_URL ?? 'postgres://mimar:mimar@127.0.0.1:55432/mimar_test' }
@@ -51,6 +53,7 @@ if (databases.has('postgres')) {
     testPagination('pgsql', { connection })
     testFactories('pgsql', { connection })
     testDatabaseSessions('pgsql', { DATABASE_URL: connection.url })
+    testKysely('pgsql', { DATABASE_URL: connection.url })
 }
 if (databases.has('mysql')) {
     const connection = { url: process.env.TEST_MYSQL_URL ?? 'mysql://mimar:mimar@127.0.0.1:53306/mimar_test' }
@@ -63,4 +66,5 @@ if (databases.has('mysql')) {
     testPagination('mysql', { connection })
     testFactories('mysql', { connection })
     testDatabaseSessions('mysql', { DATABASE_URL: connection.url })
+    testKysely('mysql', { DATABASE_URL: connection.url })
 }

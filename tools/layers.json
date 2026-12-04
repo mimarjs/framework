@@ -53,7 +53,10 @@
         },
         "db": {
             "layer": 2,
-            "subpath": "./db"
+            "subpath": "./db",
+            "nested": {
+                "./db/kysely": "kysely"
+            }
         },
         "schema": {
             "layer": 2,
