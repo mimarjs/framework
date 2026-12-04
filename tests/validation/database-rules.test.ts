@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { anyone, input, ValidationError } from '../../src/validation/input.ts'
 import { type Presence, type PresenceOptions, presenceKey } from '../../src/validation/presence.ts'
 import { type AnyRule, v } from '../../src/validation/rules.ts'
@@ -128,7 +129,7 @@ describe('database rules', () => {
             import { registerHooks } from 'node:module'
             const loaded = []
             registerHooks({ resolve: (specifier, context, next) => { const result = next(specifier, context); loaded.push(result.url); return result } })
-            await import(${JSON.stringify(join(import.meta.dirname, '..', '..', 'src', 'validation', 'index.ts'))})
+            await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', '..', 'src', 'validation', 'index.ts')).href)})
             const database = loaded.filter((url) => /\\/src\\/(db|model|schema)\\//.test(url))
             process.stdout.write(JSON.stringify({ total: loaded.length, database }))
         `
