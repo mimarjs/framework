@@ -72,8 +72,9 @@ function skeleton(): string {
         writeFileSync(join(root, file), text)
     }
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'dir')
-    symlinkSync(join(framework, 'node_modules', '@types'), join(root, 'node_modules', '@types'), 'dir')
+    // A junction on Windows, where a directory symlink needs administrator rights; a plain symlink elsewhere.
+    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(join(framework, 'node_modules', '@types'), join(root, 'node_modules', '@types'), 'junction')
     return root
 }
 
@@ -241,16 +242,26 @@ describe('make:*', () => {
             ].join('\n'),
         )
 
-        const tsc = spawnSync(join(framework, 'node_modules', '.bin', 'tsc'), ['--noEmit', '-p', join(root, 'tsconfig.json')], {
-            encoding: 'utf8',
-        })
+        // Through node and the packages' own scripts: node_modules/.bin holds shell scripts, which Windows cannot run directly.
+        const tsc = spawnSync(
+            process.execPath,
+            [join(framework, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '-p', join(root, 'tsconfig.json')],
+            { encoding: 'utf8' },
+        )
         assert.equal(tsc.status, 0, `tsc found errors in the generated application:\n${tsc.stdout}${tsc.stderr}`)
         const generated = ['app/http', 'app/console', 'app/providers/billing-service-provider.ts', 'tests/feature', 'tests/unit'].map(
             (path) => join(root, path),
         )
         const biome = spawnSync(
-            join(framework, 'node_modules', '.bin', 'biome'),
-            ['check', `--config-path=${framework}`, '--error-on-warnings', '--colors=off', ...generated],
+            process.execPath,
+            [
+                join(framework, 'node_modules', '@biomejs', 'biome', 'bin', 'biome'),
+                'check',
+                `--config-path=${framework}`,
+                '--error-on-warnings',
+                '--colors=off',
+                ...generated,
+            ],
             { encoding: 'utf8' },
         )
         assert.equal(biome.status, 0, `Biome would change the generated files:\n${biome.stdout}${biome.stderr}`)
