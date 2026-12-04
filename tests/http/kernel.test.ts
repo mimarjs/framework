@@ -255,6 +255,18 @@ describe('errors', () => {
             'A Password was about to be sent to the client at `user.password`. Remove it from the response.',
         )
     })
+
+    test('the path to a refused Password goes through lists, maps and objects that serialize themselves', async () => {
+        const row = { toJSON: () => ({ name: 'Grace', secret: new Password('y') }) }
+        const { call, reported } = kernel((route) =>
+            route.get('/team', () => json({ teams: [{ members: [] }, { members: [{ name: 'Ada' }, row] }], index: new Map([['a', 1]]) })),
+        )
+        assert.equal((await call('/team')).status, 500)
+        assert.equal(
+            (reported[0] as Error).message,
+            'A Password was about to be sent to the client at `teams[1].members[1].secret`. Remove it from the response.',
+        )
+    })
 })
 
 describe('the request in the kernel', () => {

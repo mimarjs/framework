@@ -25,6 +25,9 @@ type Values = Record<string, unknown>
 /** On a row: the relationships loaded onto it, to load again on `refresh()`. */
 export const loadsKey: unique symbol = Symbol('mimar.model.loads')
 
+/** A row's loaded relationships before any are loaded. */
+const noLoads: readonly LoadNode[] = Object.freeze([])
+
 /** A key as a map key: `5`, `5n` and `'5'` are the same row. */
 export function keyOf(value: unknown): string {
     return typeof value === 'bigint' ? value.toString() : String(value)
@@ -208,9 +211,16 @@ export async function loadRelations(
                 break
         }
     }
+    // Rows of one query share their list of loaded relationships, so it is merged once, not once per row.
+    let earlier: readonly LoadNode[] | undefined
+    let merged: readonly LoadNode[] = nodes
     for (const row of rows) {
         if (Object.getPrototypeOf(row) === Object.prototype) continue
-        const earlier = (row as { [loadsKey]?: readonly LoadNode[] })[loadsKey] ?? []
-        Object.defineProperty(row, loadsKey, { value: mergeLoads(earlier, nodes), configurable: true })
+        const current = (row as { [loadsKey]?: readonly LoadNode[] })[loadsKey] ?? noLoads
+        if (current !== earlier) {
+            earlier = current
+            merged = mergeLoads(current, nodes)
+        }
+        Object.defineProperty(row, loadsKey, { value: merged, configurable: true })
     }
 }

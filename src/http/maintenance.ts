@@ -1,5 +1,5 @@
 // Maintenance mode (`mimar down` / `mimar up`) and form method spoofing: global middleware that runs before routing.
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { Encrypter } from '../crypt/index.ts'
 import { HttpError } from '../errors/index.ts'
 import { currentApplication } from '../scope/index.ts'
@@ -21,6 +21,8 @@ export interface MaintenanceState {
 
 /** The maintenance state in `file`, or null when the application is up. */
 export function readMaintenance(file: string): MaintenanceState | null {
+    // Asked on every request: a stat that cannot throw is far cheaper than a failed read.
+    if (statSync(file, { throwIfNoEntry: false }) === undefined) return null
     let text: string
     try {
         text = readFileSync(file, 'utf8')
