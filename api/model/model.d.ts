@@ -1,0 +1,64 @@
+import { type Columns } from './columns.ts';
+import { ModelQuery, type QueryModel } from './query.ts';
+import { type Relation } from './relations.ts';
+import type { ModelClass } from './types.ts';
+/** Set on a model class while the boot check constructs it to look for field initializers. */
+export declare const probeKey: unique symbol;
+/** The methods every row has; a column cannot share a name with one. */
+export declare const rowMethods: readonly string[];
+interface RuntimeHooks {
+    creating?(values: Record<string, unknown>): unknown;
+    updating?(row: object, values: Record<string, unknown>): unknown;
+    deleting?(row: object): unknown;
+}
+/** A model class as the runtime sees it. */
+export interface RuntimeModel {
+    new (): object;
+    readonly name: string;
+    readonly prototype: object;
+    readonly table: string;
+    readonly columns: Columns;
+    primaryKey: string;
+    hooks: RuntimeHooks;
+}
+/** `Post`, or `Model('posts')` for a class made by Model() and not extended. */
+export declare function displayName(model: RuntimeModel): string;
+/** What a model's queries need, made once per model class and kept on it. */
+export declare function infoOf(model: RuntimeModel): QueryModel;
+/** Whether a value is a model class: one made by Model(), or a class extending it. */
+export declare function isModel(value: unknown): value is RuntimeModel;
+/** The model's relationships, read once from `relations()` without a row. */
+export declare function relationsOf(model: RuntimeModel): Readonly<Record<string, Relation>>;
+/** The base of every model. Its statics act on the model's table; its methods on one row. */
+export declare class ModelBase {
+    /** The primary key's property. */
+    static primaryKey: string;
+    /** Functions run around the model's own writes. */
+    static hooks: RuntimeHooks;
+    constructor();
+    static query(this: RuntimeModel): ModelQuery;
+    static on(this: RuntimeModel, connection: string): ModelQuery;
+    static find(this: RuntimeModel, id: unknown): Promise<object | null>;
+    static findOrFail(this: RuntimeModel, id: unknown): Promise<object>;
+    static findMany(this: RuntimeModel, ids: readonly unknown[]): Promise<object[]>;
+    static all(this: RuntimeModel): Promise<object[]>;
+    static create(this: RuntimeModel, values: unknown): Promise<object>;
+    static destroy(this: RuntimeModel, ids: readonly unknown[]): Promise<number>;
+    static firstOrCreate(this: RuntimeModel, attributes: unknown, values?: unknown): Promise<[object, boolean]>;
+    static updateOrCreate(this: RuntimeModel, attributes: unknown, values?: unknown): Promise<object>;
+    static insertMany(this: RuntimeModel, rows: readonly unknown[]): Promise<number>;
+    static upsert(this: RuntimeModel, rows: readonly unknown[], uniqueBy: unknown, update?: readonly string[]): Promise<number>;
+    relations(): Readonly<Record<string, Relation>>;
+    update(values: unknown): Promise<this>;
+    delete(): Promise<void>;
+    increment(column: unknown, by?: number | bigint): Promise<this>;
+    decrement(column: unknown, by?: number | bigint): Promise<this>;
+    refresh(): Promise<this>;
+    toJSON(): Record<string, unknown>;
+}
+/**
+ * A model's base class: `class Post extends Model('posts', { id: column.id(), title: column.string() }) {}`. The table
+ * name is explicit; property names are camelCase and their columns the snake_case form.
+ */
+export declare function Model<const T extends string, C extends Columns>(table: T, columns: C): ModelClass<T, C>;
+export {};

@@ -19,5 +19,13 @@ export interface Discovered {
     /** `app/console/commands/publish-post.ts publishPost`, for messages and `mimar about`. */
     readonly source: string;
 }
-/** Imports every `.ts` file in `folder` (sorted by path, so the order is the same on every system) and lists its exports. */
+/** One imported file: where it is, and its exports by name. */
+export interface DiscoveredModule {
+    /** `app/models/post.ts`. */
+    readonly file: string;
+    readonly exports: Readonly<Record<string, unknown>>;
+}
+/** Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system. */
+export declare function discoverModules(basePath: string, folder: string): Promise<DiscoveredModule[]>;
+/** Imports every `.ts` file in `folder` and lists its exports. */
 export declare function discover(basePath: string, folder: string): Promise<Discovered[]>;

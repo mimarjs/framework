@@ -48,8 +48,8 @@ export interface QuerySource<T> {
     runner(): QueryRunner
     /** The database's name for a column as the query names it (models map `publishedAt` to `published_at`). */
     column?(name: string): string
-    /** A result row as the builder returns it (models make instances). */
-    hydrate?(row: Row): T
+    /** A result row as the builder returns it (models make instances). `state` is the query that read it. */
+    hydrate?(row: Row, state: QueryState): T
     /** The primary key, for `find()`, `insertGetId()` and `chunkById()`. Default `id`. */
     readonly key?: string
 }
@@ -880,7 +880,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
     }
 
     #hydrate(row: Row): T {
-        return this.#source.hydrate === undefined ? (row as T) : this.#source.hydrate(row)
+        return this.#source.hydrate === undefined ? (row as T) : this.#source.hydrate(row, this.#state)
     }
 
     async #rows(helper: string): Promise<Row[]> {

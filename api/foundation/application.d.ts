@@ -6,6 +6,7 @@ import { type Env, type EnvValues } from '../env/index.ts';
 import { type StartupProblem } from '../errors/index.ts';
 import { HttpKernel, MiddlewareConfig } from '../http/index.ts';
 import { type MigrationSource } from '../migrations/index.ts';
+import { type RuntimeModel } from '../model/index.ts';
 import { Routing, RouteTable } from '../routing/index.ts';
 import { type ScopeApplication, type ScopeKind } from '../scope/index.ts';
 import { type Clock, type Frozen, type Key } from '../support/index.ts';
@@ -88,6 +89,8 @@ export declare class Application implements ScopeApplication, Services {
     get providers(): readonly Provider[];
     /** What discovery found, by source, for `mimar about`. */
     get discovered(): readonly string[];
+    /** The models found at boot, in the order of their files. */
+    get models(): readonly RuntimeModel[];
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
     get migrationsFolder(): string | false;
     /** The migrations of the application and its packages, in the order they run. Found at boot; imported only to run. */

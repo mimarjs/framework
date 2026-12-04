@@ -29,6 +29,7 @@ import {
 } from '../http/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
+import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
@@ -40,7 +41,7 @@ import { builtInCommands } from './commands.ts'
 import { CommandResult } from './command-result.ts'
 import { debugPage } from './debug-page.ts'
 import { type ErrorPageView, loadErrorPages, pageFor } from './error-pages.ts'
-import { type DiscoveryOptions, defaultDiscovery, discover } from './discovery.ts'
+import { type DiscoveryOptions, defaultDiscovery, discover, discoverModules } from './discovery.ts'
 import { Exceptions } from './exceptions.ts'
 import { isProvider, type Provider, type Registrar, type Services } from './provider.ts'
 
@@ -152,6 +153,7 @@ export class Application implements ScopeApplication, Services {
     #console: ConsoleKernel | null = null
     #http: HttpKernel | null = null
     #ticks: TickDefinition[] = []
+    #models: readonly RuntimeModel[] = []
     #ticker: TickRunner | null = null
     #routes: RouteTable | null = null
     #problems: StartupProblem[] = []
@@ -255,6 +257,11 @@ export class Application implements ScopeApplication, Services {
     /** What discovery found, by source, for `mimar about`. */
     get discovered(): readonly string[] {
         return this.#discovered
+    }
+
+    /** The models found at boot, in the order of their files. */
+    get models(): readonly RuntimeModel[] {
+        return this.#models
     }
 
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
@@ -508,7 +515,7 @@ export class Application implements ScopeApplication, Services {
 
         // 4. Discovery
         const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
-        for (const key of ['commands', 'models', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders'] as const) {
+        for (const key of ['commands', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders'] as const) {
             const folder = this.#setup.discovery[key]
             if (folder === false) continue
             try {
@@ -517,6 +524,33 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
             }
         }
+        // Models: every file in the folder declares one, so that the checks see them all.
+        const models: FoundModel[] = []
+        const addModel = (model: RuntimeModel, source: string) => {
+            if (models.some((entry) => entry.model === model)) return
+            models.push({ model, source })
+            this.#discovered.push(`model ${displayName(model)} (${source})`)
+        }
+        for (const value of definitions) if (isModel(value)) addModel(value, 'app.add()')
+        if (this.#setup.discovery.models !== false) {
+            const folder = this.#setup.discovery.models
+            try {
+                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                    const found = Object.values(exports).filter(isModel)
+                    if (found.length === 0) {
+                        problem(
+                            'E_INVALID_MODEL',
+                            `${file} exports no model. Each file in ${folder}/ declares one: export class Post extends Model('posts', { … }) {}. Move other code out of ${folder}/.`,
+                        )
+                    }
+                    for (const model of found) addModel(model, file)
+                }
+            } catch (error) {
+                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+            }
+        }
+        for (const message of checkModels(models)) problem('E_INVALID_MODEL', message)
+        this.#models = models.map((entry) => entry.model)
         // Migrations are only named at boot: a file is imported when it runs, so a broken one cannot stop every command.
         const migrationFolders: { directory: string; own: boolean }[] = []
         if (this.#setup.discovery.migrations !== false)

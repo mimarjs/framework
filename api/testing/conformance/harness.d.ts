@@ -1,5 +1,6 @@
 import type { DatabaseConnectionConfig } from '../../config/index.ts';
 import { type DatabaseConnection, DatabaseManager, type DriverFactory } from '../../db/index.ts';
+import { TestClock } from '../../time/index.ts';
 export interface ConformanceDatabase {
     /** Where the test database is: a URL or the separate fields. Every table in it may be dropped by the suite. */
     connection: DatabaseConnectionConfig;
@@ -10,6 +11,8 @@ export interface Harness {
     readonly basePath: string;
     readonly manager: DatabaseManager;
     readonly connection: DatabaseConnection;
+    /** The units of work's clock: `now()` reads it. */
+    readonly clock: TestClock;
     /** Errors the units of work reported; the suites check it stays empty. */
     readonly reported: unknown[];
     /** A second manager on the same database, with pools of its own: another process, as far as locks go. */

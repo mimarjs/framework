@@ -16,8 +16,8 @@ export interface QuerySource<T> {
     runner(): QueryRunner;
     /** The database's name for a column as the query names it (models map `publishedAt` to `published_at`). */
     column?(name: string): string;
-    /** A result row as the builder returns it (models make instances). */
-    hydrate?(row: Row): T;
+    /** A result row as the builder returns it (models make instances). `state` is the query that read it. */
+    hydrate?(row: Row, state: QueryState): T;
     /** The primary key, for `find()`, `insertGetId()` and `chunkById()`. Default `id`. */
     readonly key?: string;
 }

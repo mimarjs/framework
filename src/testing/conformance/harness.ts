@@ -1,12 +1,14 @@
-// What the schema and migration suites share: a database manager on the database under test, and units of work whose
-// application resolves it, so `schema` and `db` inside a migration find the connection.
+// What the database suites share: a database manager on the database under test, and units of work whose application
+// resolves it (and a hasher and an encrypter, for model columns), so `schema`, `db` and models find the connection.
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseConnectionConfig } from '../../config/index.ts'
+import { Encrypter, generateKey } from '../../crypt/index.ts'
 import { type DatabaseConnection, DatabaseManager, type DriverFactory, resolveConnection } from '../../db/index.ts'
+import { Hasher } from '../../hash/index.ts'
 import { openScope, type ScopeApplication } from '../../scope/index.ts'
-import { systemClock } from '../../support/index.ts'
+import { TestClock } from '../../time/index.ts'
 
 export interface ConformanceDatabase {
     /** Where the test database is: a URL or the separate fields. Every table in it may be dropped by the suite. */
@@ -19,6 +21,8 @@ export interface Harness {
     readonly basePath: string
     readonly manager: DatabaseManager
     readonly connection: DatabaseConnection
+    /** The units of work's clock: `now()` reads it. */
+    readonly clock: TestClock
     /** Errors the units of work reported; the suites check it stays empty. */
     readonly reported: unknown[]
     /** A second manager on the same database, with pools of its own: another process, as far as locks go. */
@@ -43,12 +47,17 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
     }
     const manager = create()
     const reported: unknown[] = []
+    const clock = new TestClock()
+    const hasher = new Hasher('low')
+    const encrypter = Encrypter.fromConfig({ key: generateKey(), previousKeys: [] })
     const applicationOf = (database: DatabaseManager): ScopeApplication => ({
-        clock: systemClock,
+        clock,
         timeZone: 'UTC',
         resolve: <T>(key: unknown) => {
             if (key === DatabaseManager) return database as T
-            throw new Error('The conformance suite resolves only the database manager.')
+            if (key === Hasher) return hasher as T
+            if (key === Encrypter) return encrypter as T
+            throw new Error('The conformance suite resolves only the database manager, the hasher and the encrypter.')
         },
         report: (error) => void reported.push(error),
     })
@@ -56,6 +65,7 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
         basePath,
         manager,
         connection: manager.connection(),
+        clock,
         reported,
         another: create,
         async unit<T>(work: () => Promise<T>, database: DatabaseManager = manager): Promise<T> {

@@ -54,13 +54,28 @@ function files(directory: string): string[] {
     return found
 }
 
-/** Imports every `.ts` file in `folder` (sorted by path, so the order is the same on every system) and lists its exports. */
+/** One imported file: where it is, and its exports by name. */
+export interface DiscoveredModule {
+    /** `app/models/post.ts`. */
+    readonly file: string
+    readonly exports: Readonly<Record<string, unknown>>
+}
+
+/** Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system. */
+export async function discoverModules(basePath: string, folder: string): Promise<DiscoveredModule[]> {
+    const found: DiscoveredModule[] = []
+    for (const file of files(join(basePath, folder))) {
+        const exports = (await import(pathToFileURL(file).href)) as Record<string, unknown>
+        found.push({ file: relative(basePath, file).split(sep).join('/'), exports })
+    }
+    return found
+}
+
+/** Imports every `.ts` file in `folder` and lists its exports. */
 export async function discover(basePath: string, folder: string): Promise<Discovered[]> {
     const found: Discovered[] = []
-    for (const file of files(join(basePath, folder))) {
-        const module = (await import(pathToFileURL(file).href)) as Record<string, unknown>
-        const where = relative(basePath, file).split(sep).join('/')
-        for (const [name, value] of Object.entries(module)) found.push({ value, source: `${where} ${name}` })
+    for (const { file, exports } of await discoverModules(basePath, folder)) {
+        for (const [name, value] of Object.entries(exports)) found.push({ value, source: `${file} ${name}` })
     }
     return found
 }
