@@ -1,5 +1,6 @@
 import type { SessionConfig } from '../config/index.ts';
 import type { Encrypter } from '../crypt/index.ts';
+import type { DatabaseConnection } from '../db/index.ts';
 import { MimarError } from '../errors/index.ts';
 import { type CookieOptions, HttpRequest, HttpResponse } from '../http/index.ts';
 import type { Clock, Frozen } from '../support/index.ts';
@@ -31,6 +32,8 @@ export declare class SessionManager {
         drivers?: ReadonlyMap<string, SessionStoreFactory>;
         /** Fields never flashed back to a form, besides password fields (`exceptions.dontFlash()`). */
         dontFlash?: () => readonly string[];
+        /** The `database` driver's connection by name, or the default connection for null. */
+        database?: (name: string | null) => DatabaseConnection;
     });
     /** Fields never flashed back to a form, besides password fields. */
     dontFlash(): readonly string[];

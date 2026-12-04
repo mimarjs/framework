@@ -1,0 +1,112 @@
+// The `database` session driver: one row per session in the table `session.createTable()` makes. A session expires
+// SESSION_LIFETIME after its last request, counted from the row's `last_activity`, so shortening the lifetime applies to
+// sessions already stored. Saves from several processes are serialized with a lock on the session's row.
+import { ConfigRepository } from '../config/index.ts'
+import type { DatabaseConnection } from '../db/index.ts'
+import { requestSlot } from '../http/index.ts'
+import type { Blueprint } from '../schema/index.ts'
+import { schema } from '../schema/index.ts'
+import { currentApplication } from '../scope/index.ts'
+import type { Clock } from '../support/index.ts'
+import { milliseconds } from '../time/index.ts'
+import type { SessionData } from './session.ts'
+import type { SessionStore } from './stores.ts'
+
+export interface DatabaseSessionStoreOptions {
+    /** The connection to use, looked up on every call (tests point a connection at another database between them). */
+    readonly connection: () => DatabaseConnection
+    readonly table: string
+    /** How long a session lives after its last request. */
+    readonly lifetime: Temporal.Duration
+    readonly clock: Clock
+}
+
+/** The `user_agent` column keeps at most this many characters of the header. */
+const userAgentLimit = 1000
+
+/** Sessions in a database table, shared by every process that uses the database. */
+export class DatabaseSessionStore implements SessionStore {
+    readonly #connection: () => DatabaseConnection
+    readonly #table: string
+    readonly #lifetime: number
+    readonly #clock: Clock
+
+    constructor(options: DatabaseSessionStoreOptions) {
+        this.#connection = options.connection
+        this.#table = options.table
+        this.#lifetime = Math.floor(milliseconds(options.lifetime) / 1000)
+        this.#clock = options.clock
+    }
+
+    #rows() {
+        return this.#connection().table<{ id: string; payload: string }>(this.#table)
+    }
+
+    #now(): number {
+        return Math.floor(this.#clock.now().epochMilliseconds / 1000)
+    }
+
+    async read(id: string): Promise<SessionData | null> {
+        const row = await this.#rows()
+            .select('payload')
+            .where('id', id)
+            .where('last_activity', '>', this.#now() - this.#lifetime)
+            .first()
+        if (row === null || row === undefined) return null
+        try {
+            const data: unknown = JSON.parse(String(row.payload))
+            return data !== null && typeof data === 'object' && !Array.isArray(data) ? (data as SessionData) : null
+        } catch {
+            return null
+        }
+    }
+
+    async write(id: string, data: SessionData): Promise<void> {
+        const request = requestSlot.get()
+        const values = {
+            id,
+            payload: JSON.stringify(data),
+            last_activity: this.#now(),
+            ip_address: request?.ip ?? null,
+            user_agent: request?.header('user-agent')?.slice(0, userAgentLimit) ?? null,
+        }
+        await this.#rows().upsert(values, 'id', ['payload', 'last_activity', 'ip_address', 'user_agent'])
+    }
+
+    async destroy(id: string): Promise<void> {
+        await this.#rows().where('id', id).delete()
+    }
+
+    /** Runs `work` in a transaction that holds the session's row, so a save from another process waits for this one. */
+    lock<R>(id: string, work: () => Promise<R>): Promise<R> {
+        return this.#connection().transaction(async () => {
+            await this.#rows().select('id').where('id', id).lockForUpdate().first()
+            return work()
+        })
+    }
+
+    async prune(): Promise<number> {
+        return this.#rows()
+            .where('last_activity', '<=', this.#now() - this.#lifetime)
+            .delete()
+    }
+}
+
+/** The columns of the sessions table. */
+export function sessionColumns(table: Blueprint): void {
+    table.string('id').primary()
+    table.foreignId('user_id').nullable().index()
+    table.string('ip_address', 45).nullable()
+    table.text('user_agent').nullable()
+    table.longText('payload')
+    table.bigInteger('last_activity').index()
+}
+
+/**
+ * Makes the table the `database` session driver uses (SESSION_TABLE, `sessions` by default) on SESSION_CONNECTION, or
+ * on the migration's connection when that is unset. Call it in a migration: `await session.createTable()`.
+ */
+export async function createSessionTable(): Promise<void> {
+    const { connection, table } = currentApplication('session.createTable()').resolve(ConfigRepository).framework.session
+    await (connection === null ? schema : schema.connection(connection)).create(table, sessionColumns)
+}

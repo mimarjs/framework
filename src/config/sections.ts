@@ -48,7 +48,10 @@ export interface HashConfig {
 }
 
 export interface SessionConfig {
-    /** `cookie` (the default: no storage needed), `file`, `memory`, or a driver registered with `app.session().extend()`. */
+    /**
+     * `cookie` (the default: no storage needed), `database`, `file`, `memory`, or a driver registered with
+     * `app.session().extend()`.
+     */
     driver: string
     /** How long an idle session lives. */
     lifetime: Temporal.Duration
@@ -62,6 +65,10 @@ export interface SessionConfig {
     sameSite: 'lax' | 'strict' | 'none'
     /** Where the `file` driver keeps sessions, relative to the application root. */
     files: string
+    /** The connection the `database` driver keeps sessions on; null for the default connection. */
+    connection: string | null
+    /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
+    table: string
 }
 
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
@@ -194,6 +201,8 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             secure: env.boolean('SESSION_SECURE_COOKIE', url.startsWith('https:')),
             sameSite: env.enum('SESSION_SAME_SITE', ['lax', 'strict', 'none'], 'lax'),
             files: 'storage/framework/sessions',
+            connection: env.string('SESSION_CONNECTION') ?? null,
+            table: env.string('SESSION_TABLE', 'sessions'),
         },
         database: {
             default: 'default',

@@ -483,6 +483,10 @@ export class Application implements ScopeApplication, Services {
                     encrypter: app.resolve(Encrypter),
                     drivers: this.#sessionDrivers,
                     dontFlash: () => this.#exceptions.flashExceptions,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
                 }),
             { internal: true },
         )
@@ -667,10 +671,21 @@ export class Application implements ScopeApplication, Services {
         if (!SessionManager.knows(config.session.driver, this.#sessionDrivers)) {
             problem(
                 'E_UNKNOWN_DRIVER',
-                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, file or memory, or register one with app.session().extend().`,
+                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().`,
             )
         }
         for (const message of this.resolve(DatabaseManager).problems()) problem('E_DATABASE_CONFIG', message)
+        const sessionConnection = config.session.connection
+        if (
+            config.session.driver === 'database' &&
+            sessionConnection !== null &&
+            !this.resolve(DatabaseManager).names().includes(sessionConnection)
+        ) {
+            problem(
+                'E_DATABASE_CONFIG',
+                `SESSION_CONNECTION is "${sessionConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
+            )
+        }
         if (!config.app.key)
             problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: mimar key:generate', { fix: 'mimar key:generate' })
         else {

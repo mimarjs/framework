@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, before, describe, test } from 'node:test'
+import { after, before, describe, test as nodeTest } from 'node:test'
 import type { SessionConfig } from '../../config/index.ts'
 import { Encrypter, generateKey, parseKey } from '../../crypt/index.ts'
 import { HttpResponse } from '../../http/index.ts'
@@ -16,6 +16,13 @@ export interface SessionConformanceOptions {
      * server; the cookie driver cannot (the browser keeps whichever cookie arrives last).
      */
     concurrent?: boolean
+    /**
+     * Runs each test inside a unit of work of an application, for a driver whose store needs one (the database driver:
+     * `{ scope: (work) => app.scope(work) }`).
+     */
+    scope?: (work: () => Promise<void>) => Promise<void>
+    /** Changes the configuration the suite's session manager is made with: the table of the database driver. */
+    config?: Partial<SessionConfig>
 }
 
 /**
@@ -24,6 +31,13 @@ export interface SessionConformanceOptions {
  */
 export function testSessionDriver(name: string, driver: SessionStoreFactory | 'cookie', options: SessionConformanceOptions = {}): void {
     const concurrent = options.concurrent ?? driver !== 'cookie'
+    const around = options.scope ?? ((work: () => Promise<void>) => work())
+    type Body = () => Promise<void>
+    /** node:test's `test`, with each body run through `options.scope`. */
+    const test = (title: string, ...args: [body: Body] | [settings: { skip: string | false }, body: Body]) => {
+        const [settings, body] = args.length === 1 ? [{}, args[0]] : args
+        return nodeTest(title, settings, () => around(body))
+    }
 
     describe(`session driver: ${name}`, () => {
         let basePath = ''
@@ -46,6 +60,9 @@ export function testSessionDriver(name: string, driver: SessionStoreFactory | 'c
                 secure: false,
                 sameSite: 'lax',
                 files: 'sessions',
+                connection: null,
+                table: 'sessions',
+                ...options.config,
             }
             const manager = new SessionManager({
                 config,

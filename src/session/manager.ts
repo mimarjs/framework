@@ -7,12 +7,14 @@
 import { join } from 'node:path'
 import type { SessionConfig } from '../config/index.ts'
 import type { Encrypter } from '../crypt/index.ts'
+import type { DatabaseConnection } from '../db/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { type CookieOptions, HttpRequest, HttpResponse, serializeCookie } from '../http/index.ts'
 import { report } from '../scope/index.ts'
 import type { Clock, Frozen } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { newSessionId, Session, type SessionChanges, type SessionData, sessionIdPattern } from './session.ts'
+import { DatabaseSessionStore } from './database.ts'
 import { FileSessionStore, MemorySessionStore, type SessionStore } from './stores.ts'
 
 /** What a custom driver's factory receives. */
@@ -38,7 +40,7 @@ export class SessionTooLargeError extends MimarError {
 }
 
 export class SessionManager {
-    static readonly builtInDrivers: readonly string[] = ['cookie', 'file', 'memory']
+    static readonly builtInDrivers: readonly string[] = ['cookie', 'database', 'file', 'memory']
 
     readonly config: Frozen<SessionConfig>
     readonly #basePath: string
@@ -47,6 +49,7 @@ export class SessionManager {
     readonly #drivers: ReadonlyMap<string, SessionStoreFactory>
     readonly #locks = new Map<string, Promise<void>>()
     readonly #dontFlash: () => readonly string[]
+    readonly #database: ((name: string | null) => DatabaseConnection) | undefined
     #store: SessionStore | null | undefined
 
     constructor(options: {
@@ -58,6 +61,8 @@ export class SessionManager {
         drivers?: ReadonlyMap<string, SessionStoreFactory>
         /** Fields never flashed back to a form, besides password fields (`exceptions.dontFlash()`). */
         dontFlash?: () => readonly string[]
+        /** The `database` driver's connection by name, or the default connection for null. */
+        database?: (name: string | null) => DatabaseConnection
     }) {
         this.config = options.config
         this.#basePath = options.basePath
@@ -65,6 +70,7 @@ export class SessionManager {
         this.#encrypter = options.encrypter.forPurpose('session')
         this.#drivers = options.drivers ?? new Map()
         this.#dontFlash = options.dontFlash ?? (() => [])
+        this.#database = options.database
     }
 
     /** Fields never flashed back to a form, besides password fields. */
@@ -86,10 +92,25 @@ export class SessionManager {
         else if (driver === 'cookie') this.#store = null
         else if (driver === 'memory') this.#store = new MemorySessionStore(this.#clock)
         else if (driver === 'file') this.#store = new FileSessionStore(join(this.#basePath, this.config.files), this.#clock)
-        else {
+        else if (driver === 'database') {
+            const database = this.#database
+            if (database === undefined) {
+                throw new MimarError(
+                    'E_UNKNOWN_DRIVER',
+                    'The database session driver needs the database: this session manager was made without one.',
+                )
+            }
+            const name = this.config.connection
+            this.#store = new DatabaseSessionStore({
+                connection: () => database(name),
+                table: this.config.table,
+                lifetime: this.config.lifetime,
+                clock: this.#clock,
+            })
+        } else {
             throw new MimarError(
                 'E_UNKNOWN_DRIVER',
-                `SESSION_DRIVER is "${driver}", which is not a session driver. Use cookie, file or memory, or register one with app.session().extend().`,
+                `SESSION_DRIVER is "${driver}", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().`,
             )
         }
         return this.#store

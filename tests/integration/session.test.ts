@@ -217,15 +217,32 @@ describe('session configuration', () => {
         assert.equal(instance.config.session.cookie, 'my-shop-session')
         assert.equal(instance.config.session.driver, 'cookie')
         assert.equal(instance.config.session.secure, false)
+        assert.equal(instance.config.session.connection, null)
+        assert.equal(instance.config.session.table, 'sessions')
         await instance.app.close()
         await assert.rejects(app({ SESSION_DRIVER: 'carrier-pigeon' }), (error: Error & { problems?: { message: string }[] }) => {
             assert.ok(
-                error.problems?.some((problem) =>
-                    problem.message.startsWith('SESSION_DRIVER is "carrier-pigeon", which is not a session driver.'),
+                error.problems?.some(
+                    (problem) =>
+                        problem.message ===
+                        'SESSION_DRIVER is "carrier-pigeon", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().',
                 ),
             )
             return true
         })
+        await assert.rejects(
+            app({ SESSION_DRIVER: 'database', SESSION_CONNECTION: 'reporting' }),
+            (error: Error & { problems?: { message: string }[] }) => {
+                assert.ok(
+                    error.problems?.some(
+                        (problem) =>
+                            problem.message ===
+                            'SESSION_CONNECTION is "reporting", which is not a database connection. Use one of: default.',
+                    ),
+                )
+                return true
+            },
+        )
         await assert.rejects(app({ SESSION_SAME_SITE: 'none' }), /SESSION_SAME_SITE is none, which browsers accept only on secure cookies/)
     })
 })

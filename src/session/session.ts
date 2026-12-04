@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { MimarError } from '../errors/index.ts'
 import { scopeSlot } from '../scope/index.ts'
 import { isJsonValue, type JsonValue } from '../support/index.ts'
+import { createSessionTable } from './database.ts'
 
 export type SessionData = { [key: string]: JsonValue }
 
@@ -244,6 +245,8 @@ export const session = Object.freeze({
     previousUrl: (): string | null => current('session.previousUrl()').previousUrl(),
     /** The Session object itself. */
     current: (): Session => current('session.current()'),
+    /** Makes the table of the `database` driver, in a migration: `await session.createTable()`. */
+    createTable: (): Promise<void> => createSessionTable(),
 })
 
 /** Values that live for this request and the next one: status messages after a redirect. */

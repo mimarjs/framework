@@ -87,6 +87,8 @@ export declare const session: Readonly<{
     previousUrl: () => string | null;
     /** The Session object itself. */
     current: () => Session;
+    /** Makes the table of the `database` driver, in a migration: `await session.createTable()`. */
+    createTable: () => Promise<void>;
 }>;
 /** Values that live for this request and the next one: status messages after a redirect. */
 export declare const flash: Readonly<{

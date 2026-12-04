@@ -39,7 +39,10 @@ export interface HashConfig {
     cost: HashCost;
 }
 export interface SessionConfig {
-    /** `cookie` (the default: no storage needed), `file`, `memory`, or a driver registered with `app.session().extend()`. */
+    /**
+     * `cookie` (the default: no storage needed), `database`, `file`, `memory`, or a driver registered with
+     * `app.session().extend()`.
+     */
     driver: string;
     /** How long an idle session lives. */
     lifetime: Temporal.Duration;
@@ -53,6 +56,10 @@ export interface SessionConfig {
     sameSite: 'lax' | 'strict' | 'none';
     /** Where the `file` driver keeps sessions, relative to the application root. */
     files: string;
+    /** The connection the `database` driver keeps sessions on; null for the default connection. */
+    connection: string | null;
+    /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
+    table: string;
 }
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
 export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable';

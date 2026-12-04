@@ -1,3 +1,4 @@
+export { createSessionTable, DatabaseSessionStore, type DatabaseSessionStoreOptions, sessionColumns } from './database.ts'
 export {
     cookieLimit,
     SessionManager,
