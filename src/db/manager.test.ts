@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import diagnostics from 'node:diagnostics_channel'
+import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { describe, test } from 'node:test'
 import type { DatabaseConfig } from '../config/index.ts'
@@ -111,8 +112,8 @@ describe('connection settings', () => {
     })
 
     test('defaults: the SQLite file under the application, TLS by where the host is', () => {
-        assert.equal(resolveConnection('main', {}, '/app').database, '/app/database/database.sqlite')
-        assert.equal(resolveConnection('main', { url: 'sqlite:storage/app.db' }, '/app').database, '/app/storage/app.db')
+        assert.equal(resolveConnection('main', {}, '/app').database, join('/app', 'database', 'database.sqlite'))
+        assert.equal(resolveConnection('main', { url: 'sqlite:storage/app.db' }, '/app').database, join('/app', 'storage/app.db'))
         assert.equal(resolveConnection('main', { url: 'sqlite:///var/data/app.db' }, '/app').database, '/var/data/app.db')
         assert.equal(resolveConnection('main', { url: 'sqlite::memory:' }, '/app').database, ':memory:')
         assert.equal(resolveConnection('main', { driver: 'pgsql' }, '/app').ssl, 'disable')
