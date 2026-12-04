@@ -1,0 +1,9 @@
+{
+    "name": "@mimar/tools",
+    "private": true,
+    "type": "module",
+    "description": "Repository checks: layering, exports, the API snapshot, documentation samples.",
+    "scripts": {
+        "test": "node --test \"*.test.ts\""
+    }
+}

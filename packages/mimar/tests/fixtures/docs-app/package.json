@@ -1,0 +1,14 @@
+{
+    "name": "app",
+    "private": true,
+    "type": "module",
+    "description": "The application the guides' code samples are checked against (tools/check-docs.ts). It grows with the guides.",
+    "exports": {
+        "./bootstrap/*": "./bootstrap/*.ts",
+        "./config/*": "./config/*.ts",
+        "./database/*": "./database/*.ts",
+        "./routes/*": "./routes/*.ts",
+        "./tests/*": "./tests/*.ts",
+        "./*": "./app/*.ts"
+    }
+}

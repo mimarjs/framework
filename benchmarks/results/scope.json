@@ -1,0 +1,151 @@
+{
+    "benchmark": "scope",
+    "measured": "2026-12-04",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "warmupSeconds": 3,
+        "durationSeconds": 10,
+        "connections": 50,
+        "pipelining": 1,
+        "loadGenerator": "autocannon 9, same machine, separate process"
+    },
+    "note": "Throughput lost to the scope, in percent, compared with the same server without it. Negative numbers are noise.",
+    "overhead": {
+        "runOnlyPercent": -0.7,
+        "runOnlyWithDatabasePercent": 3.2,
+        "reads": {
+            "5": {
+                "withoutDatabasePercent": 0,
+                "withDatabasePercent": 3.5
+            },
+            "20": {
+                "withoutDatabasePercent": 3.4,
+                "withDatabasePercent": -1
+            },
+            "50": {
+                "withoutDatabasePercent": 6.3,
+                "withDatabasePercent": -0.9
+            }
+        }
+    },
+    "results": [
+        {
+            "scenario": "bare node:http",
+            "requestsPerSecond": 167116,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "one AsyncLocalStorage.run per request",
+            "requestsPerSecond": 168349,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "5 awaited helper calls, no scope",
+            "requestsPerSecond": 164381,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "5 awaited helper calls reading the scope",
+            "requestsPerSecond": 164393,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "20 awaited helper calls, no scope",
+            "requestsPerSecond": 160564,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "20 awaited helper calls reading the scope",
+            "requestsPerSecond": 155142,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "50 awaited helper calls, no scope",
+            "requestsPerSecond": 145251,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "50 awaited helper calls reading the scope",
+            "requestsPerSecond": 136081,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "bare node:http, 1 ms database call",
+            "requestsPerSecond": 30186,
+            "latencyP50": 1,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "one AsyncLocalStorage.run per request, 1 ms database call",
+            "requestsPerSecond": 29226,
+            "latencyP50": 2,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "5 awaited helper calls, no scope, 1 ms database call",
+            "requestsPerSecond": 30077,
+            "latencyP50": 2,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "5 awaited helper calls reading the scope, 1 ms database call",
+            "requestsPerSecond": 29022,
+            "latencyP50": 2,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "20 awaited helper calls, no scope, 1 ms database call",
+            "requestsPerSecond": 28133,
+            "latencyP50": 2,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "20 awaited helper calls reading the scope, 1 ms database call",
+            "requestsPerSecond": 28427,
+            "latencyP50": 2,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "50 awaited helper calls, no scope, 1 ms database call",
+            "requestsPerSecond": 29350,
+            "latencyP50": 1,
+            "latencyP99": 2,
+            "errors": 0
+        },
+        {
+            "scenario": "50 awaited helper calls reading the scope, 1 ms database call",
+            "requestsPerSecond": 29618,
+            "latencyP50": 1,
+            "latencyP99": 2,
+            "errors": 0
+        }
+    ]
+}

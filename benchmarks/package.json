@@ -1,0 +1,15 @@
+{
+    "name": "@mimar/benchmarks",
+    "private": true,
+    "type": "module",
+    "description": "Performance benchmarks with a fixed methodology. Results are recorded in results/.",
+    "scripts": {
+        "bench": "node run.ts",
+        "bench:check": "node run.ts --check",
+        "typecheck:bench": "node typecheck/run.ts",
+        "typecheck": "tsc --noEmit -p tsconfig.json"
+    },
+    "devDependencies": {
+        "autocannon": "9.0.0"
+    }
+}

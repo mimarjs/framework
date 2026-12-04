@@ -1,0 +1,63 @@
+# Releases are made only by this workflow, never from a developer machine. Publishing uses npm trusted publishing
+# (OpenID Connect, no token) with staged publishing, from the protected `release` environment.
+#
+# Until the first alpha the workflow runs as a dry run: it builds, checks and packs, and prints what would be published.
+name: Release
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+        inputs:
+            publish:
+                description: Publish for real (only once the first alpha is approved)
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release
+    cancel-in-progress: false
+
+jobs:
+    release:
+        runs-on: ubuntu-latest
+        environment: release
+        permissions:
+            contents: write
+            pull-requests: write
+            id-token: write
+        steps:
+            - uses: actions/checkout@v5
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  cache: pnpm
+                  registry-url: https://registry.npmjs.org
+            # The guides of the version being released. Before 1.0 that is `main`; afterwards, the branch of the minor version.
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/docs
+                  ref: main
+                  path: .docs
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm check
+              env:
+                  MIMAR_DOCS_PATH: .docs
+            - run: pnpm test
+            - run: node tools/copy-docs.ts --from .docs
+            - name: Pack (dry run)
+              if: ${{ !inputs.publish }}
+              run: |
+                  pnpm --filter mimar --filter create-mimar exec npm pack --dry-run
+                  pnpm changeset status --verbose || true
+            - name: Version or publish
+              if: ${{ inputs.publish }}
+              uses: changesets/action@v1
+              with:
+                  publish: pnpm changeset publish
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

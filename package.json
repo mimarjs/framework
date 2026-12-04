@@ -1,0 +1,27 @@
+{
+    "name": "mimar-workspace",
+    "private": true,
+    "type": "module",
+    "packageManager": "pnpm@11.22.0",
+    "engines": {
+        "node": ">=26.14.0"
+    },
+    "scripts": {
+        "build": "pnpm --filter mimar build",
+        "check": "biome check . && pnpm typecheck && node tools/check-layers.ts && node tools/check-exports.ts && pnpm build && node tools/api-snapshot.ts --check && node tools/check-docs.ts",
+        "typecheck": "tsc --noEmit -p tsconfig.json && pnpm -r --if-present typecheck",
+        "test": "pnpm -r --if-present test",
+        "test:db": "TEST_DATABASES=sqlite,postgres,mysql pnpm -r --if-present test",
+        "api:update": "pnpm build && node tools/api-snapshot.ts --update",
+        "bench": "pnpm --filter @mimar/benchmarks bench",
+        "bench:check": "pnpm --filter @mimar/benchmarks bench:check",
+        "changeset": "changeset",
+        "format": "biome check --write ."
+    },
+    "devDependencies": {
+        "@biomejs/biome": "^2.6.10",
+        "@changesets/cli": "^3.1.0",
+        "@types/node": "^26.6.11",
+        "typescript": "^7.0.2"
+    }
+}

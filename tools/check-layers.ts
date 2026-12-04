@@ -1,0 +1,162 @@
+// Enforces the module layering of packages/mimar/src, as declared in tools/layers.json.
+//
+//   1. A module imports only from a lower layer, or from its own layer when tools/layers.json lists the pair.
+//   2. Another module is imported only through its index.ts.
+//   3. The forbidden pairs in layers.json are never imported, whatever their layers.
+//   4. Nothing imports `foundation` except the modules listed in foundationImporters (and the root index).
+//   5. Layer 0 imports Node built-ins only; other bare imports must be dependencies of the package.
+//   6. A module's index.ts contains only `export ... from` statements.
+//   7. No module-level mutable state (`let`, `var`, or a module-level Map/Set) outside the allowed files.
+import { readFileSync } from 'node:fs'
+import { dirname, join, normalize, relative, sep } from 'node:path'
+import { type LayerConfig, readJson, readLayers, report, repositoryRoot, walk } from './lib.ts'
+
+interface Import {
+    specifier: string
+    line: number
+}
+
+const importPatterns = [
+    /\bfrom\s*['"]([^'"]+)['"]/g, // import … from '…', export … from '…'
+    /^\s*import\s*['"]([^'"]+)['"]/gm, // import '…'
+    /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g, // import('…')
+]
+
+export function findImports(source: string): Import[] {
+    const found: Import[] = []
+    for (const pattern of importPatterns) {
+        for (const match of source.matchAll(pattern)) {
+            const specifier = match[1]!
+            const line = source.slice(0, match.index).split('\n').length
+            found.push({ specifier, line })
+        }
+    }
+    return found.sort((a, b) => a.line - b.line)
+}
+
+/** Strips comments and string contents well enough to look at the statements of a file. */
+function withoutComments(source: string): string {
+    return source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' ')).replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
+function moduleOf(file: string): string | null {
+    const parts = file.split('/')
+    return parts.length > 1 ? parts[0]! : null
+}
+
+export function checkLayers(root: string): string[] {
+    const config: LayerConfig = readLayers(root)
+    const packageDirectory = join(root, 'packages', 'mimar')
+    const src = join(packageDirectory, 'src')
+    const manifest = readJson<{ dependencies?: Record<string, string>; peerDependencies?: Record<string, string> }>(
+        join(packageDirectory, 'package.json'),
+    )
+    const declared = new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.peerDependencies ?? {})])
+    const problems: string[] = []
+    const layerName = (layer: number) => `${layer} ${config.layers[layer] ?? ''}`.trim()
+
+    for (const file of walk(src, (name) => name.endsWith('.ts'))) {
+        const source = readFileSync(join(src, file), 'utf8')
+        const own = moduleOf(file)
+        const ownConfig = own ? config.modules[own] : undefined
+        const where = `packages/mimar/src/${file}`
+        const isTest = /\.test(-d)?\.ts$/.test(file)
+
+        if (own && !ownConfig) {
+            problems.push(`${where}: module \`${own}\` is not listed in tools/layers.json. Add it with its layer.`)
+            continue
+        }
+
+        if (file.endsWith('/index.ts') && file.split('/').length === 2) {
+            const statements = withoutComments(source)
+                .split(/;|\n(?=\s*export\b)/)
+                .map((statement) => statement.trim())
+                .filter(Boolean)
+            for (const statement of statements) {
+                if (!/^export\s*(type\s*)?(\*|\{[\s\S]*?\})\s*(from\s*['"][^'"]+['"])?$/.test(statement) && statement !== 'export {}') {
+                    problems.push(`${where}: an index.ts holds only re-exports. Move \`${statement.split('\n')[0]}\` into its own file.`)
+                }
+            }
+        }
+
+        if (!isTest && !config.mutableStateAllowed.includes(file)) {
+            const code = withoutComments(source).split('\n')
+            code.forEach((text, index) => {
+                const declaration = /^(?:export\s+)?(let|var)\s/.exec(text)
+                if (declaration) {
+                    problems.push(
+                        `${where}:${index + 1}: module-level \`${declaration[1]}\`. State lives on the Application or in the scope, never at module level.`,
+                    )
+                } else if (/^(export\s+)?const\s+\w+\s*(:[^=]+)?=\s*new\s+(Map|Set|WeakMap|WeakSet)\b/.test(text)) {
+                    problems.push(
+                        `${where}:${index + 1}: a module-level Map or Set is mutable state. Keep it on the Application or in the scope.`,
+                    )
+                }
+            })
+        }
+
+        for (const { specifier, line } of findImports(source)) {
+            const at = `${where}:${line}`
+            if (specifier.startsWith('node:')) continue
+
+            if (!specifier.startsWith('.')) {
+                const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]!
+                if (name === 'mimar') {
+                    problems.push(`${at}: framework code imports other modules by relative path, not through \`${specifier}\`.`)
+                } else if (ownConfig?.layer === 0) {
+                    problems.push(`${at}: layer 0 (support) imports Node built-ins only, not \`${specifier}\`.`)
+                } else if (!declared.has(name)) {
+                    problems.push(`${at}: \`${name}\` is not a dependency of packages/mimar. Dependencies are a closed list (ADR-17).`)
+                }
+                continue
+            }
+
+            const target = normalize(join(dirname(join(src, file)), specifier))
+            const inSrc = relative(src, target).split(sep).join('/')
+            if (inSrc.startsWith('..')) {
+                problems.push(`${at}: \`${specifier}\` leaves packages/mimar/src.`)
+                continue
+            }
+            const targetModule = moduleOf(inSrc)
+            if (targetModule === own) continue
+            if (targetModule === null) {
+                problems.push(`${at}: nothing imports the package's root index; import the module that defines the value.`)
+                continue
+            }
+            const targetConfig = config.modules[targetModule]
+            if (!targetConfig) {
+                problems.push(`${at}: \`${targetModule}\` is not a module listed in tools/layers.json.`)
+                continue
+            }
+            if (inSrc !== `${targetModule}/index.ts`) {
+                problems.push(`${at}: import \`${targetModule}\` through its index.ts, not \`${inSrc}\`. Export what you need from it.`)
+            }
+            if (own === null) continue // the root index may re-export any module
+
+            const forbidden = config.forbidden.find((pair) => pair.from === own && pair.to === targetModule)
+            if (forbidden) {
+                problems.push(`${at}: \`${own}\` must not import \`${targetModule}\`: ${forbidden.why}.`)
+                continue
+            }
+            if (targetModule === 'foundation' && !config.foundationImporters.includes(own)) {
+                problems.push(`${at}: nothing imports \`foundation\` except ${config.foundationImporters.join(', ')} and the CLI entry.`)
+                continue
+            }
+            const ownLayer = ownConfig!.layer
+            if (targetConfig.layer > ownLayer) {
+                problems.push(
+                    `${at}: \`${own}\` (layer ${layerName(ownLayer)}) must not import \`${targetModule}\` (layer ${layerName(targetConfig.layer)}). A module imports only from lower layers.`,
+                )
+            } else if (targetConfig.layer === ownLayer && !config.sameLayer.some((pair) => pair.from === own && pair.to === targetModule)) {
+                problems.push(
+                    `${at}: \`${own}\` imports \`${targetModule}\` from the same layer (${layerName(ownLayer)}). List the pair under sameLayer in tools/layers.json with the reason.`,
+                )
+            }
+        }
+    }
+    return problems
+}
+
+if (import.meta.main) {
+    report('check-layers', checkLayers(repositoryRoot()), 'the module layering holds')
+}

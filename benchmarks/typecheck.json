@@ -1,0 +1,74 @@
+{
+    "measured": "2026-12-04",
+    "node": "v26.14.0",
+    "typescript": "Version 7.0.2",
+    "machine": "Apple M4, 10 cores, 16 GB, darwin/arm64",
+    "source": "API design spikes 01 (models), 02 (routes and pages), 03 (validation)",
+    "method": "Median of three full `tsc --noEmit --extendedDiagnostics` runs after one warm-up; then an `--incremental` run after one handler file changed.",
+    "budget": {
+        "models": 100,
+        "seconds": 15
+    },
+    "results": [
+        {
+            "models": 20,
+            "files": 65,
+            "handlers": 60,
+            "routes": 60,
+            "inputs": 20,
+            "pages": 40,
+            "full": {
+                "seconds": 0.1,
+                "memoryMegabytes": 69,
+                "instantiations": 203744,
+                "types": 31828
+            },
+            "oneFileChanged": {
+                "seconds": 0.09,
+                "memoryMegabytes": 49,
+                "instantiations": 50912,
+                "types": 10500
+            }
+        },
+        {
+            "models": 100,
+            "files": 305,
+            "handlers": 300,
+            "routes": 300,
+            "inputs": 100,
+            "pages": 200,
+            "full": {
+                "seconds": 0.27,
+                "memoryMegabytes": 183,
+                "instantiations": 940274,
+                "types": 123252
+            },
+            "oneFileChanged": {
+                "seconds": 0.18,
+                "memoryMegabytes": 91,
+                "instantiations": 207726,
+                "types": 36839
+            }
+        },
+        {
+            "models": 300,
+            "files": 905,
+            "handlers": 900,
+            "routes": 900,
+            "inputs": 300,
+            "pages": 600,
+            "full": {
+                "seconds": 0.72,
+                "memoryMegabytes": 463,
+                "instantiations": 2782275,
+                "types": 349353
+            },
+            "oneFileChanged": {
+                "seconds": 0.47,
+                "memoryMegabytes": 196,
+                "instantiations": 599726,
+                "types": 102637
+            }
+        }
+    ]
+}

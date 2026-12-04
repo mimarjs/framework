@@ -1,0 +1,204 @@
+{
+    "name": "mimar",
+    "version": "0.0.0",
+    "description": "A batteries-included web framework for Node.js, written in TypeScript, inspired by Laravel.",
+    "license": "MIT",
+    "type": "module",
+    "engines": {
+        "node": ">=26.14.0"
+    },
+    "bin": {
+        "mimar": "./bin/mimar.js"
+    },
+    "files": [
+        "bin",
+        "dist",
+        "src",
+        "!src/**/*.test.ts",
+        "!src/**/*.test-d.ts",
+        "docs"
+    ],
+    "exports": {
+        ".": {
+            "mimar-source": "./src/index.ts",
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./str": {
+            "mimar-source": "./src/str/index.ts",
+            "types": "./dist/str/index.d.ts",
+            "default": "./dist/str/index.js"
+        },
+        "./time": {
+            "mimar-source": "./src/time/index.ts",
+            "types": "./dist/time/index.d.ts",
+            "default": "./dist/time/index.js"
+        },
+        "./log": {
+            "mimar-source": "./src/log/index.ts",
+            "types": "./dist/log/index.d.ts",
+            "default": "./dist/log/index.js"
+        },
+        "./crypt": {
+            "mimar-source": "./src/crypt/index.ts",
+            "types": "./dist/crypt/index.d.ts",
+            "default": "./dist/crypt/index.js"
+        },
+        "./hash": {
+            "mimar-source": "./src/hash/index.ts",
+            "types": "./dist/hash/index.d.ts",
+            "default": "./dist/hash/index.js"
+        },
+        "./tracing": {
+            "mimar-source": "./src/tracing/index.ts",
+            "types": "./dist/tracing/index.d.ts",
+            "default": "./dist/tracing/index.js"
+        },
+        "./task": {
+            "mimar-source": "./src/task/index.ts",
+            "types": "./dist/task/index.d.ts",
+            "default": "./dist/task/index.js"
+        },
+        "./console": {
+            "mimar-source": "./src/console/index.ts",
+            "types": "./dist/console/index.d.ts",
+            "default": "./dist/console/index.js"
+        },
+        "./db": {
+            "mimar-source": "./src/db/index.ts",
+            "types": "./dist/db/index.d.ts",
+            "default": "./dist/db/index.js"
+        },
+        "./schema": {
+            "mimar-source": "./src/schema/index.ts",
+            "types": "./dist/schema/index.d.ts",
+            "default": "./dist/schema/index.js"
+        },
+        "./redis": {
+            "mimar-source": "./src/redis/index.ts",
+            "types": "./dist/redis/index.d.ts",
+            "default": "./dist/redis/index.js"
+        },
+        "./cache": {
+            "mimar-source": "./src/cache/index.ts",
+            "types": "./dist/cache/index.d.ts",
+            "default": "./dist/cache/index.js"
+        },
+        "./storage": {
+            "mimar-source": "./src/storage/index.ts",
+            "types": "./dist/storage/index.d.ts",
+            "default": "./dist/storage/index.js"
+        },
+        "./http-client": {
+            "mimar-source": "./src/http-client/index.ts",
+            "types": "./dist/http-client/index.d.ts",
+            "default": "./dist/http-client/index.js"
+        },
+        "./model": {
+            "mimar-source": "./src/model/index.ts",
+            "types": "./dist/model/index.d.ts",
+            "default": "./dist/model/index.js"
+        },
+        "./factory": {
+            "mimar-source": "./src/factory/index.ts",
+            "types": "./dist/factory/index.d.ts",
+            "default": "./dist/factory/index.js"
+        },
+        "./queue": {
+            "mimar-source": "./src/queue/index.ts",
+            "types": "./dist/queue/index.d.ts",
+            "default": "./dist/queue/index.js"
+        },
+        "./events": {
+            "mimar-source": "./src/events/index.ts",
+            "types": "./dist/events/index.d.ts",
+            "default": "./dist/events/index.js"
+        },
+        "./schedule": {
+            "mimar-source": "./src/schedule/index.ts",
+            "types": "./dist/schedule/index.d.ts",
+            "default": "./dist/schedule/index.js"
+        },
+        "./feature": {
+            "mimar-source": "./src/feature/index.ts",
+            "types": "./dist/feature/index.d.ts",
+            "default": "./dist/feature/index.js"
+        },
+        "./http": {
+            "mimar-source": "./src/http/index.ts",
+            "types": "./dist/http/index.d.ts",
+            "default": "./dist/http/index.js"
+        },
+        "./routing": {
+            "mimar-source": "./src/routing/index.ts",
+            "types": "./dist/routing/index.d.ts",
+            "default": "./dist/routing/index.js"
+        },
+        "./session": {
+            "mimar-source": "./src/session/index.ts",
+            "types": "./dist/session/index.d.ts",
+            "default": "./dist/session/index.js"
+        },
+        "./validation": {
+            "mimar-source": "./src/validation/index.ts",
+            "types": "./dist/validation/index.d.ts",
+            "default": "./dist/validation/index.js"
+        },
+        "./view": {
+            "mimar-source": "./src/view/index.ts",
+            "types": "./dist/view/index.d.ts",
+            "default": "./dist/view/index.js"
+        },
+        "./vite": {
+            "mimar-source": "./src/vite/index.ts",
+            "types": "./dist/vite/index.d.ts",
+            "default": "./dist/vite/index.js"
+        },
+        "./inertia": {
+            "mimar-source": "./src/inertia/index.ts",
+            "types": "./dist/inertia/index.d.ts",
+            "default": "./dist/inertia/index.js"
+        },
+        "./auth": {
+            "mimar-source": "./src/auth/index.ts",
+            "types": "./dist/auth/index.d.ts",
+            "default": "./dist/auth/index.js"
+        },
+        "./broadcast": {
+            "mimar-source": "./src/broadcast/index.ts",
+            "types": "./dist/broadcast/index.d.ts",
+            "default": "./dist/broadcast/index.js"
+        },
+        "./client": {
+            "mimar-source": "./src/client/index.ts",
+            "types": "./dist/client/index.d.ts",
+            "default": "./dist/client/index.js"
+        },
+        "./mail": {
+            "mimar-source": "./src/mail/index.ts",
+            "types": "./dist/mail/index.d.ts",
+            "default": "./dist/mail/index.js"
+        },
+        "./notification": {
+            "mimar-source": "./src/notification/index.ts",
+            "types": "./dist/notification/index.d.ts",
+            "default": "./dist/notification/index.js"
+        },
+        "./workflow": {
+            "mimar-source": "./src/workflow/index.ts",
+            "types": "./dist/workflow/index.d.ts",
+            "default": "./dist/workflow/index.js"
+        },
+        "./testing": {
+            "mimar-source": "./src/testing/index.ts",
+            "types": "./dist/testing/index.d.ts",
+            "default": "./dist/testing/index.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "typecheck": "tsc --noEmit -p tsconfig.json",
+        "test": "node --test --conditions=mimar-source \"src/**/*.test.ts\" \"tests/**/*.test.ts\""
+    }
+}

@@ -1,0 +1,65 @@
+{
+    "layers": ["support", "core", "infrastructure", "domain plumbing", "http", "composed", "foundation"],
+    "modules": {
+        "support": { "layer": 0 },
+        "str": { "layer": 0, "subpath": "./str" },
+        "time": { "layer": 0, "subpath": "./time" },
+        "errors": { "layer": 0 },
+        "env": { "layer": 0 },
+
+        "scope": { "layer": 1 },
+        "container": { "layer": 1 },
+        "config": { "layer": 1 },
+        "log": { "layer": 1, "subpath": "./log" },
+        "crypt": { "layer": 1, "subpath": "./crypt" },
+        "hash": { "layer": 1, "subpath": "./hash" },
+        "tracing": { "layer": 1, "subpath": "./tracing" },
+        "task": { "layer": 1, "subpath": "./task" },
+        "console": { "layer": 1, "subpath": "./console" },
+
+        "db": { "layer": 2, "subpath": "./db" },
+        "schema": { "layer": 2, "subpath": "./schema" },
+        "redis": { "layer": 2, "subpath": "./redis" },
+        "cache": { "layer": 2, "subpath": "./cache" },
+        "storage": { "layer": 2, "subpath": "./storage" },
+        "http-client": { "layer": 2, "subpath": "./http-client" },
+
+        "model": { "layer": 3, "subpath": "./model" },
+        "migrations": { "layer": 3 },
+        "factory": { "layer": 3, "subpath": "./factory" },
+        "pagination": { "layer": 3 },
+        "queue": { "layer": 3, "subpath": "./queue" },
+        "events": { "layer": 3, "subpath": "./events" },
+        "schedule": { "layer": 3, "subpath": "./schedule" },
+        "feature": { "layer": 3, "subpath": "./feature" },
+
+        "http": { "layer": 4, "subpath": "./http" },
+        "routing": { "layer": 4, "subpath": "./routing" },
+        "cookie": { "layer": 4 },
+        "session": { "layer": 4, "subpath": "./session" },
+        "validation": { "layer": 4, "subpath": "./validation" },
+        "view": { "layer": 4, "subpath": "./view" },
+        "vite": { "layer": 4, "subpath": "./vite" },
+        "inertia": { "layer": 4, "subpath": "./inertia" },
+        "auth": { "layer": 4, "subpath": "./auth" },
+        "broadcast": { "layer": 4, "subpath": "./broadcast" },
+        "client": { "layer": 4, "subpath": "./client" },
+
+        "mail": { "layer": 5, "subpath": "./mail" },
+        "notification": { "layer": 5, "subpath": "./notification" },
+        "workflow": { "layer": 5, "subpath": "./workflow" },
+        "reverb": { "layer": 5 },
+
+        "foundation": { "layer": 6 },
+        "testing": { "layer": 6, "subpath": "./testing" }
+    },
+    "sameLayer": [{ "from": "testing", "to": "foundation", "why": "the test harness builds applications" }],
+    "forbidden": [
+        { "from": "validation", "to": "db", "why": "database rules are contributed by model, so validation works without a database" },
+        { "from": "http", "to": "inertia", "why": "Inertia is middleware that plugs into the kernel" },
+        { "from": "http", "to": "session", "why": "sessions are middleware that plug into the kernel" },
+        { "from": "http", "to": "auth", "why": "auth is middleware that plugs into the kernel" }
+    ],
+    "foundationImporters": ["testing"],
+    "mutableStateAllowed": ["scope/scope.ts"]
+}

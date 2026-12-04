@@ -1,0 +1,5 @@
+{
+    "scope": {
+        "maxOverheadOfDatabaseRequestPercent": 10
+    }
+}
