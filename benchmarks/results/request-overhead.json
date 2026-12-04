@@ -1,0 +1,39 @@
+{
+    "benchmark": "request overhead",
+    "measured": "2026-12-04",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "warmupSeconds": 3,
+        "durationSeconds": 10,
+        "connections": 50,
+        "pipelining": 1,
+        "loadGenerator": "autocannon 9, same machine, separate process",
+        "notes": "APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors"
+    },
+    "latencyRatio": 8,
+    "throughputShare": 32.8,
+    "results": [
+        {
+            "scenario": "bare node:http, JSON",
+            "requestsPerSecond": 171770,
+            "latencyAverage": 0.01,
+            "latencyP50": 0,
+            "latencyP99": 0,
+            "errors": 0
+        },
+        {
+            "scenario": "examples/hello GET /api/greetings through the full stack",
+            "requestsPerSecond": 56307,
+            "latencyAverage": 0.08,
+            "latencyP50": 0,
+            "latencyP99": 1,
+            "errors": 619411
+        }
+    ]
+}

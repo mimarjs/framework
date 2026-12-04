@@ -1,0 +1,58 @@
+import type { Config, ConfigSection } from '../config/index.ts';
+import type { Container } from '../container/index.ts';
+import type { Env } from '../env/index.ts';
+import type { MiddlewareConfig } from '../http/index.ts';
+import type { LogChannelFactory } from '../log/index.ts';
+import type { Routing } from '../routing/index.ts';
+import type { Draft, Frozen, Key } from '../support/index.ts';
+import type { Exceptions } from './exceptions.ts';
+declare const providerBrand: unique symbol;
+/** What a factory and a provider's `boot` receive: resolve services, read configuration. */
+export interface Services {
+    resolve<T>(key: Key<T>): T;
+    has(key: Key<unknown>): boolean;
+    readonly config: Frozen<Config>;
+}
+/** Registers drivers by name: `app.log().extend('papertrail', factory)`. */
+export interface Drivers<Factory> {
+    extend(name: string, factory: Factory): void;
+}
+/** What a provider's `register` receives: bindings, plus the builders the application's `with…` callbacks get. */
+export interface Registrar {
+    /** Built the first time it is resolved, then shared for the life of the application. */
+    singleton<T>(key: Key<T>, factory: (app: Services) => NoInfer<T>): void;
+    /** Built again on every resolve. */
+    bind<T>(key: Key<T>, factory: (app: Services) => NoInfer<T>): void;
+    /** A value that already exists. */
+    instance<T>(key: Key<T>, value: NoInfer<T>): void;
+    /** The configuration, final at this point. */
+    readonly config: Frozen<Config>;
+    routing(): Routing;
+    middleware(): MiddlewareConfig;
+    exceptions(): Exceptions;
+    /** Adds definitions a package or an unusual location holds: commands, ticks (and, as they arrive, jobs, events, listeners…). */
+    add(...definitions: unknown[]): void;
+    /** Log channels by name. */
+    log(): Drivers<LogChannelFactory>;
+}
+/** What a provider's `config` hook receives: the configuration while it can still change, and a way to add sections. */
+export type ConfigDraft = Draft<Config> & {
+    add(section: ConfigSection<unknown>): void;
+};
+export interface ProviderDefinition {
+    /** A unique name, shown in messages and `mimar about`. */
+    name: string;
+    /** Package defaults for configuration. The application's config/ files run afterwards and win. */
+    config?(config: ConfigDraft, env: Env): void;
+    /** Bind services; add routes, middleware, commands and drivers. Nothing can be resolved yet. */
+    register?(app: Registrar): void;
+    /** After every provider has registered: resolve services, run startup checks. May be async. */
+    boot?(app: Services): void | Promise<void>;
+}
+export interface Provider extends Readonly<ProviderDefinition> {
+    readonly [providerBrand]: true;
+}
+/** Defines a service provider. It has no side effect; list it in `.withProviders([...])`. */
+export declare function defineProvider(definition: ProviderDefinition): Provider;
+export declare function isProvider(value: unknown): value is Provider;
+export type { Container };

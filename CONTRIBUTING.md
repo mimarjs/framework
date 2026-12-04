@@ -35,8 +35,8 @@ Modules are layered. A module imports only from lower layers; a same-layer impor
 
 | Layer             | Modules                                                                                                        |
 | ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| 0 Support         | `support`, `str`, `time`, `errors`, `env` (Node built-ins only)                                                |
-| 1 Core            | `scope`, `container`, `config`, `log`, `crypt`, `hash`, `tracing`, `task`, `console`                           |
+| 0 Support         | `support`, `str`, `errors`, `env` (Node built-ins only)                                                        |
+| 1 Core            | `scope`, `time`, `container`, `config`, `log`, `crypt`, `hash`, `tracing`, `task`, `console`                   |
 | 2 Infrastructure  | `db`, `schema`, `redis`, `cache`, `storage`, `http-client`                                                     |
 | 3 Domain plumbing | `model`, `migrations`, `factory`, `pagination`, `queue`, `events`, `schedule`, `feature`                       |
 | 4 HTTP            | `http`, `routing`, `cookie`, `session`, `validation`, `view`, `vite`, `inertia`, `auth`, `broadcast`, `client` |
@@ -52,7 +52,7 @@ A module with a `subpath` in `tools/layers.json` is public (`mimar/http`, `mimar
 - **Dates and times are `Temporal` values**, never `Date`. Read the current time only through `now()`.
 - **Errors** extend `MimarError` and carry a stable `code`. A message says what is wrong, where, and what to do, in one to three sentences, and every message has a test that asserts its text.
 - **Public names** come from Laravel when Laravel has a name for the thing, in camelCase. An API that refers to something the application defined takes the thing itself, never its name as a string.
-- **Formatting** is Biome's: four spaces, single quotes, no semicolons, 140 columns. Private class members use `#private` fields.
+- **Formatting** is Biome's: four spaces, single quotes, no semicolons, 140 columns. Framework classes keep private members in `#private` fields, so nothing outside the framework can depend on them. Model classes are the exception (a `Proxy` cannot reach `#` fields) and use `private`, as guides and starter code do.
 - **Dependencies** are a closed list. Adding one needs the maintainers' agreement before the pull request.
 
 ## Tests

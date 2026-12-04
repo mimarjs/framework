@@ -1,0 +1,464 @@
+// The HTTP kernel: one request in, one response out, in the order of the request lifecycle.
+//
+//   1. wrap the request; resolve scheme, host and client address through trusted proxies; assign a request id;
+//      open the scope; answer the health route before any middleware
+//   2. global middleware → routing (405, OPTIONS, HEAD, trailing slash, static files, fallback, 404)
+//   3. group middleware (web or api) → route middleware → body checks → handler, under the route's timeout
+//   4. an error anywhere becomes a response before it travels back out through middleware
+//   5. after the response: onFinish callbacks, deferred work, the request log line
+import { randomUUID } from 'node:crypto'
+import diagnostics from 'node:diagnostics_channel'
+import { existsSync, statSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { BlockList, isIP } from 'node:net'
+import { join, normalize, sep } from 'node:path'
+import { HttpError } from '../errors/index.ts'
+import { type LogManager, logFields } from '../log/index.ts'
+import { openScope, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
+import { milliseconds } from '../time/index.ts'
+import { compose, isMiddleware } from './middleware.ts'
+import { type BodySource, HttpRequest, parseJsonBody, requestSlot } from './request.ts'
+import { renderError } from './render.ts'
+import { file, fromWebResponse, HttpResponse } from './response.ts'
+import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
+import { prepare, toWebResponse, writeToNode } from './write.ts'
+
+/** The request as the kernel receives it from a Node server, `app.fetch` or the test client. */
+export interface IncomingRequest {
+    method: string
+    /** Path and query, as sent: `/posts?page=2`. */
+    target: string
+    headers: Headers
+    remoteAddress: string
+    /** Whether the connection itself was TLS. */
+    encrypted: boolean
+    body: BodySource
+    raw: IncomingMessage | null
+    /** Aborted when the client goes away. */
+    signal?: AbortSignal
+}
+
+export interface HealthCheck {
+    readonly name: string
+    run(): Promise<void>
+}
+
+export interface ErrorHandling {
+    /** The application's renderers (`exceptions.render`); null when none applies. */
+    render(error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null>
+    /** Records an error (log and report hooks); the kernel calls it for 5xx and status-less errors. */
+    report(error: unknown, context: Record<string, unknown>): void
+    debug: boolean
+}
+
+export interface KernelOptions {
+    app: ScopeApplication
+    matcher: RouteMatcher
+    middleware: { global: readonly Middleware[]; web: readonly Middleware[]; api: readonly Middleware[] }
+    errors: ErrorHandling
+    trustedProxies: readonly string[]
+    /** The configured URL (APP_URL), for requests that carry no usable Host. */
+    appUrl: string
+    health?: { path: string; checks: readonly HealthCheck[] } | null
+    /** Serves files from this folder when no route matches a GET or HEAD (the `public/` folder). */
+    publicDirectory?: string | null
+    log?: LogManager | null
+}
+
+/** Publishes start, end and error events for every request: `mimar:http.request`. */
+export const httpRequestChannel = diagnostics.tracingChannel<{ request: HttpRequest<unknown>; response?: HttpResponse }>(
+    'mimar:http.request',
+)
+
+function proxyList(rules: readonly string[]): BlockList | 'all' | null {
+    if (rules.includes('*')) return 'all'
+    if (rules.length === 0) return null
+    const list = new BlockList()
+    for (const rule of rules) {
+        const [address = '', prefix] = rule.split('/')
+        const type = isIP(address) === 6 ? 'ipv6' : 'ipv4'
+        if (prefix === undefined) list.addAddress(address, type)
+        else list.addSubnet(address, Number(prefix), type)
+    }
+    return list
+}
+
+function isTrusted(list: BlockList | 'all' | null, address: string): boolean {
+    if (list === null) return false
+    if (list === 'all') return true
+    const plain = address.replace(/^::ffff:/, '')
+    const type = isIP(plain) === 6 ? 'ipv6' : 'ipv4'
+    return isIP(plain) !== 0 && list.check(plain, type)
+}
+
+export class HttpKernel {
+    readonly #options: KernelOptions
+    readonly #proxies: BlockList | 'all' | null
+    readonly #pipelines = new WeakMap<ResolvedRoute, (request: HttpRequest) => Promise<HttpResponse>>()
+    readonly #global: (request: HttpRequest) => Promise<HttpResponse>
+    readonly #inFlight = new Set<Promise<unknown>>()
+    /** Each request's own abort controller: aborted when the client leaves, the route times out or the request ends. */
+    readonly #aborts = new WeakMap<HttpRequest, AbortController>()
+
+    constructor(options: KernelOptions) {
+        this.#options = options
+        this.#proxies = proxyList(options.trustedProxies)
+        this.#global = compose(options.middleware.global, (request) => this.#route(request))
+    }
+
+    /** How many requests are being handled now. */
+    get inFlight(): number {
+        return this.#inFlight.size
+    }
+
+    /** Waits until every request in flight has finished (graceful shutdown). */
+    async drain(): Promise<void> {
+        while (this.#inFlight.size > 0) await Promise.allSettled([...this.#inFlight])
+    }
+
+    /** A Node request listener. */
+    readonly listener = (incoming: IncomingMessage, outgoing: ServerResponse): void => {
+        const client = new AbortController()
+        outgoing.on('close', () => {
+            if (!outgoing.writableFinished) client.abort(new Error('The client closed the connection.'))
+        })
+        const headers = new Headers()
+        for (let index = 0; index < incoming.rawHeaders.length; index += 2) {
+            try {
+                headers.append(incoming.rawHeaders[index]!, incoming.rawHeaders[index + 1]!)
+            } catch {
+                // a header Node accepted but the Headers class refuses is dropped
+            }
+        }
+        const work = this.#run(
+            {
+                method: incoming.method ?? 'GET',
+                target: incoming.url ?? '/',
+                headers,
+                remoteAddress: incoming.socket.remoteAddress ?? '',
+                encrypted: (incoming.socket as { encrypted?: boolean }).encrypted === true,
+                body: incoming,
+                raw: incoming,
+                signal: client.signal,
+            },
+            (response, head, signal) => writeToNode(response, outgoing, head, signal),
+        ).catch((error: unknown) => {
+            this.#options.errors.report(error, { during: 'writing the response' })
+            if (!outgoing.headersSent) outgoing.writeHead(500).end()
+            else outgoing.destroy()
+        })
+        this.#track(work)
+    }
+
+    /** Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. */
+    async fetch(request: Request, remoteAddress = '127.0.0.1'): Promise<Response> {
+        const url = new URL(request.url)
+        const headers = new Headers(request.headers)
+        if (!headers.has('host')) headers.set('host', url.host)
+        let result: Response | undefined
+        const work = this.#run(
+            {
+                method: request.method,
+                target: `${url.pathname}${url.search}`,
+                headers,
+                remoteAddress,
+                encrypted: url.protocol === 'https:',
+                body: request.body as BodySource,
+                raw: null,
+                signal: request.signal,
+            },
+            async (response, head, signal) => {
+                result = toWebResponse(response, head, signal)
+            },
+        )
+        this.#track(work)
+        await work
+        return result!
+    }
+
+    #track(work: Promise<unknown>): void {
+        this.#inFlight.add(work)
+        void work.finally(() => this.#inFlight.delete(work))
+    }
+
+    async #run(
+        incoming: IncomingRequest,
+        send: (response: HttpResponse, head: boolean, signal: AbortSignal) => Promise<void>,
+    ): Promise<void> {
+        const started = performance.now()
+        const { app } = this.#options
+        let request: HttpRequest | null = null
+        let handle: ScopeHandle | null = null
+        let response: HttpResponse
+        try {
+            const abort = new AbortController()
+            if (incoming.signal?.aborted) abort.abort(incoming.signal.reason)
+            else incoming.signal?.addEventListener('abort', () => abort.abort(incoming.signal?.reason), { once: true })
+            request = this.#wrap(incoming, abort.signal)
+            this.#aborts.set(request, abort)
+            handle = openScope(app, 'request', {
+                signal: abort.signal,
+                slots: [
+                    requestSlot.entry(request),
+                    logFields.entry({ request: { id: request.id, method: request.method, path: request.path } }),
+                ],
+            })
+            const current = request
+            response = await handle.run(() =>
+                httpRequestChannel.hasSubscribers
+                    ? httpRequestChannel.tracePromise(() => this.#respond(current), { request: current })
+                    : this.#respond(current),
+            )
+            response = await handle.run(async () => {
+                try {
+                    return prepare(response)
+                } catch (error) {
+                    return this.#error(error, current)
+                }
+            })
+            await handle.run(() => send(response, current.method === 'HEAD', handle!.scope.signal))
+        } catch (error) {
+            // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
+            if (request === null) {
+                response = await renderError(error, null, { debug: false, json: false })
+                await send(prepare(response), false, new AbortController().signal)
+                return
+            }
+            throw error
+        } finally {
+            if (request !== null && handle !== null) {
+                const finished = request
+                const scopeHandle = handle
+                await scopeHandle.run(async () => {
+                    for (const callback of HttpRequest.finishCallbacks(finished)) {
+                        try {
+                            await callback()
+                        } catch (error) {
+                            app.report(error, { during: 'request.onFinish' })
+                        }
+                    }
+                    this.#logRequest(finished, response!, performance.now() - started)
+                })
+                await scopeHandle.finish()
+            }
+        }
+    }
+
+    #wrap(incoming: IncomingRequest, signal: AbortSignal): HttpRequest {
+        const method = incoming.method.toUpperCase() as Method
+        if (!(methods as readonly string[]).includes(method))
+            throw new HttpError(501, `The method ${incoming.method.slice(0, 20)} is not supported.`)
+        const trusted = isTrusted(this.#proxies, incoming.remoteAddress)
+        const forwarded = (name: string) => (trusted ? (incoming.headers.get(name)?.split(',')[0]?.trim() ?? null) : null)
+        const scheme = forwarded('x-forwarded-proto') ?? (incoming.encrypted ? 'https' : 'http')
+        const host = forwarded('x-forwarded-host') ?? incoming.headers.get('host') ?? new URL(this.#options.appUrl).host
+        if (!incoming.target.startsWith('/')) throw new HttpError(400, 'The request target must be a path.')
+        let url: URL
+        try {
+            url = new URL(`${scheme === 'https' ? 'https' : 'http'}://${host}${incoming.target}`)
+        } catch {
+            throw new HttpError(400, 'The request URL is malformed.')
+        }
+        let ip = incoming.remoteAddress.replace(/^::ffff:/, '')
+        if (trusted) {
+            const chain = (incoming.headers.get('x-forwarded-for') ?? '')
+                .split(',')
+                .map((part) => part.trim())
+                .filter(Boolean)
+            for (let index = chain.length - 1; index >= 0; index--) {
+                ip = chain[index]!
+                if (!isTrusted(this.#proxies, ip) || index === 0) break
+            }
+        }
+        const incomingId = trusted ? incoming.headers.get('x-request-id') : null
+        const id = incomingId !== null && /^[\w.:-]{1,128}$/.test(incomingId) ? incomingId : randomUUID()
+        return new HttpRequest({
+            method,
+            url,
+            headers: incoming.headers,
+            ip,
+            id,
+            signal,
+            body: incoming.body,
+            raw: incoming.raw,
+        })
+    }
+
+    async #respond(request: HttpRequest): Promise<HttpResponse> {
+        try {
+            const health = this.#options.health
+            if (health && request.path === health.path) return await this.#health(health.checks)
+            return await this.#global(request)
+        } catch (error) {
+            return this.#error(error, request)
+        }
+    }
+
+    async #route(request: HttpRequest): Promise<HttpResponse> {
+        if (request.path.length > 1 && request.path.endsWith('/')) {
+            const trimmed = request.path.replace(/\/+$/, '') || '/'
+            if (request.method === 'GET' || request.method === 'HEAD') {
+                return new HttpResponse(308, { kind: 'empty' }, { location: `${trimmed}${request.url.search}` })
+            }
+            return this.#dispatch(request, trimmed)
+        }
+        return this.#dispatch(request, request.path)
+    }
+
+    async #dispatch(request: HttpRequest, path: string): Promise<HttpResponse> {
+        const { matcher } = this.#options
+        const result = matcher.match(request.method === 'HEAD' ? 'GET' : request.method, path, request.url.hostname)
+        if (result.kind === 'found') {
+            HttpRequest.attachRoute(request, result.route, result.params)
+            return this.#pipeline(result.route)(request)
+        }
+        if (result.kind === 'method-not-allowed') {
+            const allow = [
+                ...new Set([...result.allowed, ...(result.allowed.includes('GET') ? (['HEAD'] as Method[]) : []), 'OPTIONS']),
+            ].join(', ')
+            if (request.method === 'OPTIONS') return new HttpResponse(204, { kind: 'empty' }, { allow })
+            throw new HttpError(405, undefined, { allow })
+        }
+        if (request.method === 'GET' || request.method === 'HEAD') {
+            const asset = this.#publicFile(path)
+            if (asset !== null) return file(asset).header('cache-control', 'public, max-age=3600')
+        }
+        const fallback = matcher.fallback()
+        if (fallback !== null) {
+            HttpRequest.attachRoute(request, fallback, {})
+            return this.#pipeline(fallback)(request)
+        }
+        throw new HttpError(404)
+    }
+
+    #publicFile(path: string): string | null {
+        const root = this.#options.publicDirectory
+        if (!root) return null
+        let decoded: string
+        try {
+            decoded = decodeURIComponent(path)
+        } catch {
+            return null
+        }
+        if (decoded.includes('\0')) return null
+        const candidate = normalize(join(root, decoded))
+        if (candidate !== root && !candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return null
+        if (!existsSync(candidate)) return null
+        try {
+            return statSync(candidate).isFile() ? candidate : null
+        } catch {
+            return null
+        }
+    }
+
+    #pipeline(route: ResolvedRoute): (request: HttpRequest) => Promise<HttpResponse> {
+        let pipeline = this.#pipelines.get(route)
+        if (pipeline !== undefined) return pipeline
+        const { middleware } = this.#options
+        const group = route.group === 'web' ? middleware.web : route.group === 'api' ? middleware.api : []
+        const stack = [...group, ...route.middleware].filter((item) => !route.without.some((target) => isMiddleware(item, target)))
+        pipeline = compose(stack, async (request) => {
+            try {
+                return await this.#handler(route, request)
+            } catch (error) {
+                return this.#error(error, request)
+            }
+        })
+        this.#pipelines.set(route, pipeline)
+        return pipeline
+    }
+
+    async #handler(route: ResolvedRoute, request: HttpRequest): Promise<HttpResponse> {
+        if (route.kind === 'mount') {
+            const headers = new Headers(request.headers)
+            const body = request.method === 'GET' || request.method === 'HEAD' ? null : request.stream()
+            const web = new Request(request.url, {
+                method: request.method,
+                headers,
+                body,
+                duplex: 'half',
+                signal: request.signal,
+            } as RequestInit)
+            return fromWebResponse(await (route.handler as unknown as (request: Request) => Promise<Response>)(web))
+        }
+        if (route.kind === 'handler' && request.method !== 'GET' && request.method !== 'HEAD') {
+            // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
+            const type = request.header('content-type') ?? ''
+            if (/json/i.test(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
+            else if (/application\/x-www-form-urlencoded/i.test(type)) await request.bytes()
+        }
+        const run = Promise.resolve().then(() => route.handler(request))
+        if (route.timeout === false) return this.#checked(await run, route)
+        const limit = milliseconds(route.timeout)
+        let timer: NodeJS.Timeout | undefined
+        const expired = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+                const error = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
+                this.#aborts.get(request)?.abort(error)
+                reject(error)
+            }, limit)
+        })
+        try {
+            return this.#checked(await Promise.race([run, expired]), route)
+        } catch (error) {
+            if (error instanceof HttpError && error.status === 503 && error.message.startsWith('The request took longer')) {
+                this.#options.errors.report(error, { route: route.path })
+                run.catch(() => {})
+            }
+            throw error
+        } finally {
+            clearTimeout(timer)
+        }
+    }
+
+    #checked(response: unknown, route: ResolvedRoute): HttpResponse {
+        if (response instanceof HttpResponse) return response
+        throw new TypeError(
+            `The handler for ${route.methods.join('|')} ${route.path} returned ${response === undefined ? 'nothing' : typeof response}, not a response. Return json(…), html(…), redirect(…) or another response helper.`,
+        )
+    }
+
+    async #error(error: unknown, request: HttpRequest): Promise<HttpResponse> {
+        const { errors } = this.#options
+        const status = (error as { status?: unknown } | null)?.status
+        if (typeof status !== 'number' || status >= 500) errors.report(error, {})
+        try {
+            const custom = await errors.render(error, request)
+            if (custom !== null) return custom
+        } catch (renderError) {
+            errors.report(renderError, { during: 'an exceptions.render callback' })
+        }
+        return renderError(error, request, { debug: errors.debug, json: request.route?.group === 'api' })
+    }
+
+    async #health(checks: readonly HealthCheck[]): Promise<HttpResponse> {
+        const failed: string[] = []
+        await Promise.all(
+            checks.map(async (check) => {
+                try {
+                    await check.run()
+                } catch (error) {
+                    failed.push(check.name)
+                    this.#options.errors.report(error, { healthCheck: check.name })
+                }
+            }),
+        )
+        const body = failed.length === 0 ? { status: 'up' } : { status: 'down', failed: failed.sort() }
+        return new HttpResponse(
+            failed.length === 0 ? 200 : 503,
+            { kind: 'json', value: body },
+            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+        )
+    }
+
+    #logRequest(request: HttpRequest, response: HttpResponse, durationMs: number): void {
+        const log = this.#options.log
+        if (!log) return
+        const status = response?.statusCode ?? 500
+        log.write(status >= 500 ? 'error' : 'info', `${request.method} ${request.path} ${status}`, {
+            status,
+            durationMs: Math.round(durationMs * 10) / 10,
+            ip: request.ip,
+        })
+    }
+}

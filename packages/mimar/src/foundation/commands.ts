@@ -1,0 +1,236 @@
+// The built-in commands of this version: list, help, serve, about, route:list, env, key:generate, eval, docs.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { inspect } from 'node:util'
+import { config } from '../config/index.ts'
+import { arg, defineCommand, flag } from '../console/index.ts'
+import { generateKey } from '../crypt/index.ts'
+import { log } from '../log/index.ts'
+import { currentApplication } from '../scope/index.ts'
+import { now } from '../time/index.ts'
+import { type Application, frameworkVersion } from './application.ts'
+
+function app(): Application {
+    return currentApplication('a built-in command') as Application
+}
+
+const list = defineCommand({
+    name: 'list',
+    description: 'List the commands.',
+    run({ io }) {
+        io.write(app().console.listing())
+    },
+})
+
+const help = defineCommand({
+    name: 'help',
+    description: 'Show how to use a command.',
+    args: { command: arg.string('The command.').optional() },
+    run({ args, io }) {
+        const kernel = app().console
+        const command = args.command === undefined ? kernel.get('help') : kernel.get(args.command)
+        if (command === undefined) {
+            io.error(`The command "${args.command}" does not exist. Run "mimar list" to see every command.`)
+            return 1
+        }
+        io.write(kernel.help(command))
+    },
+})
+
+const serve = defineCommand({
+    name: 'serve',
+    description: 'Serve the application over HTTP until stopped (Ctrl+C, or SIGTERM).',
+    flags: {
+        host: flag.string('The address to listen on (SERVER_HOST).').optional(),
+        port: flag.number('The port to listen on (SERVER_PORT).').optional(),
+    },
+    async run({ flags, io }) {
+        const application = app()
+        await application.serve({
+            signal: io.signal,
+            ...(flags.host !== undefined ? { host: flags.host } : {}),
+            ...(flags.port !== undefined ? { port: flags.port } : {}),
+            onListening: (url) => io.line(`Mimar is serving ${application.config.app.name} at ${url} (Ctrl+C to stop)`),
+        })
+    },
+})
+
+const about = defineCommand({
+    name: 'about',
+    description: 'Describe the application: versions, environment, drivers, providers, services, routes.',
+    flags: { json: flag.boolean('Write JSON, for tools and agents.') },
+    run({ flags, io }) {
+        const application = app()
+        const settings = application.config
+        const bindings = application.container.describe().filter((binding) => !binding.internal)
+        const report = {
+            framework: { name: 'mimar', version: frameworkVersion() },
+            node: process.version,
+            environment: {
+                name: settings.app.environment,
+                debug: settings.app.debug,
+                url: settings.app.url,
+                timeZone: settings.app.timeZone,
+            },
+            drivers: { log: settings.log.channels },
+            providers: application.providers.map((provider) => provider.name),
+            services: bindings.map((binding) => ({ name: binding.name, lifetime: binding.lifetime, built: binding.built })),
+            discovered: application.discovered,
+            routes: application.routes.list().length,
+            commands: application.console.all().length,
+            problems: application.startupProblems.map((problem) => problem.message),
+        }
+        if (flags.json) {
+            io.json(report)
+            return
+        }
+        io.table(
+            ['Application', ''],
+            [
+                ['Mimar', report.framework.version],
+                ['Node', report.node],
+                ['Environment', report.environment.name],
+                ['Debug', String(report.environment.debug)],
+                ['URL', report.environment.url],
+                ['Time zone', report.environment.timeZone],
+                ['Log channels', report.drivers.log.join(', ')],
+                ['Routes', String(report.routes)],
+                ['Commands', String(report.commands)],
+            ],
+        )
+        io.newLine()
+        io.table(['Provider'], report.providers.length > 0 ? report.providers.map((name) => [name]) : [['(none)']])
+        io.newLine()
+        io.table(
+            ['Service', 'Lifetime', 'Built'],
+            report.services.length > 0
+                ? report.services.map((service) => [service.name, service.lifetime, service.built ? 'yes' : 'no'])
+                : [['(none)', '', '']],
+        )
+        if (report.discovered.length > 0) {
+            io.newLine()
+            io.line('Discovered:')
+            io.list(report.discovered)
+        }
+        if (report.problems.length > 0) {
+            io.newLine()
+            io.line('Problems that would stop the application from starting:')
+            io.list(report.problems)
+        }
+    },
+})
+
+const routeList = defineCommand({
+    name: 'route:list',
+    description: 'List the routes.',
+    flags: {
+        json: flag.boolean('Write JSON, for tools and agents.'),
+        middleware: flag.boolean("Show each route's middleware."),
+    },
+    run({ flags, io }) {
+        const rows = app().routes.list()
+        if (flags.json) {
+            io.json(rows)
+            return
+        }
+        if (rows.length === 0) {
+            io.line('There are no routes.')
+            return
+        }
+        const headers = flags.middleware ? ['Method', 'Path', 'Handler', 'Middleware'] : ['Method', 'Path', 'Handler']
+        io.table(
+            headers,
+            rows.map((row) => {
+                const base = [row.methods.join('|'), row.path, row.handler]
+                return flags.middleware ? [...base, [row.group ?? '', ...row.middleware].filter(Boolean).join(', ')] : base
+            }),
+        )
+    },
+})
+
+const environment = defineCommand({
+    name: 'env',
+    description: 'Print the current environment (APP_ENV).',
+    run({ io }) {
+        io.line(app().environment)
+    },
+})
+
+const keyGenerate = defineCommand({
+    name: 'key:generate',
+    description: 'Generate the application key (APP_KEY) and write it into .env.',
+    flags: {
+        show: flag.boolean('Print the key instead of writing it.'),
+        force: flag.boolean('Replace an existing key without asking.'),
+    },
+    async run({ flags, io }) {
+        const key = generateKey()
+        if (flags.show) {
+            io.line(key)
+            return
+        }
+        const file = app().path('.env')
+        const contents = existsSync(file) ? readFileSync(file, 'utf8') : ''
+        const existing = /^APP_KEY=(.*)$/m.exec(contents)
+        if (existing && existing[1]!.trim() !== '' && !flags.force) {
+            const replace = await io.confirmInProduction('Replacing APP_KEY signs everyone out and makes encrypted values unreadable.')
+            if (!replace) return 1
+        }
+        const updated = existing
+            ? contents.replace(/^APP_KEY=.*$/m, `APP_KEY=${key}`)
+            : `${contents}${contents === '' || contents.endsWith('\n') ? '' : '\n'}APP_KEY=${key}\n`
+        writeFileSync(file, updated)
+        io.success('The application key was written to .env.')
+    },
+})
+
+const evaluate = defineCommand({
+    name: 'eval',
+    description: 'Evaluate one expression inside the application and print the result. Example: mimar eval "config().app.name"',
+    args: { expression: arg.string('The expression; it may use await, app, config, resolve, now and log.') },
+    flags: { json: flag.boolean('Print the result as JSON.') },
+    async run({ args, flags, io }) {
+        const application = app()
+        const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
+            ...parameters: string[]
+        ) => (...values: unknown[]) => Promise<unknown>
+        const evaluate = new AsyncFunction('app', 'config', 'resolve', 'now', 'log', `return (${args.expression})`)
+        const result = await evaluate(application, config, (key: never) => application.resolve(key), now, log)
+        if (flags.json) io.json(result)
+        else io.line(inspect(result, { depth: 6, colors: false }))
+    },
+})
+
+/** Where this copy of the framework keeps its guides. */
+export function docsDirectory(): string {
+    return fileURLToPath(new URL('../../docs/', import.meta.url))
+}
+
+const docs = defineCommand({
+    name: 'docs',
+    description: 'Print the guides for the installed version: the index, or one guide by topic.',
+    args: { topic: arg.string('A guide, such as routing or testing.').optional() },
+    flags: { path: flag.boolean('Print the folder the guides are in.') },
+    run({ args, flags, io }) {
+        const directory = docsDirectory()
+        if (flags.path) {
+            io.line(directory)
+            return
+        }
+        const file = join(directory, `${args.topic ?? 'documentation'}.md`)
+        if (!existsSync(file)) {
+            if (!existsSync(directory)) {
+                io.error(
+                    `The guides are not in this copy of mimar (${directory}). They are published with each release; in the framework repository run node tools/copy-docs.ts.`,
+                )
+                return 1
+            }
+            io.error(`There is no guide named "${args.topic}". Run "mimar docs" for the list.`)
+            return 1
+        }
+        io.write(readFileSync(file, 'utf8'))
+    },
+})
+
+export const builtInCommands = Object.freeze([list, help, serve, about, routeList, environment, keyGenerate, evaluate, docs])

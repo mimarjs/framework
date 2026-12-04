@@ -1,0 +1,218 @@
+// Middleware: defineMiddleware, the global/web/api stacks, and the built-in middleware that needs no session.
+import { HttpError, MimarError } from '../errors/index.ts'
+import { matches } from '../str/index.ts'
+import type { HttpRequest } from './request.ts'
+import { HttpResponse } from './response.ts'
+import { verifySignedUrl } from './signature.ts'
+import type { Middleware } from './types.ts'
+
+const factoryTag = Symbol.for('mimar.middleware.factory')
+
+/** A middleware factory made by `defineMiddleware`: call it with options to get the middleware. */
+export type MiddlewareFactory<A extends unknown[] = unknown[]> = ((...options: A) => Middleware) & {
+    readonly [factoryTag]: true
+    readonly label: string
+}
+
+/**
+ * Defines configurable middleware. The returned factory tags every middleware it makes, so `.without(factory)`,
+ * `stack.replace(factory, …)` and `route:list` can recognise it whatever its options.
+ */
+export function defineMiddleware<A extends unknown[]>(
+    make: (...options: A) => Middleware,
+    label = make.name || 'middleware',
+): MiddlewareFactory<A> {
+    const factory = (...options: A): Middleware => {
+        const middleware = make(...options)
+        const tagged: Middleware = (request, next) => middleware(request, next)
+        Object.defineProperty(tagged, factoryTag, { value: factory })
+        Object.defineProperty(tagged, 'name', { value: label })
+        return tagged
+    }
+    Object.defineProperty(factory, factoryTag, { value: true })
+    Object.defineProperty(factory, 'label', { value: label })
+    return factory as MiddlewareFactory<A>
+}
+
+/** The factory a middleware was made by, if any. */
+export function factoryOf(middleware: Middleware): unknown {
+    return (middleware as unknown as Record<symbol, unknown>)[factoryTag]
+}
+
+/** Whether `middleware` is `target`, or was made by the factory `target`. */
+export function isMiddleware(middleware: Middleware, target: unknown): boolean {
+    return middleware === target || factoryOf(middleware) === target
+}
+
+/** The name `route:list` shows for a middleware. */
+export function middlewareName(middleware: Middleware): string {
+    return middleware.name || 'anonymous middleware'
+}
+
+type Target = Middleware | MiddlewareFactory<never[]>
+
+/** An ordered list of middleware that the application and providers adjust before boot finishes. */
+export class MiddlewareStack {
+    readonly #name: string
+    #items: Middleware[]
+
+    constructor(name: string, items: readonly Middleware[] = []) {
+        this.#name = name
+        this.#items = [...items]
+    }
+
+    append(...middleware: Middleware[]): this {
+        this.#items.push(...middleware)
+        return this
+    }
+
+    prepend(...middleware: Middleware[]): this {
+        this.#items.unshift(...middleware)
+        return this
+    }
+
+    remove(target: Target): this {
+        this.#items = this.#items.filter((item) => !isMiddleware(item, target))
+        return this
+    }
+
+    replace(target: Target, replacement: Middleware): this {
+        const index = this.#index(target, 'replace')
+        this.#items[index] = replacement
+        return this
+    }
+
+    before(target: Target, ...middleware: Middleware[]): this {
+        this.#items.splice(this.#index(target, 'before'), 0, ...middleware)
+        return this
+    }
+
+    after(target: Target, ...middleware: Middleware[]): this {
+        this.#items.splice(this.#index(target, 'after') + 1, 0, ...middleware)
+        return this
+    }
+
+    has(target: Target): boolean {
+        return this.#items.some((item) => isMiddleware(item, target))
+    }
+
+    list(): readonly Middleware[] {
+        return [...this.#items]
+    }
+
+    #index(target: Target, action: string): number {
+        const index = this.#items.findIndex((item) => isMiddleware(item, target))
+        if (index === -1) {
+            const name = (target as { label?: string }).label ?? target.name ?? 'that middleware'
+            const present = this.#items.map(middlewareName)
+            throw new MimarError(
+                'E_MIDDLEWARE_NOT_IN_STACK',
+                `middleware.${this.#name}.${action}(): ${name} is not in the ${this.#name} stack. It holds: ${present.length === 0 ? 'nothing' : present.join(', ')}.`,
+            )
+        }
+        return index
+    }
+}
+
+/** What `.withMiddleware((middleware) => …)` and `app.middleware()` receive. */
+export class MiddlewareConfig {
+    readonly global: MiddlewareStack
+    readonly web: MiddlewareStack
+    readonly api: MiddlewareStack
+
+    constructor(defaults: { global?: readonly Middleware[]; web?: readonly Middleware[]; api?: readonly Middleware[] } = {}) {
+        this.global = new MiddlewareStack('global', defaults.global)
+        this.web = new MiddlewareStack('web', defaults.web)
+        this.api = new MiddlewareStack('api', defaults.api)
+    }
+}
+
+/** Composes middleware around a final step. Built once per route, not per request. */
+export function compose(
+    stack: readonly Middleware[],
+    last: (request: HttpRequest) => Promise<HttpResponse>,
+): (request: HttpRequest) => Promise<HttpResponse> {
+    return stack.reduceRight<(request: HttpRequest) => Promise<HttpResponse>>(
+        (next, middleware) => (request) => middleware(request, next),
+        last,
+    )
+}
+
+/** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */
+export const securityHeaders = defineMiddleware(
+    (options: { hsts?: boolean; frameOptions?: 'DENY' | 'SAMEORIGIN' | false } = {}): Middleware =>
+        async (request, next) => {
+            const response = await next(request)
+            const missing: Record<string, string> = {}
+            const set = (name: string, value: string) => {
+                if (response.headers[name] === undefined) missing[name] = value
+            }
+            set('x-content-type-options', 'nosniff')
+            set('referrer-policy', 'strict-origin-when-cross-origin')
+            if (options.frameOptions !== false) set('x-frame-options', options.frameOptions ?? 'SAMEORIGIN')
+            if ((options.hsts ?? true) && request.isSecure()) set('strict-transport-security', 'max-age=31536000; includeSubDomains')
+            return response.withHeaders(missing)
+        },
+    'securityHeaders',
+)
+
+/** Answers 400 for a Host header that is not the application's host or one of its subdomains. */
+export const trustHosts = defineMiddleware(
+    (hosts: readonly string[]): Middleware =>
+        async (request, next) => {
+            const host = request.url.hostname.toLowerCase()
+            const allowed = hosts.some((one) => host === one.toLowerCase() || host.endsWith(`.${one.toLowerCase()}`))
+            if (!allowed) throw new HttpError(400, `The host ${host} is not served by this application.`)
+            return next(request)
+        },
+    'trustHosts',
+)
+
+export interface CorsOptions {
+    /** Paths CORS applies to, with `*` wildcards. Default: `/api/*`. */
+    paths?: readonly string[]
+    /** Allowed origins; `*` allows any. Default: any. */
+    origins?: readonly string[]
+    methods?: readonly string[]
+    headers?: readonly string[]
+    exposedHeaders?: readonly string[]
+    credentials?: boolean
+    maxAge?: number
+}
+
+/** Cross-origin resource sharing, including preflight requests. */
+export const cors = defineMiddleware(
+    (options: CorsOptions = {}): Middleware =>
+        async (request, next) => {
+            const paths = options.paths ?? ['/api/*', '/api']
+            const origin = request.header('origin')
+            if (origin === null || !matches(paths, request.path)) return next(request)
+            const origins = options.origins ?? ['*']
+            const allowedOrigin =
+                origins.includes('*') && !options.credentials ? '*' : origins.includes(origin) || origins.includes('*') ? origin : null
+            if (allowedOrigin === null) return next(request)
+            const headers: Record<string, string> = { 'access-control-allow-origin': allowedOrigin }
+            if (allowedOrigin !== '*') headers.vary = 'Origin'
+            if (options.credentials) headers['access-control-allow-credentials'] = 'true'
+            if (request.method === 'OPTIONS' && request.header('access-control-request-method') !== null) {
+                headers['access-control-allow-methods'] = (options.methods ?? ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ')
+                headers['access-control-allow-headers'] = (
+                    options.headers ?? [request.header('access-control-request-headers') ?? '*']
+                ).join(', ')
+                headers['access-control-max-age'] = String(options.maxAge ?? 600)
+                return new HttpResponse(204, { kind: 'empty' }, headers)
+            }
+            if (options.exposedHeaders?.length) headers['access-control-expose-headers'] = options.exposedHeaders.join(', ')
+            return (await next(request)).withHeaders(headers)
+        },
+    'cors',
+)
+
+/** Answers 403 unless the URL carries a valid signature (from `signedRoute` or `temporarySignedRoute`). */
+export const validateSignature = defineMiddleware(
+    (): Middleware => async (request, next) => {
+        if (!verifySignedUrl(request.url)) throw new HttpError(403, 'Invalid signature.')
+        return next(request)
+    },
+    'validateSignature',
+)

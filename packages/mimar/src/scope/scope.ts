@@ -1,0 +1,216 @@
+// The scope: one per unit of work (a request, a command, a job, a test). It holds the current application and what
+// belongs to this unit of work, and it is how helpers such as `config()`, `resolve()` and `auth.user()` find them.
+//
+// This file holds the framework's only module-level state: the AsyncLocalStorage instance.
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { MimarError } from '../errors/index.ts'
+import type { Clock, Key } from '../support/index.ts'
+
+export type ScopeKind = 'request' | 'command' | 'job' | 'listener' | 'schedule' | 'workflow' | 'test' | 'boot'
+
+/**
+ * What the lower layers need from the application. The foundation's `Application` implements it; modules below the
+ * foundation see only this.
+ */
+export interface ScopeApplication {
+    readonly clock: Clock
+    /** The default zone for `today()` and display helpers (APP_TIMEZONE). Storage is always UTC. */
+    readonly timeZone: string
+    resolve<T>(key: Key<T>): T
+    /** Records an error without failing the unit of work: logs it with the scope's context and runs report hooks. */
+    report(error: unknown, context?: Record<string, unknown>): void
+}
+
+declare const valueType: unique symbol
+
+/** A typed key for a context value: `const currentTeam = contextKey<Team>('team')`. */
+export interface ContextKey<T> {
+    readonly name: string
+    /** Carries `T` for the type checker only; never set. */
+    readonly [valueType]?: T
+}
+
+export type Deferred = () => void | Promise<void>
+
+export interface Scope {
+    readonly app: ScopeApplication
+    readonly kind: ScopeKind
+    readonly signal: AbortSignal
+    /** Context values: logged, and copied into jobs dispatched from this scope. */
+    readonly values: Map<ContextKey<unknown>, unknown>
+    /** Context values that travel with jobs but are never logged. */
+    readonly hidden: Map<ContextKey<unknown>, unknown>
+    /** `once()` results for this unit of work. */
+    readonly memo: Map<string, Promise<unknown>>
+    /** Work to run after the unit of work finishes (`defer()`). */
+    readonly deferred: Deferred[]
+    /** Per-scope fields owned by other modules (the request, the user, the transaction), keyed by `scopeSlot`. */
+    readonly slots: ReadonlyMap<symbol, unknown>
+    /** The `once()` computations running in this chain of calls, to detect a computation that waits for itself. */
+    readonly computing: ReadonlySet<string>
+}
+
+const storage = new AsyncLocalStorage<Scope>()
+
+/**
+ * The abort reason of a finished scope. One frozen value, not an Error per unit of work: building an Error captures a
+ * stack trace, which costs more than the rest of finishing a request.
+ */
+const scopeFinished = Object.freeze({ name: 'ScopeFinished', code: 'E_SCOPE_FINISHED', message: 'The unit of work has finished.' })
+
+/** Thrown when a helper that needs an application runs outside any scope. */
+export class OutsideScopeError extends MimarError {
+    constructor(helper: string) {
+        super(
+            'E_OUTSIDE_SCOPE',
+            `${helper} was called outside an application scope. Call it inside a request, command, job or test, or wrap the call in app.scope(() => ...).`,
+        )
+    }
+}
+
+/** The current scope, or an error naming `helper` when there is none. */
+export function scope(helper = 'This helper'): Scope {
+    const current = storage.getStore()
+    if (current === undefined) throw new OutsideScopeError(helper)
+    return current
+}
+
+/** The current scope, or `undefined`. */
+export function currentScope(): Scope | undefined {
+    return storage.getStore()
+}
+
+export interface OpenScopeOptions {
+    /** Aborts the scope's signal from outside: a client disconnect, a route timeout, shutdown. */
+    signal?: AbortSignal
+    /** Context values carried in from elsewhere (a queued job restores the values of the scope that dispatched it). */
+    values?: Iterable<[ContextKey<unknown>, unknown]>
+    hidden?: Iterable<[ContextKey<unknown>, unknown]>
+    slots?: Iterable<[symbol, unknown]>
+}
+
+/** A unit of work's scope and the means to run inside it and to finish it. */
+export interface ScopeHandle {
+    readonly scope: Scope
+    /** Runs `work` inside the scope. */
+    run<T>(work: () => T): T
+    /**
+     * Ends the unit of work: runs the deferred work in order (each failure is reported, none stops the others), then
+     * aborts the signal. Returns once the deferred work has settled.
+     */
+    finish(): Promise<void>
+}
+
+/** Opens a new root scope for one unit of work of `app`. The kernels, the worker and the test harness call this. */
+export function openScope(app: ScopeApplication, kind: ScopeKind, options: OpenScopeOptions = {}): ScopeHandle {
+    const controller = new AbortController()
+    const outside = options.signal
+    const onAbort = () => controller.abort(outside?.reason)
+    if (outside?.aborted) controller.abort(outside.reason)
+    else outside?.addEventListener('abort', onAbort, { once: true })
+
+    const created: Scope = {
+        app,
+        kind,
+        signal: controller.signal,
+        values: new Map(options.values),
+        hidden: new Map(options.hidden),
+        memo: new Map(),
+        deferred: [],
+        slots: new Map(options.slots),
+        computing: new Set(),
+    }
+    let finished = false
+    return {
+        scope: created,
+        run: (work) => storage.run(created, work),
+        async finish() {
+            if (finished) return
+            finished = true
+            outside?.removeEventListener('abort', onAbort)
+            while (created.deferred.length > 0) {
+                const work = created.deferred.shift()!
+                try {
+                    await storage.run(created, work)
+                } catch (error) {
+                    app.report(error, { during: 'deferred work' })
+                }
+            }
+            controller.abort(scopeFinished)
+        },
+    }
+}
+
+/** Runs `work` in a child of the current scope with some fields replaced. Unchanged fields are shared with the parent. */
+export function withChildScope<T>(
+    changes: Partial<Pick<Scope, 'values' | 'hidden' | 'deferred' | 'slots' | 'computing'>>,
+    work: () => T,
+): T {
+    const parent = scope()
+    return storage.run({ ...parent, ...changes }, work)
+}
+
+/** Runs `work` inside `target` (a scope captured earlier). Used to restore a scope in a callback registered elsewhere. */
+export function runInScope<T>(target: Scope, work: () => T): T {
+    return storage.run(target, work)
+}
+
+/**
+ * Captures the current scope and returns a function that runs `fn` inside it: for a callback registered on a long-lived
+ * emitter created outside the scope.
+ */
+export function scopeBind<A extends unknown[], R>(fn: (...args: A) => R): (...args: A) => R {
+    const captured = scope('scopeBind()')
+    return (...args: A) => storage.run(captured, () => fn(...args))
+}
+
+/** A typed per-scope field for another module: `const requestSlot = scopeSlot<HttpRequest>('request')`. */
+export interface ScopeSlot<T> {
+    readonly name: string
+    get(): T | undefined
+    /** The value, or an error naming `helper` when the scope does not have one. */
+    require(helper: string, missing: string): T
+    /** Runs `work` in a child scope where this slot holds `value`. */
+    with<R>(value: T, work: () => R): R
+    /** The slot's entry, for `openScope({ slots })`. */
+    entry(value: T): [symbol, unknown]
+}
+
+export function scopeSlot<T>(name: string): ScopeSlot<T> {
+    const id = Symbol(name)
+    return Object.freeze({
+        name,
+        get: () => storage.getStore()?.slots.get(id) as T | undefined,
+        require(helper: string, missing: string) {
+            const value = scope(helper).slots.get(id)
+            if (value === undefined) throw new MimarError('E_SCOPE_SLOT_MISSING', missing)
+            return value as T
+        },
+        with<R>(value: T, work: () => R): R {
+            const parent = scope()
+            const slots = new Map(parent.slots)
+            slots.set(id, value)
+            return storage.run({ ...parent, slots }, work)
+        },
+        entry: (value: T): [symbol, unknown] => [id, value],
+    })
+}
+
+/** The application of the current scope. */
+export function currentApplication(helper = 'application()'): ScopeApplication {
+    return scope(helper).app
+}
+
+/**
+ * Records an error without failing the unit of work. Inside a scope it goes to the application's reporter; outside
+ * one it is written to standard error, so nothing is ever swallowed.
+ */
+export function report(error: unknown, context?: Record<string, unknown>): void {
+    const current = storage.getStore()
+    if (current !== undefined) {
+        current.app.report(error, context)
+        return
+    }
+    const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
+    process.stderr.write(`${text}\n`)
+}

@@ -1,0 +1,72 @@
+import diagnostics from 'node:diagnostics_channel';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { type LogManager } from '../log/index.ts';
+import { type ScopeApplication } from '../scope/index.ts';
+import { type BodySource, HttpRequest } from './request.ts';
+import { HttpResponse } from './response.ts';
+import { type Middleware, type RouteMatcher } from './types.ts';
+/** The request as the kernel receives it from a Node server, `app.fetch` or the test client. */
+export interface IncomingRequest {
+    method: string;
+    /** Path and query, as sent: `/posts?page=2`. */
+    target: string;
+    headers: Headers;
+    remoteAddress: string;
+    /** Whether the connection itself was TLS. */
+    encrypted: boolean;
+    body: BodySource;
+    raw: IncomingMessage | null;
+    /** Aborted when the client goes away. */
+    signal?: AbortSignal;
+}
+export interface HealthCheck {
+    readonly name: string;
+    run(): Promise<void>;
+}
+export interface ErrorHandling {
+    /** The application's renderers (`exceptions.render`); null when none applies. */
+    render(error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null>;
+    /** Records an error (log and report hooks); the kernel calls it for 5xx and status-less errors. */
+    report(error: unknown, context: Record<string, unknown>): void;
+    debug: boolean;
+}
+export interface KernelOptions {
+    app: ScopeApplication;
+    matcher: RouteMatcher;
+    middleware: {
+        global: readonly Middleware[];
+        web: readonly Middleware[];
+        api: readonly Middleware[];
+    };
+    errors: ErrorHandling;
+    trustedProxies: readonly string[];
+    /** The configured URL (APP_URL), for requests that carry no usable Host. */
+    appUrl: string;
+    health?: {
+        path: string;
+        checks: readonly HealthCheck[];
+    } | null;
+    /** Serves files from this folder when no route matches a GET or HEAD (the `public/` folder). */
+    publicDirectory?: string | null;
+    log?: LogManager | null;
+}
+/** Publishes start, end and error events for every request: `mimar:http.request`. */
+export declare const httpRequestChannel: diagnostics.TracingChannel<{
+    request: HttpRequest<unknown>;
+    response?: HttpResponse;
+}, {
+    request: HttpRequest<unknown>;
+    response?: HttpResponse;
+}>;
+export declare class HttpKernel {
+    #private;
+    constructor(options: KernelOptions);
+    /** How many requests are being handled now. */
+    get inFlight(): number;
+    /** Waits until every request in flight has finished (graceful shutdown). */
+    drain(): Promise<void>;
+    /** A Node request listener. */
+    readonly listener: (incoming: IncomingMessage, outgoing: ServerResponse) => void;
+    /** Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. */
+    fetch(request: Request, remoteAddress?: string): Promise<Response>;
+}

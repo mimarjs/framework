@@ -1,0 +1,125 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { type Config, type ConfigSection } from '../config/index.ts';
+import { type AnyCommand, ConsoleKernel, type RunOptions } from '../console/index.ts';
+import { Container } from '../container/index.ts';
+import { type Env, type EnvValues } from '../env/index.ts';
+import { type StartupProblem } from '../errors/index.ts';
+import { HttpKernel, MiddlewareConfig } from '../http/index.ts';
+import { Routing, RouteTable } from '../routing/index.ts';
+import { type ScopeApplication, type ScopeKind } from '../scope/index.ts';
+import { type Clock, type Frozen, type Key } from '../support/index.ts';
+import { CommandResult } from './command-result.ts';
+import { type DiscoveryOptions } from './discovery.ts';
+import { Exceptions } from './exceptions.ts';
+import { type Provider, type Registrar, type Services } from './provider.ts';
+export type Host = {
+    kind: 'server';
+} | {
+    kind: 'worker';
+    connection: string;
+    queues: readonly string[];
+} | {
+    kind: 'command';
+    name: string;
+} | {
+    kind: 'test';
+};
+/** What differs in a fresh copy of an application: a test's environment, bindings, host and clock. */
+export interface AppOverrides {
+    env?: EnvValues;
+    /** Runs after every provider's register: the last word on bindings and drivers. */
+    register?(app: Registrar): void;
+    host?: Host;
+    clock?: Clock;
+}
+type Callback<T> = (subject: T, config: Frozen<Config>) => void;
+interface Setup {
+    readonly basePath: string;
+    readonly routing: readonly Callback<Routing>[];
+    readonly middleware: readonly Callback<MiddlewareConfig>[];
+    readonly exceptions: readonly Callback<Exceptions>[];
+    readonly auth: readonly Callback<unknown>[];
+    readonly providers: readonly Provider[];
+    readonly discovery: Readonly<Required<DiscoveryOptions>>;
+}
+/** The framework's version, read from its own package.json. */
+export declare function frameworkVersion(): string;
+export declare class ApplicationBuilder {
+    #private;
+    constructor(setup: Setup);
+    /** Route files: `routing.web(web).api(api).health('/up')`. */
+    withRouting(configure: Callback<Routing>): ApplicationBuilder;
+    /** The global, web and api middleware stacks: `middleware.web.append(…)`. */
+    withMiddleware(configure: Callback<MiddlewareConfig>): ApplicationBuilder;
+    /** Reporting and rendering of errors: `report`, `dontReport`, `render`, `dontFlash`. */
+    withExceptions(configure: Callback<Exceptions>): ApplicationBuilder;
+    /** The session guard and the auth pages. Authentication arrives with the auth module; until then this is a startup problem. */
+    withAuth(configure: Callback<unknown>): ApplicationBuilder;
+    /** Service providers, in order: packages first, the application's own last. */
+    withProviders(providers: readonly Provider[]): ApplicationBuilder;
+    /** Moves or switches off a convention folder. Rarely needed. */
+    withDiscovery(options: DiscoveryOptions): ApplicationBuilder;
+    /** The application. Nothing has run: no file or variable has been read. */
+    create(): Application;
+}
+export declare class Application implements ScopeApplication, Services {
+    #private;
+    readonly basePath: string;
+    /** Starts the setup of an application rooted at `basePath`. */
+    static configure(options: {
+        basePath: string;
+    }): ApplicationBuilder;
+    constructor(setup: Setup, overrides: AppOverrides);
+    /** A new, independent, un-booted application with the same setup, plus overrides. Tests make one per test. */
+    fresh(overrides?: AppOverrides): Application;
+    get booted(): boolean;
+    get config(): Frozen<Config>;
+    /** One of the application's own configuration sections. */
+    section<T>(section: ConfigSection<T>): Frozen<T>;
+    get environment(): string;
+    get debug(): boolean;
+    get timeZone(): string;
+    get clock(): Clock;
+    get host(): Host;
+    /** Problems found at boot that did not stop it (only for the commands that run on an incomplete setup). */
+    get startupProblems(): readonly StartupProblem[];
+    get routes(): RouteTable;
+    get providers(): readonly Provider[];
+    /** What discovery found, by source, for `mimar about`. */
+    get discovered(): readonly string[];
+    get console(): ConsoleKernel;
+    get container(): Container<Application>;
+    path(...segments: string[]): string;
+    resolve<T>(key: Key<T>): T;
+    has(key: Key<unknown>): boolean;
+    /** Replaces a binding with a fake, for this application only. Returns the fake. */
+    swap<T, F extends T>(key: Key<T>, fake: F): F;
+    /** Records an error without failing the unit of work: logs it and runs the report hooks. Each error once. */
+    report(error: unknown, information?: Record<string, unknown>): void;
+    /** Runs `work` in a new scope of this application. The scope's deferred work runs once `work` has finished. */
+    scope<T>(work: () => T, kind?: ScopeKind): T;
+    /** Boots (once): environment, configuration, providers, discovery, setup callbacks, startup checks, providers' boot. */
+    boot(options?: {
+        lenient?: boolean;
+    }): Promise<this>;
+    /** The HTTP kernel, built on first use. */
+    get http(): HttpKernel;
+    /** Handles a web-standard Request: to embed the application in another server or runtime, and for tests. */
+    fetch(request: Request): Promise<Response>;
+    /** A Node request listener, for an existing node:http server. Boot the application first. */
+    get listener(): (request: IncomingMessage, response: ServerResponse) => void;
+    /** Runs a console command in this application and captures its output. */
+    command(line: string | readonly string[] | AnyCommand, args?: readonly string[], options?: Pick<RunOptions, 'answers'>): Promise<CommandResult>;
+    /** Serves HTTP until `signal` aborts (a SIGTERM or SIGINT in `run()`), then stops gracefully. */
+    serve(options?: {
+        host?: string;
+        port?: number;
+        signal?: AbortSignal;
+        onListening?: (url: string) => void;
+    }): Promise<void>;
+    /** Boots, then serves HTTP (no arguments, or `serve`) or runs the command in `argv`. Sets `process.exitCode`. */
+    run(argv?: readonly string[]): Promise<void>;
+    /** Stops ticks and closes every service (database pools, log files), newest first. */
+    close(): Promise<void>;
+}
+export type { Env };

@@ -6,6 +6,7 @@
 //   - results are compared only with results from the same machine.
 //
 //   pnpm bench scope            run the scope-overhead benchmark and write results/scope.json
+//   pnpm bench overhead         the framework's request overhead (examples/hello) against bare node:http
 //   pnpm bench:check            check the recorded results against budgets.json
 import { spawn } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -24,6 +25,7 @@ interface Scenario {
 interface Measurement {
     scenario: string
     requestsPerSecond: number
+    latencyAverage: number
     latencyP50: number
     latencyP99: number
     errors: number
@@ -39,14 +41,24 @@ function machine() {
     }
 }
 
-async function start(scenario: Scenario): Promise<{ port: number; stop: () => Promise<void> }> {
-    const child = spawn(process.execPath, [join(directory, 'http', 'server.ts'), ...scenario.args], {
-        stdio: ['ignore', 'pipe', 'inherit'],
-    })
+interface Started {
+    port: number
+    stop: () => Promise<void>
+}
+
+async function start(scenario: Scenario): Promise<Started> {
+    return startProcess([join(directory, 'http', 'server.ts'), ...scenario.args], /listening (\d+)/)
+}
+
+async function startProcess(args: string[], ready: RegExp, env: Record<string, string> = {}): Promise<Started> {
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'], env: { PATH: process.env.PATH ?? '', ...env } })
+    let output = ''
     const port = await new Promise<number>((resolve, reject) => {
         child.once('error', reject)
+        child.once('exit', () => reject(new Error(`The server exited before it was ready: ${output}`)))
         child.stdout.on('data', (chunk: Buffer) => {
-            const match = /listening (\d+)/.exec(chunk.toString())
+            output += chunk.toString()
+            const match = ready.exec(output)
             if (match) resolve(Number(match[1]))
         })
     })
@@ -69,14 +81,15 @@ async function load(port: number, seconds: number) {
     })
 }
 
-async function measure(scenario: Scenario): Promise<Measurement> {
-    const server = await start(scenario)
+async function measure(scenario: Scenario, server?: Started): Promise<Measurement> {
+    server ??= await start(scenario)
     try {
         await load(server.port, method.warmupSeconds)
         const result = await load(server.port, method.durationSeconds)
         return {
             scenario: scenario.name,
             requestsPerSecond: Math.round(result.requests.average),
+            latencyAverage: Math.round(result.latency.average * 1000) / 1000,
             latencyP50: result.latency.p50,
             latencyP99: result.latency.p99,
             errors: result.errors + result.non2xx,
@@ -147,6 +160,44 @@ async function scopeBenchmark() {
     console.log(`\nScope overhead (throughput lost): ${JSON.stringify(overhead)}`)
 }
 
+async function overheadBenchmark() {
+    const bare = await measure({ name: 'bare node:http, JSON', args: [] })
+    const hello = await measure(
+        { name: 'examples/hello GET /api/greetings through the full stack', args: [] },
+        await startProcess(
+            ['--conditions=mimar-source', join(directory, '..', 'examples', 'hello', 'main.ts'), 'serve', '--port=0'],
+            /at http:\/\/[^:]+:(\d+) /,
+            {
+                APP_ENV: 'production',
+                APP_KEY: `base64:${Buffer.alloc(32, 1).toString('base64')}`,
+                APP_URL: 'http://127.0.0.1',
+                LOG_CHANNEL: 'null',
+            },
+        ),
+    )
+    for (const result of [bare, hello]) {
+        console.log(
+            `${result.scenario}: ${result.requestsPerSecond.toLocaleString('en')} req/s, average ${result.latencyAverage} ms, p99 ${result.latencyP99} ms`,
+        )
+    }
+    const ratio = Math.round((hello.latencyAverage / bare.latencyAverage) * 100) / 100
+    const report = {
+        benchmark: 'request overhead',
+        measured: new Date().toISOString().slice(0, 10),
+        machine: machine(),
+        method: {
+            ...method,
+            loadGenerator: 'autocannon 9, same machine, separate process',
+            notes: 'APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors',
+        },
+        latencyRatio: ratio,
+        throughputShare: Math.round((hello.requestsPerSecond / bare.requestsPerSecond) * 1000) / 10,
+        results: [bare, hello],
+    }
+    writeFileSync(join(directory, 'results', 'request-overhead.json'), `${JSON.stringify(report, null, 4)}\n`)
+    console.log(`\nThe framework's average latency is ${ratio}x bare node:http; its throughput is ${report.throughputShare}% of bare.`)
+}
+
 function check() {
     const budgets = JSON.parse(readFileSync(join(directory, 'budgets.json'), 'utf8')) as {
         scope: { maxOverheadOfDatabaseRequestPercent: number }
@@ -167,7 +218,8 @@ function check() {
 const name = process.argv[2]
 if (name === '--check') check()
 else if (name === 'scope') await scopeBenchmark()
+else if (name === 'overhead') await overheadBenchmark()
 else {
-    console.error('Usage: pnpm bench scope | pnpm bench:check')
+    console.error('Usage: pnpm bench scope | pnpm bench overhead | pnpm bench:check')
     process.exitCode = 2
 }

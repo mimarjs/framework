@@ -1,0 +1,24 @@
+{
+    "name": "app",
+    "private": true,
+    "type": "module",
+    "description": "A small JSON API built with Mimar: the end-to-end check of the core, HTTP, console and testing.",
+    "engines": {
+        "node": ">=26.14.0"
+    },
+    "exports": {
+        "./bootstrap/*": "./bootstrap/*.ts",
+        "./config/*": "./config/*.ts",
+        "./routes/*": "./routes/*.ts",
+        "./tests/*": "./tests/*.ts",
+        "./*": "./app/*.ts"
+    },
+    "scripts": {
+        "start": "node --conditions=mimar-source main.ts",
+        "test": "node --conditions=mimar-source --test \"tests/**/*.test.ts\"",
+        "typecheck": "tsc --noEmit -p tsconfig.json"
+    },
+    "dependencies": {
+        "mimar": "workspace:*"
+    }
+}

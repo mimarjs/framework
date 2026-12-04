@@ -1,12 +1,14 @@
 // Enforces the module layering of packages/mimar/src, as declared in tools/layers.json.
 //
-//   1. A module imports only from a lower layer, or from its own layer when tools/layers.json lists the pair.
+//   1. A module imports only from a lower layer, or from its own layer when tools/layers.json lists the pair (tests may
+//      use any module of their own layer to build fixtures).
 //   2. Another module is imported only through its index.ts.
 //   3. The forbidden pairs in layers.json are never imported, whatever their layers.
 //   4. Nothing imports `foundation` except the modules listed in foundationImporters (and the root index).
 //   5. Layer 0 imports Node built-ins only; other bare imports must be dependencies of the package.
 //   6. A module's index.ts contains only `export ... from` statements.
 //   7. No module-level mutable state (`let`, `var`, or a module-level Map/Set) outside the allowed files.
+//   8. `Date.now()` and `new Date()` only in src/time; `process.env` only in src/env.
 import { readFileSync } from 'node:fs'
 import { dirname, join, normalize, relative, sep } from 'node:path'
 import { type LayerConfig, readJson, readLayers, report, repositoryRoot, walk } from './lib.ts'
@@ -95,6 +97,23 @@ export function checkLayers(root: string): string[] {
             })
         }
 
+        if (!isTest) {
+            withoutComments(source)
+                .split('\n')
+                .forEach((text, index) => {
+                    if (own !== 'time' && /\bDate\.now\(|\bnew Date\(/.test(text)) {
+                        problems.push(
+                            `${where}:${index + 1}: read the time with now() (or Temporal), not Date. Only src/time touches Date.`,
+                        )
+                    }
+                    if (own !== 'env' && /\bprocess\.env\b/.test(text)) {
+                        problems.push(
+                            `${where}:${index + 1}: only src/env reads process.env. Read configuration through config() or an Env.`,
+                        )
+                    }
+                })
+        }
+
         for (const { specifier, line } of findImports(source)) {
             const at = `${where}:${line}`
             if (specifier.startsWith('node:')) continue
@@ -147,7 +166,11 @@ export function checkLayers(root: string): string[] {
                 problems.push(
                     `${at}: \`${own}\` (layer ${layerName(ownLayer)}) must not import \`${targetModule}\` (layer ${layerName(targetConfig.layer)}). A module imports only from lower layers.`,
                 )
-            } else if (targetConfig.layer === ownLayer && !config.sameLayer.some((pair) => pair.from === own && pair.to === targetModule)) {
+            } else if (
+                targetConfig.layer === ownLayer &&
+                !isTest &&
+                !config.sameLayer.some((pair) => pair.from === own && pair.to === targetModule)
+            ) {
                 problems.push(
                     `${at}: \`${own}\` imports \`${targetModule}\` from the same layer (${layerName(ownLayer)}). List the pair under sameLayer in tools/layers.json with the reason.`,
                 )

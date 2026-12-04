@@ -81,6 +81,16 @@ describe('check-layers', () => {
         assert.match(problems[1]!, /db\/pool\.ts:2: a module-level Map or Set is mutable state/)
     })
 
+    test('Date and process.env stay in their modules', () => {
+        const root = makeRepository({
+            'packages/mimar/src/config/config.ts': 'export const at = Date.now()\nexport const port = process.env.PORT\n',
+        })
+        const problems = checkLayers(root)
+        assert.equal(problems.length, 2)
+        assert.match(problems[0]!, /config\/config\.ts:1: read the time with now\(\)/)
+        assert.match(problems[1]!, /config\/config\.ts:2: only src\/env reads process\.env/)
+    })
+
     test('a module missing from layers.json fails', () => {
         const root = makeRepository({ 'packages/mimar/src/mystery/index.ts': 'export {}\n' })
         assert.match(checkLayers(root)[0]!, /module `mystery` is not listed in tools\/layers\.json/)

@@ -25,8 +25,7 @@ export function collectDeclarations(packageDirectory: string): Map<string, strin
             .trimEnd()
         found.set(key, `${text}\n`)
         for (const match of text.matchAll(/\b(?:from|import)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
-            const specifier = match[1]!.replace(/\.js$/, '.d.ts').replace(/\.ts$/, '.ts')
-            const declaration = specifier.endsWith('.d.ts') ? specifier : `${specifier}.d.ts`
+            const declaration = `${match[1]!.replace(/\.(js|ts)$/, '')}.d.ts`
             pending.push(normalize(join(dirname(file), declaration)))
         }
     }

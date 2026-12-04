@@ -1,0 +1,687 @@
+// The application: `Application.configure({ basePath })….create()` records the setup; `boot()` turns it into a running
+// application in a fixed order; `run()` boots and serves HTTP or runs a command.
+import { existsSync, readFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join, resolve as resolvePath } from 'node:path'
+import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
+import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
+import { Container } from '../container/index.ts'
+import { Encrypter } from '../crypt/index.ts'
+import { createEnv, type Env, type EnvValues, resolveEnvironment } from '../env/index.ts'
+import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
+import { Hasher } from '../hash/index.ts'
+import { cors, HttpKernel, HttpServer, MiddlewareConfig, securityHeaders, trustHosts } from '../http/index.ts'
+import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
+import { Routing, RouteTable } from '../routing/index.ts'
+import { openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
+import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
+import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
+import { milliseconds } from '../time/index.ts'
+import { builtInCommands } from './commands.ts'
+import { CommandResult } from './command-result.ts'
+import { type DiscoveryOptions, defaultDiscovery, discover } from './discovery.ts'
+import { Exceptions } from './exceptions.ts'
+import { isProvider, type Provider, type Registrar, type Services } from './provider.ts'
+
+export type Host =
+    | { kind: 'server' }
+    | { kind: 'worker'; connection: string; queues: readonly string[] }
+    | { kind: 'command'; name: string }
+    | { kind: 'test' }
+
+/** What differs in a fresh copy of an application: a test's environment, bindings, host and clock. */
+export interface AppOverrides {
+    env?: EnvValues
+    /** Runs after every provider's register: the last word on bindings and drivers. */
+    register?(app: Registrar): void
+    host?: Host
+    clock?: Clock
+}
+
+type Callback<T> = (subject: T, config: Frozen<Config>) => void
+
+interface Setup {
+    readonly basePath: string
+    readonly routing: readonly Callback<Routing>[]
+    readonly middleware: readonly Callback<MiddlewareConfig>[]
+    readonly exceptions: readonly Callback<Exceptions>[]
+    readonly auth: readonly Callback<unknown>[]
+    readonly providers: readonly Provider[]
+    readonly discovery: Readonly<Required<DiscoveryOptions>>
+}
+
+/** Commands that must work on a fresh clone, before the environment is complete. */
+const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env']
+
+/** The framework's version, read from its own package.json. */
+export function frameworkVersion(): string {
+    try {
+        return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version
+    } catch {
+        return '0.0.0'
+    }
+}
+
+export class ApplicationBuilder {
+    readonly #setup: Setup
+
+    constructor(setup: Setup) {
+        this.#setup = setup
+    }
+
+    #with(change: Partial<Setup>): ApplicationBuilder {
+        return new ApplicationBuilder({ ...this.#setup, ...change })
+    }
+
+    /** Route files: `routing.web(web).api(api).health('/up')`. */
+    withRouting(configure: Callback<Routing>): ApplicationBuilder {
+        return this.#with({ routing: [...this.#setup.routing, configure] })
+    }
+
+    /** The global, web and api middleware stacks: `middleware.web.append(…)`. */
+    withMiddleware(configure: Callback<MiddlewareConfig>): ApplicationBuilder {
+        return this.#with({ middleware: [...this.#setup.middleware, configure] })
+    }
+
+    /** Reporting and rendering of errors: `report`, `dontReport`, `render`, `dontFlash`. */
+    withExceptions(configure: Callback<Exceptions>): ApplicationBuilder {
+        return this.#with({ exceptions: [...this.#setup.exceptions, configure] })
+    }
+
+    /** The session guard and the auth pages. Authentication arrives with the auth module; until then this is a startup problem. */
+    withAuth(configure: Callback<unknown>): ApplicationBuilder {
+        return this.#with({ auth: [...this.#setup.auth, configure] })
+    }
+
+    /** Service providers, in order: packages first, the application's own last. */
+    withProviders(providers: readonly Provider[]): ApplicationBuilder {
+        providers.forEach((provider, index) => {
+            if (!isProvider(provider)) {
+                throw new MimarError(
+                    'E_NOT_A_PROVIDER',
+                    `withProviders() was given something that is not a provider at position ${index + 1}. Make providers with defineProvider({ name, register, boot }).`,
+                )
+            }
+        })
+        return this.#with({ providers: [...this.#setup.providers, ...providers] })
+    }
+
+    /** Moves or switches off a convention folder. Rarely needed. */
+    withDiscovery(options: DiscoveryOptions): ApplicationBuilder {
+        return this.#with({ discovery: { ...this.#setup.discovery, ...options } })
+    }
+
+    /** The application. Nothing has run: no file or variable has been read. */
+    create(): Application {
+        return new Application(this.#setup, {})
+    }
+}
+
+export class Application implements ScopeApplication, Services {
+    readonly basePath: string
+    readonly #setup: Setup
+    readonly #overrides: AppOverrides
+    readonly #container: Container<Application>
+    #booting: Promise<this> | null = null
+    #booted = false
+    #config: ConfigRepository | null = null
+    #routing = new Routing()
+    #middleware = new MiddlewareConfig()
+    #exceptions = new Exceptions()
+    #console: ConsoleKernel | null = null
+    #http: HttpKernel | null = null
+    #ticks: TickDefinition[] = []
+    #ticker: TickRunner | null = null
+    #routes: RouteTable | null = null
+    #problems: StartupProblem[] = []
+    #discovered: string[] = []
+    readonly #reported = new WeakSet<object>()
+    readonly #logChannels = new Map<string, LogChannelFactory>()
+    readonly #clock: Clock
+    #host: Host
+
+    /** Starts the setup of an application rooted at `basePath`. */
+    static configure(options: { basePath: string }): ApplicationBuilder {
+        if (typeof options?.basePath !== 'string' || options.basePath === '') {
+            throw new MimarError(
+                'E_INVALID_SETUP',
+                'Application.configure() needs the application root: Application.configure({ basePath: import.meta.dirname + "/.." }).',
+            )
+        }
+        return new ApplicationBuilder({
+            basePath: resolvePath(options.basePath),
+            routing: [],
+            middleware: [],
+            exceptions: [],
+            auth: [],
+            providers: [],
+            discovery: defaultDiscovery,
+        })
+    }
+
+    constructor(setup: Setup, overrides: AppOverrides) {
+        this.#setup = setup
+        this.#overrides = overrides
+        this.basePath = setup.basePath
+        this.#clock = overrides.clock ?? systemClock
+        this.#host = overrides.host ?? { kind: 'command', name: 'script' }
+        this.#container = new Container<Application>(() => this)
+    }
+
+    /** A new, independent, un-booted application with the same setup, plus overrides. Tests make one per test. */
+    fresh(overrides: AppOverrides = {}): Application {
+        return new Application(this.#setup, { ...this.#overrides, ...overrides, env: { ...this.#overrides.env, ...overrides.env } })
+    }
+
+    get booted(): boolean {
+        return this.#booted
+    }
+
+    #needsBoot(member: string): never {
+        throw new MimarError(
+            'E_NOT_BOOTED',
+            `app.${member} needs a booted application. Call await app.boot() first (app.run() and the test harness do).`,
+        )
+    }
+
+    get config(): Frozen<Config> {
+        return (this.#config ?? this.#needsBoot('config')).framework
+    }
+
+    /** One of the application's own configuration sections. */
+    section<T>(section: ConfigSection<T>): Frozen<T> {
+        return (this.#config ?? this.#needsBoot('section()')).section(section)
+    }
+
+    get environment(): string {
+        return this.config.app.environment
+    }
+
+    get debug(): boolean {
+        return this.config.app.debug
+    }
+
+    get timeZone(): string {
+        return this.#config?.framework.app.timeZone ?? 'UTC'
+    }
+
+    get clock(): Clock {
+        return this.#clock
+    }
+
+    get host(): Host {
+        return this.#host
+    }
+
+    /** Problems found at boot that did not stop it (only for the commands that run on an incomplete setup). */
+    get startupProblems(): readonly StartupProblem[] {
+        return this.#problems
+    }
+
+    get routes(): RouteTable {
+        return this.#routes ?? this.#needsBoot('routes')
+    }
+
+    get providers(): readonly Provider[] {
+        return this.#setup.providers
+    }
+
+    /** What discovery found, by source, for `mimar about`. */
+    get discovered(): readonly string[] {
+        return this.#discovered
+    }
+
+    get console(): ConsoleKernel {
+        return this.#console ?? this.#needsBoot('console')
+    }
+
+    get container(): Container<Application> {
+        return this.#container
+    }
+
+    path(...segments: string[]): string {
+        return join(this.basePath, ...segments)
+    }
+
+    resolve<T>(key: Key<T>): T {
+        return this.#container.resolve(key)
+    }
+
+    has(key: Key<unknown>): boolean {
+        return this.#container.has(key)
+    }
+
+    /** Replaces a binding with a fake, for this application only. Returns the fake. */
+    swap<T, F extends T>(key: Key<T>, fake: F): F {
+        return this.#container.swap(key, fake)
+    }
+
+    /** Records an error without failing the unit of work: logs it and runs the report hooks. Each error once. */
+    report(error: unknown, information: Record<string, unknown> = {}): void {
+        if (error !== null && typeof error === 'object') {
+            if (this.#reported.has(error)) return
+            this.#reported.add(error)
+        }
+        if (!this.#exceptions.shouldReport(error)) return
+        try {
+            if (this.#booted || this.#container.has(LogManager)) {
+                this.resolve(LogManager).write('error', error instanceof Error ? error.message : String(error), {
+                    ...information,
+                    error: serializeError(error),
+                })
+            } else {
+                process.stderr.write(`${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
+            }
+        } catch (logging) {
+            process.stderr.write(`Reporting an error failed: ${String(logging)}\n${String(error)}\n`)
+        }
+        for (const hook of this.#exceptions.reporters) {
+            try {
+                void Promise.resolve(hook(error, information)).catch((failure: unknown) =>
+                    process.stderr.write(`An exceptions.report hook failed: ${String(failure)}\n`),
+                )
+            } catch (failure) {
+                process.stderr.write(`An exceptions.report hook failed: ${String(failure)}\n`)
+            }
+        }
+    }
+
+    /** Runs `work` in a new scope of this application. The scope's deferred work runs once `work` has finished. */
+    scope<T>(work: () => T, kind: ScopeKind = 'command'): T {
+        const handle = openScope(this, kind)
+        let result: T
+        try {
+            result = handle.run(work)
+        } catch (error) {
+            void handle.finish()
+            throw error
+        }
+        if (result instanceof Promise) return result.finally(() => handle.finish()) as T
+        void handle.finish()
+        return result
+    }
+
+    /** Boots (once): environment, configuration, providers, discovery, setup callbacks, startup checks, providers' boot. */
+    boot(options: { lenient?: boolean } = {}): Promise<this> {
+        this.#booting ??= this.#boot(options.lenient ?? false).then(
+            () => {
+                this.#booted = true
+                return this
+            },
+            (error: unknown) => {
+                this.#booting = null
+                throw error
+            },
+        )
+        return this.#booting
+    }
+
+    async #boot(lenient: boolean): Promise<void> {
+        const problems: StartupProblem[] = []
+        const problem = (code: string, message: string, extra: Partial<StartupProblem> = {}) => problems.push({ code, message, ...extra })
+
+        // 1. Environment
+        const { values } = resolveEnvironment({
+            basePath: this.basePath,
+            ...(this.#overrides.env ? { overrides: this.#overrides.env } : {}),
+        })
+        const env = createEnv(values)
+
+        // 2. Configuration: environment defaults → providers' config hooks → the application's config/ files
+        const built = frameworkConfig(env)
+        for (const item of built.problems) problem('E_ENV', item.message)
+        const draft = built.config
+        const sections = new Map<ConfigSection<unknown>, unknown>()
+        const add = (section: ConfigSection<unknown>) => {
+            if (!isConfigSection(section)) {
+                problem('E_INVALID_CONFIG', 'config.add() was given something that is not a defineConfig((env) => …) section.')
+                return
+            }
+            if (!sections.has(section)) sections.set(section, section.build(env))
+        }
+        for (const provider of this.#setup.providers) {
+            if (!provider.config) continue
+            try {
+                provider.config(Object.assign(draft as Draft<Config>, { add }) as never, env)
+            } catch (error) {
+                problem('E_PROVIDER_FAILED', `The "${provider.name}" provider failed in config(): ${(error as Error).message}`)
+            }
+        }
+        delete (draft as unknown as Record<string, unknown>).add
+        if (this.#setup.discovery.config !== false) {
+            for (const { value, source } of await this.#discover(this.#setup.discovery.config)) {
+                if (isConfigSection(value)) add(value)
+                else if (isConfigChange(value)) {
+                    if (!(value.section in draft)) {
+                        problem(
+                            'E_UNKNOWN_CONFIG_SECTION',
+                            `${source} changes the configuration section "${value.section}", which does not exist. The sections are: ${formatList(Object.keys(draft))}.`,
+                        )
+                        continue
+                    }
+                    try {
+                        value.change(draft[value.section] as never, env)
+                    } catch (error) {
+                        problem('E_INVALID_CONFIG', `${source} failed: ${(error as Error).message}`)
+                    }
+                }
+            }
+        }
+        for (const item of env.problems()) {
+            if (!problems.some((existing) => existing.message === item.message)) problem('E_ENV', item.message)
+        }
+        const repository = new ConfigRepository(draft, sections)
+        this.#config = repository
+        const config = repository.framework
+
+        // Framework services: built on first use.
+        const container = this.#container
+        container.instance(ConfigRepository, repository, { internal: true })
+        container.singleton(
+            LogManager,
+            () => new LogManager({ config: config.log, basePath: this.basePath, clock: this.#clock, custom: this.#logChannels }),
+            { internal: true },
+        )
+        container.singleton(Encrypter, () => Encrypter.fromConfig(config.app), { internal: true })
+        container.singleton(Hasher, () => new Hasher(config.hash.cost), { internal: true })
+        this.#middleware = new MiddlewareConfig({
+            global: [
+                securityHeaders(),
+                ...(config.app.environment === 'production' ? [trustHosts([new URL(config.app.url).hostname])] : []),
+                cors(),
+            ],
+        })
+
+        // 3. Providers register
+        const names = new Map<string, number>()
+        const definitions: unknown[] = []
+        const registrar = this.#registrar(definitions)
+        container.registering = true
+        for (const provider of this.#setup.providers) {
+            names.set(provider.name, (names.get(provider.name) ?? 0) + 1)
+            if (!provider.register) continue
+            try {
+                const result = provider.register(registrar) as unknown
+                if (result instanceof Promise) {
+                    result.catch(() => {})
+                    problem(
+                        'E_ASYNC_REGISTER',
+                        `The "${provider.name}" provider's register() returned a promise. register() is synchronous; do async work in boot().`,
+                    )
+                }
+            } catch (error) {
+                problem('E_PROVIDER_FAILED', `The "${provider.name}" provider failed in register(): ${(error as Error).message}`)
+            }
+        }
+        try {
+            this.#overrides.register?.(registrar)
+        } catch (error) {
+            problem('E_PROVIDER_FAILED', `The overrides' register() failed: ${(error as Error).message}`)
+        }
+        container.registering = false
+        for (const [name, count] of names) {
+            if (count > 1) problem('E_DUPLICATE_PROVIDER', `${count} providers are named "${name}". Each provider needs a unique name.`)
+        }
+
+        // 4. Discovery
+        const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
+        for (const key of [
+            'commands',
+            'models',
+            'jobs',
+            'events',
+            'listeners',
+            'workflows',
+            'features',
+            'migrations',
+            'seeders',
+        ] as const) {
+            const folder = this.#setup.discovery[key]
+            if (folder === false) continue
+            try {
+                discovered.push(...(await this.#discover(folder)))
+            } catch (error) {
+                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+            }
+        }
+        const commands: AnyCommand[] = [...builtInCommands]
+        const commandSources = new Map<string, string>()
+        for (const { value, source } of discovered) {
+            if (isCommand(value)) {
+                const earlier = commandSources.get(value.name)
+                if (earlier !== undefined && !earlier.startsWith('app.add')) {
+                    problem('E_DUPLICATE_COMMAND', `Two commands are named "${value.name}":\n  ${earlier}\n  ${source}`)
+                }
+                commandSources.set(value.name, source)
+                commands.push(value)
+                this.#discovered.push(`command ${value.name} (${source})`)
+            } else if (isTick(value)) {
+                if (this.#ticks.some((tick) => tick.name === value.name))
+                    problem('E_DUPLICATE_TICK', `Two ticks are named "${value.name}".`)
+                this.#ticks.push(value)
+                this.#discovered.push(`tick ${value.name} (${source})`)
+            }
+        }
+        this.#console = new ConsoleKernel(this, commands, frameworkVersion())
+
+        // 5. The application's setup callbacks: they run after every provider, so they have the last word
+        const run = <T>(callbacks: readonly Callback<T>[], subject: T, method: string) => {
+            for (const callback of callbacks) {
+                try {
+                    const result = callback(subject, config) as unknown
+                    if (result instanceof Promise) {
+                        result.catch(() => {})
+                        problem(
+                            'E_ASYNC_SETUP',
+                            `The ${method}() callback returned a promise. Setup is synchronous; do async work in a provider's boot().`,
+                        )
+                    }
+                } catch (error) {
+                    problem('E_SETUP_FAILED', `The ${method}() callback failed: ${(error as Error).message}`)
+                }
+            }
+        }
+        if (this.#setup.auth.length > 0) {
+            problem(
+                'E_AUTH_UNAVAILABLE',
+                'withAuth() needs authentication, which this version of Mimar does not include yet. Remove the withAuth() call for now.',
+            )
+        }
+        run(this.#setup.routing, this.#routing, 'withRouting')
+        run(this.#setup.middleware, this.#middleware, 'withMiddleware')
+        run(this.#setup.exceptions, this.#exceptions, 'withExceptions')
+
+        // 6. Startup checks: everything that can be verified without I/O, all problems together
+        try {
+            const { definitions: routes, fallback } = this.#routing.collect()
+            this.#routes = new RouteTable(routes, fallback, config.app.url)
+            container.instance(RouteTable, this.#routes, { internal: true })
+            for (const item of this.#routes.problems()) problems.push(item)
+        } catch (error) {
+            problem('E_ROUTES_FAILED', `A route file failed: ${(error as Error).message}`)
+        }
+        for (const message of this.resolve(LogManager).problems()) problem('E_LOG_CHANNEL', message)
+        if (!config.app.key)
+            problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: mimar key:generate', { fix: 'mimar key:generate' })
+        else {
+            try {
+                Encrypter.fromConfig(config.app)
+            } catch (error) {
+                problem('E_INVALID_APP_KEY', (error as Error).message)
+            }
+        }
+        if (problems.length > 0) {
+            if (!lenient) throw new StartupError(problems)
+            this.#problems = problems
+        }
+
+        // 7. Managers are built on first use. 8. Providers boot, in a boot scope.
+        const failures: StartupProblem[] = []
+        for (const provider of this.#setup.providers) {
+            if (!provider.boot) continue
+            const handle = openScope(this, 'boot')
+            try {
+                await handle.run(() => provider.boot!(this))
+            } catch (error) {
+                failures.push({
+                    code: 'E_PROVIDER_FAILED',
+                    message: `The "${provider.name}" provider failed in boot(): ${(error as Error).message}`,
+                })
+            } finally {
+                await handle.finish()
+            }
+        }
+        if (failures.length > 0) throw new StartupError(failures)
+    }
+
+    #registrar(definitions: unknown[]): Registrar {
+        const container = this.#container
+        return {
+            singleton: (key, factory) => container.singleton(key, factory),
+            bind: (key, factory) => container.bind(key, factory),
+            instance: (key, value) => container.instance(key, value),
+            config: this.config,
+            routing: () => this.#routing,
+            middleware: () => this.#middleware,
+            exceptions: () => this.#exceptions,
+            add: (...items) => void definitions.push(...items),
+            log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
+        }
+    }
+
+    async #discover(folder: string) {
+        return discover(this.basePath, folder)
+    }
+
+    /** The HTTP kernel, built on first use. */
+    get http(): HttpKernel {
+        if (this.#http !== null) return this.#http
+        const config = this.config
+        const publicDirectory = this.path('public')
+        this.#http = new HttpKernel({
+            app: this,
+            matcher: this.routes,
+            middleware: { global: this.#middleware.global.list(), web: this.#middleware.web.list(), api: this.#middleware.api.list() },
+            errors: {
+                render: (error, request) => this.#exceptions.renderFor(error, request),
+                report: (error, information) => this.report(error, information),
+                debug: config.app.debug,
+            },
+            trustedProxies: config.server.trustedProxies,
+            appUrl: config.app.url,
+            health: this.#routing.healthRoute,
+            publicDirectory: existsSync(publicDirectory) ? publicDirectory : null,
+            log: this.resolve(LogManager),
+        })
+        return this.#http
+    }
+
+    /** Handles a web-standard Request: to embed the application in another server or runtime, and for tests. */
+    async fetch(request: Request): Promise<Response> {
+        await this.boot()
+        return this.http.fetch(request)
+    }
+
+    /** A Node request listener, for an existing node:http server. Boot the application first. */
+    get listener(): (request: IncomingMessage, response: ServerResponse) => void {
+        if (!this.#booted) this.#needsBoot('listener')
+        return this.http.listener
+    }
+
+    /** Runs a console command in this application and captures its output. */
+    async command(
+        line: string | readonly string[] | AnyCommand,
+        args: readonly string[] = [],
+        options: Pick<RunOptions, 'answers'> = {},
+    ): Promise<CommandResult> {
+        await this.boot()
+        const argv =
+            typeof line === 'string'
+                ? (line.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((part) => part.replace(/^(["'])(.*)\1$/, '$2'))
+                : Array.isArray(line)
+                  ? [...line]
+                  : [(line as AnyCommand).name, ...args]
+        let output = ''
+        let errorOutput = ''
+        const exitCode = await this.console.run(argv, {
+            stdout: (text) => {
+                output += text
+            },
+            stderr: (text) => {
+                errorOutput += text
+            },
+            interactive: false,
+            colors: false,
+            environment: this.environment,
+            ...(options.answers !== undefined ? { answers: options.answers } : {}),
+        })
+        return new CommandResult(argv.join(' '), exitCode, output, errorOutput)
+    }
+
+    /** Serves HTTP until `signal` aborts (a SIGTERM or SIGINT in `run()`), then stops gracefully. */
+    async serve(options: { host?: string; port?: number; signal?: AbortSignal; onListening?: (url: string) => void } = {}): Promise<void> {
+        await this.boot()
+        this.#host = { kind: 'server' }
+        const config = this.config
+        const server = new HttpServer(this.http, {
+            host: options.host ?? config.server.host,
+            port: options.port ?? config.server.port,
+            shutdownTimeoutMs: milliseconds(config.server.shutdownTimeout),
+        })
+        const address = await server.listen()
+        this.#ticker = new TickRunner(this, this.#ticks, 'server')
+        this.#ticker.start()
+        options.onListening?.(`http://${address.address.includes(':') ? `[${address.address}]` : address.address}:${address.port}`)
+        await new Promise<void>((resolve) => {
+            if (options.signal?.aborted) resolve()
+            else options.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        await server.stop()
+        await this.#ticker.stop()
+        this.#ticker = null
+    }
+
+    /** Boots, then serves HTTP (no arguments, or `serve`) or runs the command in `argv`. Sets `process.exitCode`. */
+    async run(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
+        const args = [...argv]
+        const envFlag = args.findIndex((arg) => arg === '--env' || arg.startsWith('--env='))
+        let target: Application = this
+        if (envFlag !== -1) {
+            const value = args[envFlag]!.includes('=') ? args[envFlag]!.slice('--env='.length) : args[envFlag + 1]
+            args.splice(envFlag, args[envFlag]!.includes('=') ? 1 : 2)
+            target = this.fresh({ env: { APP_ENV: value } })
+        }
+        const commandLine = args.length === 0 ? ['serve'] : args
+        const name = commandLine.find((arg) => !arg.startsWith('-')) ?? 'list'
+        try {
+            await target.boot({ lenient: lenientCommands.includes(name) || commandLine.includes('--help') || commandLine.includes('-h') })
+        } catch (error) {
+            process.stderr.write(`${error instanceof StartupError ? error.message : String((error as Error)?.stack ?? error)}\n`)
+            process.exitCode = 1
+            return
+        }
+        for (const item of target.startupProblems) process.stderr.write(`Warning: ${item.message}\n`)
+        if (name === 'serve') target.#host = { kind: 'server' }
+        else target.#host = { kind: 'command', name }
+        const stop = new AbortController()
+        const onSignal = () => stop.abort(new MimarError('E_INTERRUPTED', 'The process was asked to stop.'))
+        process.once('SIGINT', onSignal)
+        process.once('SIGTERM', onSignal)
+        try {
+            process.exitCode = await target.console.run(commandLine, { environment: target.environment, signal: stop.signal })
+        } finally {
+            process.off('SIGINT', onSignal)
+            process.off('SIGTERM', onSignal)
+            await target.close()
+        }
+    }
+
+    /** Stops ticks and closes every service (database pools, log files), newest first. */
+    async close(): Promise<void> {
+        await this.#ticker?.stop()
+        this.#ticker = null
+        await this.#container.close()
+    }
+}
+
+export type { Env }
