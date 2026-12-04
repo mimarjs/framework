@@ -32,6 +32,7 @@ export { type BelongsToKeys, type BelongsToManyKeys, type HasKeys, type Relation
 export { type ColumnMeta, type ModelMeta, readModelValue } from './meta.ts'
 export { displayName, isModel, Model, ModelBase, type RuntimeModel, relationsOf } from './model.ts'
 export { type LoadNode, ModelQuery, type ModelSource, type QueryModel, type ResolvedRelation } from './query.ts'
+export { type RelatedKey, RelationQuery, type SyncChanges, type ToggleChanges } from './related.ts'
 export {
     type BelongsTo,
     type BelongsToMany,
@@ -58,13 +59,17 @@ export type {
     JsonPath,
     Loaded,
     LoadedRelations,
+    ManyRelationName,
+    ModelAt,
     ModelClass,
     ModelHooks,
     ModelInstance,
     ModelStatics,
     NumericColumnName,
+    PivotWrites,
     Query,
     RelatedModel,
+    RelatedQuery,
     RelationName,
     RelationPath,
     RelationValue,

@@ -58,6 +58,8 @@ export declare class ModelBase {
     refresh(): Promise<this>;
     /** Loads relationships onto this row and returns it: `post.load('tags', 'comments.user')`. */
     load(...args: unknown[]): Promise<this>;
+    /** A relationship of this row as a query of its related rows: `post.related('comments').where(…).get()`. */
+    related(name: unknown): ModelQuery;
     toJSON(): Record<string, unknown>;
 }
 /**

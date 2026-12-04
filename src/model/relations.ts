@@ -20,14 +20,14 @@ export interface BelongsToOptions<FK extends string = string> {
 }
 
 /** The keys of a `hasOne` or `hasMany`: `foreignKey` on the related model, pointing at `localKey` on this one. */
-export interface HasOptions {
+export interface HasOptions<FK extends string = string> {
     /** The property on the related model holding this row's key. Default `<thisModel>Id` (`postId` for `Post`). */
-    readonly foreignKey?: string
+    readonly foreignKey?: FK
     /** The property on this model it matches. Default the primary key. */
     readonly localKey?: string
 }
 
-export interface HasOneOptions extends HasOptions {
+export interface HasOneOptions<FK extends string = string> extends HasOptions<FK> {
     /** One row of many: the latest, the oldest, or the one with the largest value of a column. */
     readonly ofMany?: 'latest' | 'oldest' | { readonly max: string } | { readonly min: string }
 }
@@ -60,15 +60,19 @@ export interface BelongsTo<R, FK extends string | undefined = undefined> {
     readonly options: BelongsToOptions & { readonly scope?: RelationScope }
 }
 
-export interface HasOne<R> {
+/** `FK`: the foreign key, when the declaration names it. */
+export interface HasOne<R, FK extends string | undefined = undefined> {
     readonly kind: 'hasOne'
     readonly related: () => R
+    readonly foreignKey: FK
     readonly options: HasOneOptions & { readonly scope?: RelationScope }
 }
 
-export interface HasMany<R> {
+/** `FK`: the foreign key, when the declaration names it. */
+export interface HasMany<R, FK extends string | undefined = undefined> {
     readonly kind: 'hasMany'
     readonly related: () => R
+    readonly foreignKey: FK
     readonly options: HasOptions & { readonly scope?: RelationScope }
 }
 
@@ -85,7 +89,7 @@ export interface BelongsToMany<R, P extends string = never> {
 
 /** Any relationship declaration. */
 // biome-ignore lint/suspicious/noExplicitAny: the widest declaration; each model's own relations keep their types
-export type Relation = BelongsTo<any, any> | HasOne<any> | HasMany<any> | BelongsToMany<any, any>
+export type Relation = BelongsTo<any, any> | HasOne<any, any> | HasMany<any, any> | BelongsToMany<any, any>
 
 export type RelationKind = Relation['kind']
 
@@ -105,13 +109,29 @@ export function belongsTo(related: () => ModelRef, options: BelongsToOptions & {
 }
 
 /** One related row that points at this one: `profile: hasOne(() => Profile)` reads `userId` on profiles. */
-export function hasOne<R extends ModelRef>(related: () => R, options: HasOneOptions & { readonly scope?: RelationScope } = {}): HasOne<R> {
-    return Object.freeze({ kind: 'hasOne', related, options: Object.freeze({ ...options }) })
+export function hasOne<R extends ModelRef>(
+    related: () => R,
+    options?: Omit<HasOneOptions, 'foreignKey'> & { readonly scope?: RelationScope },
+): HasOne<R>
+export function hasOne<R extends ModelRef, const FK extends string>(
+    related: () => R,
+    options: HasOneOptions<FK> & { readonly foreignKey: FK; readonly scope?: RelationScope },
+): HasOne<R, FK>
+export function hasOne(related: () => ModelRef, options: HasOneOptions & { readonly scope?: RelationScope } = {}): Relation {
+    return Object.freeze({ kind: 'hasOne', related, foreignKey: options.foreignKey, options: Object.freeze({ ...options }) })
 }
 
 /** The related rows that point at this one: `comments: hasMany(() => Comment)` reads `postId` on comments. */
-export function hasMany<R extends ModelRef>(related: () => R, options: HasOptions & { readonly scope?: RelationScope } = {}): HasMany<R> {
-    return Object.freeze({ kind: 'hasMany', related, options: Object.freeze({ ...options }) })
+export function hasMany<R extends ModelRef>(
+    related: () => R,
+    options?: Omit<HasOptions, 'foreignKey'> & { readonly scope?: RelationScope },
+): HasMany<R>
+export function hasMany<R extends ModelRef, const FK extends string>(
+    related: () => R,
+    options: HasOptions<FK> & { readonly foreignKey: FK; readonly scope?: RelationScope },
+): HasMany<R, FK>
+export function hasMany(related: () => ModelRef, options: HasOptions & { readonly scope?: RelationScope } = {}): Relation {
+    return Object.freeze({ kind: 'hasMany', related, foreignKey: options.foreignKey, options: Object.freeze({ ...options }) })
 }
 
 /**

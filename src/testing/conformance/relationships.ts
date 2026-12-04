@@ -1,7 +1,8 @@
 // The relationships conformance suite: each kind of relationship loaded with `with()`, `load()` and `loadMany()`, nested
 // and constrained, with pivot columns and `ofMany`; one query per relationship, counted on `mimar:db.query`; the error
-// for a relationship read but not loaded; `refresh()` loading again what a row had loaded. Each test runs against the
-// database under test, over tables the suite creates.
+// for a relationship read but not loaded; `refresh()` loading again what a row had loaded. Then the queries through
+// relationships: `has()` and `whereHas()`, `whereBelongsTo()`, the computed `withCount()` columns, `related()` and its
+// writes. Each test runs against the database under test, over tables the suite creates.
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { databaseQueryChannel, db, type QueryEvent } from '../../db/index.ts'
@@ -14,6 +15,7 @@ import {
     InvalidModelValueError,
     Model,
     RelationNotLoadedError,
+    UnknownModelColumnError,
     UnknownRelationError,
 } from '../../model/index.ts'
 import { schema } from '../../schema/index.ts'
@@ -21,15 +23,22 @@ import { type ConformanceDatabase, type Harness, openHarness } from './harness.t
 
 const tables = ['rel_posts_rel_tags', 'rel_comments', 'rel_profiles', 'rel_posts', 'rel_tags', 'rel_users'] as const
 
+/** A query or row with its methods untyped, to reach the run-time checks of calls the type checker refuses. */
+const untyped = (value: object) =>
+    value as unknown as { [method in 'whereBelongsTo' | 'create' | 'attach']: (...args: unknown[]) => Promise<unknown> }
+
 /** Runs the relationships conformance suite: `testRelationships('postgres', { connection: { url } })`. */
 export function testRelationships(name: string, options: ConformanceDatabase): void {
     describe(`relationships: ${name}`, () => {
         class User extends Model('rel_users', {
             id: column.id(),
+            mentorId: column.foreignId().nullable(),
             name: column.string(),
         }) {
             override relations() {
                 return {
+                    mentor: belongsTo(() => User),
+                    mentees: hasMany(() => User, { foreignKey: 'mentorId' }),
                     posts: hasMany(() => Post),
                     profile: hasOne(() => Profile),
                     latestPost: hasOne(() => Post, { ofMany: 'latest' }),
@@ -127,6 +136,7 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
                 for (const table of tables) await schema.dropIfExists(table)
                 await schema.create('rel_users', (table) => {
                     table.id()
+                    table.foreignId('mentor_id').nullable()
                     table.string('name')
                 })
                 await schema.create('rel_profiles', (table) => {
@@ -445,6 +455,325 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
                         "with() constrains one relationship of Post, not the path \"comments.user\". Constrain the last one inside a callback: with('comments', (query) => query.with('user', …)).",
                 })
                 assert.throws(() => Post.query().with(5 as never), InvalidModelValueError)
+            })
+        })
+
+        test('has(), whereHas() and doesntHave() filter by related rows, in the one query', async () => {
+            await unit(async () => {
+                const { ada, grace } = await seed()
+                const titles = async (query: { get(): Promise<{ title: string }[]> }) => (await query.get()).map((post) => post.title)
+                const [withComments, queries] = await counted(() => titles(Post.query().has('comments').orderBy('id')))
+                assert.deepEqual(withComments, ['First'])
+                assert.equal(queries, 1, 'an exists subquery, not a query of its own')
+                assert.deepEqual(await titles(Post.query().doesntHave('comments').orderBy('id')), ['Second', 'Third'])
+                assert.deepEqual(await titles(Post.query().has('comments', '>=', 2)), ['First'])
+                assert.deepEqual(await titles(Post.query().has('comments', '>', 2)), [])
+                assert.deepEqual(
+                    await titles(Post.query().has('comments', '<', 2).orderBy('id')),
+                    ['Second', 'Third'],
+                    'a count of zero is counted',
+                )
+                assert.deepEqual(await titles(Post.query().has('comments', '=', 0).orderBy('id')), ['Second', 'Third'])
+                assert.deepEqual(
+                    await titles(Post.query().whereHas('comments', (comments) => comments.where('approved', true).where('body', 'Nice'))),
+                    ['First'],
+                )
+                assert.deepEqual(await titles(Post.query().whereHas('comments', (comments) => comments.where('body', 'Nope'))), [])
+                assert.deepEqual(
+                    await titles(
+                        Post.query()
+                            .whereDoesntHave('comments', (comments) => comments.where('approved', true))
+                            .orderBy('id'),
+                    ),
+                    ['Second', 'Third'],
+                )
+                assert.deepEqual(await titles(Post.query().whereHas('comments', undefined, '>=', 2)), ['First'])
+                // belongsTo, a nullable one, belongsToMany and hasOne.
+                assert.deepEqual(await titles(Post.query().whereHas('user', (users) => users.where('name', 'Grace'))), ['Third'])
+                assert.deepEqual(await titles(Post.query().has('editor')), ['First'])
+                assert.deepEqual(await titles(Post.query().doesntHave('editor').orderBy('id')), ['Second', 'Third'])
+                assert.deepEqual(await titles(Post.query().has('tags').orderBy('id')), ['First', 'Third'])
+                assert.deepEqual(await titles(Post.query().whereHas('tags', (tags) => tags.where('name', 'math'))), ['First'])
+                assert.deepEqual(await titles(Post.query().has('tags', '>=', 2)), ['First'])
+                const names = async (query: { get(): Promise<{ name: string }[]> }) => (await query.get()).map((user) => user.name)
+                assert.deepEqual(await names(User.query().has('profile')), ['Ada'])
+                assert.deepEqual(await names(User.query().has('posts', '>=', 2)), ['Ada'])
+                assert.deepEqual(await names(User.query().doesntHave('posts')), ['Linus'])
+                // A path is nested conditions; the constraint and the count apply to the last relationship.
+                assert.deepEqual(await names(User.query().has('posts.comments')), ['Ada'])
+                assert.deepEqual(
+                    await names(
+                        User.query()
+                            .whereHas('posts.tags', (tags) => tags.where('name', 'news'))
+                            .orderBy('id'),
+                    ),
+                    ['Ada', 'Grace'],
+                )
+                assert.deepEqual(await names(User.query().whereHas('posts.comments', (comments) => comments.where('approved', true))), [
+                    'Ada',
+                ])
+                assert.deepEqual(await names(User.query().has('posts.tags', '>=', 2)), ['Ada'])
+                // or, and a declared scope.
+                assert.deepEqual(await titles(Post.query().where('title', 'Second').orHas('tags').orderBy('id')), [
+                    'First',
+                    'Second',
+                    'Third',
+                ])
+                assert.deepEqual(await titles(Post.query().has('comments').orDoesntHave('tags').orderBy('id')), ['First', 'Second'])
+                assert.deepEqual(await titles(Post.query().has('approvedComments')), ['First'])
+                assert.deepEqual(
+                    await titles(Post.query().whereHas('approvedComments', (comments) => comments.where('body', 'Thanks'))),
+                    [],
+                    'the scope applies inside the subquery too',
+                )
+                // A model related to itself: the subquery reads its table under another name.
+                await grace.update({ mentorId: ada.id })
+                assert.deepEqual(await names(User.query().has('mentees')), ['Ada'])
+                assert.deepEqual(await names(User.query().has('mentor')), ['Grace'])
+                assert.deepEqual(await names(User.query().whereHas('mentees', (users) => users.where('name', 'Grace'))), ['Ada'])
+                assert.deepEqual(await names(User.query().has('mentees.mentees')), [])
+                await User.query().where('name', 'Linus').update({ mentorId: grace.id })
+                assert.deepEqual(await names(User.query().has('mentees.mentees')), ['Ada'])
+                assert.deepEqual(await names(User.query().doesntHave('mentor').orderBy('id')), ['Ada'])
+                // Mistakes.
+                assert.throws(() => Post.query().has('coments' as never), UnknownRelationError)
+                assert.throws(() => Post.query().has('comments', '>=', -1), {
+                    message: 'has() counts related rows with a whole number of 0 or more, not -1.',
+                })
+                assert.throws(
+                    () =>
+                        Post.query()
+                            .whereHas('comments', (() => 'no') as never)
+                            .toSql(),
+                    {
+                        message:
+                            'The function given to whereHas() for comments must return the query it was given, with its clauses added.',
+                    },
+                )
+            })
+        })
+
+        test('whereBelongsTo() finds the belongsTo relationship from the rows given', async () => {
+            await unit(async () => {
+                const { ada, grace, first, news } = await seed()
+                assert.equal(await Comment.query().whereBelongsTo(first).count(), 2)
+                assert.deepEqual(await Comment.query().whereBelongsTo(grace).pluck('body'), ['Nice'])
+                assert.deepEqual(await Post.query().whereBelongsTo(grace, 'editor').pluck('title'), ['First'])
+                assert.equal(await Post.query().whereBelongsTo([ada, grace], 'user').count(), 3)
+                assert.equal(await Post.query().where('title', 'Nope').orWhereBelongsTo(grace, 'user').count(), 1)
+                assert.equal(
+                    await Post.query()
+                        .whereBelongsTo([] as (typeof ada)[], 'user')
+                        .count(),
+                    0,
+                )
+                assert.throws(() => untyped(Post.query()).whereBelongsTo(ada), {
+                    message: "Post has 2 belongsTo relationships to User: user, editor. Name the one to use: whereBelongsTo(row, 'user').",
+                })
+                assert.throws(() => untyped(Post.query()).whereBelongsTo(news), {
+                    message:
+                        'Post has no belongsTo relationship to Tag, so whereBelongsTo() cannot match the row. Pass a row of a model Post belongs to, or name the relationship.',
+                })
+                assert.throws(() => Post.query().whereBelongsTo(ada, 'comments' as never), {
+                    message: 'whereBelongsTo() takes a belongsTo relationship, and Post.comments is a hasMany.',
+                })
+                assert.throws(() => untyped(Post.query()).whereBelongsTo(news, 'user'), {
+                    message: 'whereBelongsTo() was given a row that is not a User, the model Post.user points at.',
+                })
+                assert.throws(() => untyped(Post.query()).whereBelongsTo([]), {
+                    message:
+                        "whereBelongsTo() was given no rows, so it cannot tell which relationship to use. Name it: whereBelongsTo(users, 'user').",
+                })
+            })
+        })
+
+        test('withCount(), withExists() and withSum() add computed columns in the one query', async () => {
+            await unit(async () => {
+                const { ada, grace, first } = await seed()
+                const [posts, queries] = await counted(() =>
+                    Post.query().withCount('comments', 'tags').withExists('editor').orderBy('id').get(),
+                )
+                assert.equal(queries, 1)
+                assert.deepEqual(
+                    posts.map((post) => [post.title, post.commentsCount, post.tagsCount, post.editorExists]),
+                    [
+                        ['First', 2, 2, true],
+                        ['Second', 0, 0, false],
+                        ['Third', 0, 1, false],
+                    ],
+                )
+                assert.ok(posts[0] instanceof Post, 'the rows are still instances')
+                assert.deepEqual(
+                    (
+                        await Post.query()
+                            .withCount('comments', (comments) => comments.where('approved', true))
+                            .orderBy('id')
+                            .get()
+                    ).map((post) => post.commentsCount),
+                    [1, 0, 0],
+                )
+                assert.deepEqual(
+                    (await Post.query().withCount('approvedComments').orderBy('id').get()).map((post) => post.approvedCommentsCount),
+                    [1, 0, 0],
+                )
+                const users = await User.query().withSum('posts', 'votes').withExists('profile').orderBy('id').get()
+                assert.deepEqual(
+                    users.map((user) => [user.name, user.postsSumVotes, user.profileExists]),
+                    [
+                        ['Ada', 14, true],
+                        ['Grace', 1, false],
+                        ['Linus', 0, false],
+                    ],
+                    'a sum over no rows is 0',
+                )
+                assert.deepEqual(
+                    (
+                        await User.query()
+                            .withSum('posts', 'votes', (posts) => posts.where('votes', '>', 5))
+                            .orderBy('id')
+                            .get()
+                    ).map((user) => user.postsSumVotes),
+                    [9, 0, 0],
+                )
+                const picked = await Post.query().select('id', 'title').withCount('comments').orderBy('id').get()
+                assert.deepEqual(
+                    picked.map((post) => ({ ...post })),
+                    [
+                        { id: first.id, title: 'First', commentsCount: 2 },
+                        { id: picked[1]!.id, title: 'Second', commentsCount: 0 },
+                        { id: picked[2]!.id, title: 'Third', commentsCount: 0 },
+                    ],
+                    'beside chosen columns, a plain object',
+                )
+                const [loaded, loadedQueries] = await counted(() => Post.query().with('user').withCount('comments').findOrFail(first.id))
+                assert.equal(loadedQueries, 2)
+                assert.deepEqual([loaded.user.name, loaded.commentsCount], ['Ada', 2])
+                await grace.update({ mentorId: ada.id })
+                assert.deepEqual(
+                    (await User.query().withCount('mentees').orderBy('id').get()).map((user) => user.menteesCount),
+                    [1, 0, 0],
+                )
+                assert.throws(() => Post.query().withCount('user' as never), {
+                    message:
+                        "withCount() aggregates a relationship of many rows, and Post.user is a belongsTo, of one. Use withExists('user').",
+                })
+                assert.throws(() => User.query().withSum('posts', 'vote' as never), UnknownModelColumnError)
+                assert.throws(() => Post.query().withCount('comments.user' as never), InvalidModelValueError)
+            })
+        })
+
+        test('related() is a query of the related rows, limited to the row', async () => {
+            await unit(async () => {
+                const { ada, first, second, news } = await seed()
+                assert.deepEqual(await first.related('comments').orderBy('id').pluck('body'), ['Nice', 'Thanks'])
+                assert.deepEqual(await first.related('comments').where('approved', true).pluck('body'), ['Nice'])
+                assert.deepEqual(await first.related('approvedComments').pluck('body'), ['Nice'], 'with its declared scope')
+                assert.equal((await first.related('user').first())?.name, 'Ada')
+                assert.equal(await second.related('editor').first(), null, 'a null foreign key finds nothing')
+                assert.equal(await ada.related('posts').count(), 2)
+                assert.deepEqual(await ada.related('latestPost').pluck('title'), ['Second'], 'ofMany picks the one row')
+                assert.deepEqual(await ada.related('firstPost').pluck('title'), ['First'])
+                assert.deepEqual(await ada.related('topPost').pluck('title'), ['Second'])
+                const tags = await first.related('tags').orderBy('name').get()
+                assert.deepEqual(
+                    tags.map((tag) => tag.name),
+                    ['math', 'news'],
+                )
+                assert.ok(tags[1] instanceof Tag)
+                assert.equal(tags[1]!.pivot.note, 'lead')
+                assert.deepEqual(Object.keys(tags[1]!).sort(), ['id', 'name', 'pivot'])
+                assert.equal(await first.related('tags').where('name', 'news').count(), 1)
+                assert.deepEqual(await news.related('posts').orderBy('id').pluck('title'), ['First', 'Third'])
+                const [withUsers, queries] = await counted(() => first.related('comments').with('user').orderBy('id').get())
+                assert.equal(queries, 2)
+                assert.deepEqual(
+                    withUsers.map((comment) => comment.user.name),
+                    ['Grace', 'Ada'],
+                )
+                assert.throws(() => first.related('coments' as never), UnknownRelationError)
+            })
+        })
+
+        test('create() through a hasMany or hasOne sets the foreign key from the row', async () => {
+            await unit(async () => {
+                const { ada, grace, first, second } = await seed()
+                const comment = await first.related('comments').create({ userId: ada.id, body: 'More' })
+                assert.ok(comment instanceof Comment)
+                assert.equal(comment.postId, first.id)
+                assert.equal(await first.related('comments').count(), 3)
+                // Profile declares no belongsTo back, so the type asks for the key; it must be the user's.
+                const profile = await grace.related('profile').create({ userId: grace.id, bio: 'Admiral' })
+                assert.equal(profile.userId, grace.id)
+                const mentee = await ada.related('mentees').create({ name: 'Mary' })
+                assert.equal(mentee.mentorId, ada.id, 'a key the declaration names')
+                await first.related('comments').create({ postId: first.id, userId: ada.id, body: 'Same key' })
+                await assert.rejects(first.related('comments').create({ postId: second.id, userId: ada.id, body: 'Elsewhere' }), {
+                    message: `post.related('comments').create() sets postId to the Post's key, ${first.id}, and was given ${second.id}.`,
+                })
+                await assert.rejects(untyped(first.related('tags')).create({ name: 'x' }), {
+                    message:
+                        "post.related('tags').create() is for hasMany and hasOne relationships, and Post.tags is a belongsToMany. To link rows, use post.related('tags').attach(…).",
+                })
+                await assert.rejects(untyped(first.related('user')).create({}), {
+                    message: "post.related('user').create() is for hasMany and hasOne relationships, and Post.user is a belongsTo.",
+                })
+            })
+        })
+
+        test('attach(), detach(), sync() and toggle() write the pivot table', async () => {
+            await unit(async () => {
+                const { first, second, news, math } = await seed()
+                const science = await Tag.create({ name: 'science' })
+                const tagNames = async (post: typeof first) => (await post.related('tags').orderBy('name').get()).map((tag) => tag.name)
+                await second.related('tags').attach([news.id, math])
+                assert.deepEqual(await tagNames(second), ['math', 'news'])
+                const [linked] = await second.related('tags').where('name', 'news').get()
+                assert.notEqual(linked!.pivot.created_at, null, 'the pivot keeps timestamps, so attach fills them')
+                await second.related('tags').attach(science, { note: 'new' })
+                assert.equal((await second.related('tags').where('name', 'science').first())?.pivot.note, 'new')
+                assert.equal(await second.related('tags').detach([math.id]), 1)
+                assert.deepEqual(await tagNames(second), ['news', 'science'])
+                assert.equal(await second.related('tags').detach(), 2)
+                assert.deepEqual(await tagNames(second), [])
+                assert.deepEqual(await tagNames(first), ['math', 'news'], 'only the row’s own links change')
+
+                const keys = (changes: object) =>
+                    Object.fromEntries(
+                        Object.entries(changes as Record<string, unknown[]>).map(([name, list]) => [name, list.map(Number).sort()]),
+                    )
+                const synced = await first.related('tags').sync(
+                    new Map([
+                        [news.id, { note: 'lead' }],
+                        [science.id, { note: 'sci' }],
+                    ]),
+                )
+                assert.deepEqual(keys(synced), { attached: [science.id], detached: [math.id], updated: [] })
+                assert.deepEqual(await tagNames(first), ['news', 'science'])
+                const changed = await first.related('tags').sync(new Map([[news.id, { note: 'top' }]]))
+                assert.deepEqual(keys(changed), { attached: [], detached: [science.id], updated: [news.id] })
+                assert.equal((await first.related('tags').first())?.pivot.note, 'top')
+                assert.deepEqual(keys(await first.related('tags').sync([news.id, news.id])), { attached: [], detached: [], updated: [] })
+                assert.deepEqual(keys(await first.related('tags').sync([])), { attached: [], detached: [news.id], updated: [] })
+                assert.deepEqual(await tagNames(first), [])
+
+                assert.deepEqual(keys(await first.related('tags').toggle([news, math.id])), {
+                    attached: [math.id, news.id].sort(),
+                    detached: [],
+                })
+                assert.deepEqual(keys(await first.related('tags').toggle([math.id, science.id])), {
+                    attached: [science.id],
+                    detached: [math.id],
+                })
+                assert.deepEqual(await tagNames(first), ['news', 'science'])
+
+                await assert.rejects(untyped(first.related('comments')).attach([1]), {
+                    message:
+                        "post.related('comments').attach() is for belongsToMany relationships, and Post.comments is a hasMany. To add a row, use post.related('comments').create({ … }).",
+                })
+                await assert.rejects(first.related('tags').attach([first] as never), {
+                    message: "post.related('tags').attach() takes keys of Tag rows, or the rows themselves, not object.",
+                })
+                await assert.rejects(first.related('tags').attach([1], 'note' as never), InvalidModelValueError)
             })
         })
     })

@@ -3,6 +3,7 @@
 // name and the model narrows them to its own.
 import type { CompiledSql, FullTextOptions, LikeOptions, Operator, Sql, Subqueryable } from '../db/index.ts'
 import type { Columns, CreateValues, NumericColumn, ReadValue, Row, UpdateValues } from './columns.ts'
+import type { RelatedKey, SyncChanges, ToggleChanges } from './related.ts'
 import type { BelongsToMany, Relation } from './relations.ts'
 
 /** The static side of any model class. */
@@ -95,6 +96,99 @@ export type Loaded<I, P extends RelationPath<I>> = I & LoadedRelations<I, P>
 
 /** A constraint on a relationship's query, as `with()` and `load()` take it. `Q` is the row type it returns. */
 type Constraint<I, K extends string, Q> = (query: Query<RelatedModel<I, K>>) => Query<RelatedModel<I, K>, Q>
+
+/** The relationships of a row that hold many rows: those `withCount()` and `withSum()` aggregate. */
+export type ManyRelationName<I> = {
+    [K in RelationName<I>]: RelationDef<I, K> extends { readonly kind: 'hasMany' | 'belongsToMany' } ? K : never
+}[RelationName<I>]
+
+type PathTarget<I, P extends string> = P extends `${infer Head}.${infer Tail}` ? PathTarget<RelatedRow<I, Head>, Tail> : RelatedModel<I, P>
+
+/** The model at the end of a relationship path: of a post, `'comments.user'` is `User`. */
+export type ModelAt<I, P extends string> = PathTarget<I, P> extends infer M extends AnyModel ? M : never
+
+/** A constraint on the last relationship of a path, as `whereHas()` takes it. */
+type PathConstraint<I, P extends string, Q> = (query: Query<ModelAt<I, P>>) => Query<ModelAt<I, P>, Q>
+
+type IsUnion<T, U = T> = T extends unknown ? ([U] extends [T] ? false : true) : never
+
+/** The `belongsTo` relationships of `I` that point at rows like `T`. */
+type BelongsToNames<I, T> = {
+    [K in RelationName<I>]: RelationDef<I, K> extends { readonly kind: 'belongsTo' } ? (T extends RelatedRow<I, K> ? K : never) : never
+}[RelationName<I>]
+
+/**
+ * What follows the rows of `whereBelongsTo()`: the relationship's name, optional when exactly one `belongsTo` points
+ * at their model, required when several do, and impossible when none does.
+ */
+type BelongsToArguments<I, T> = [BelongsToNames<I, T>] extends [never]
+    ? [name: never]
+    : true extends IsUnion<BelongsToNames<I, T>>
+      ? [name: BelongsToNames<I, T>]
+      : [name?: BelongsToNames<I, T>]
+
+type Counted<K extends string> = { readonly [N in K as `${N}Count`]: number }
+type Existing<K extends string> = { readonly [N in K as `${N}Exists`]: boolean }
+type Summed<K extends string, C extends string> = { readonly [N in K as `${N}Sum${Capitalize<C>}`]: number }
+
+/** The foreign keys of the `belongsTo` relationships of `T` that point back at rows like `I`. */
+type InverseForeignKeys<I, T> = {
+    [B in RelationName<T>]: RelationDef<T, B> extends { readonly kind: 'belongsTo'; readonly foreignKey: infer FK }
+        ? I extends RelatedRow<T, B>
+            ? FK extends string
+                ? FK
+                : `${B}Id`
+            : never
+        : never
+}[RelationName<T>]
+
+/** `V` with the keys `K` optional. */
+type Optional<V, K extends PropertyKey> = Omit<V, K> & Partial<Pick<V, Extract<K, keyof V>>>
+
+/**
+ * The values `create()` takes through a hasMany or hasOne, whose foreign key comes from the row. A key the declaration
+ * names is left out. Otherwise the type cannot tell the key, so the keys of the related model's `belongsTo`
+ * relationships back at this one are optional.
+ */
+type RelatedCreateValues<I, K extends string> =
+    RelationDef<I, K> extends { readonly foreignKey: infer FK extends string }
+        ? Omit<CreateValues<RelatedModel<I, K>['columns']>, FK>
+        : Optional<CreateValues<RelatedModel<I, K>['columns']>, InverseForeignKeys<I, RelatedRow<I, K>>>
+
+/** The pivot columns a write may set: those the relationship reads, but not the timestamps it fills. */
+type PivotValues<P extends string> = [Exclude<P, 'created_at' | 'updated_at'>] extends [never]
+    ? { readonly [column: string]: never }
+    : { readonly [C in Exclude<P, 'created_at' | 'updated_at'>]?: unknown }
+
+/** Related rows given by key, or as rows. */
+type RelatedKeys<T> = RelatedKey | T | readonly (RelatedKey | T)[]
+
+/** The writes of a `belongsToMany` through `post.related('tags')`. `P` is the pivot columns, `T` the related row. */
+export interface PivotWrites<P extends string, T> {
+    /**
+     * Links rows through the pivot table: `attach([1, 2])`, `attach(tag, { note })`, or with each row's own pivot
+     * columns: `attach(new Map([[1, { note }]]))`.
+     */
+    attach(ids: RelatedKeys<T>, values?: PivotValues<P>): Promise<void>
+    attach(ids: ReadonlyMap<RelatedKey, PivotValues<P>>): Promise<void>
+    /** Unlinks rows: `detach([2])`, or every linked row with `detach()`. Returns the number unlinked. */
+    detach(ids?: RelatedKeys<T>): Promise<number>
+    /** Makes the linked rows exactly these, in one transaction, and says what changed. */
+    sync(ids: readonly (RelatedKey | T)[] | ReadonlyMap<RelatedKey, PivotValues<P>>): Promise<SyncChanges>
+    /** Links the rows not linked and unlinks those that are. */
+    toggle(ids: RelatedKeys<T>, values?: PivotValues<P>): Promise<ToggleChanges>
+}
+
+/** `post.related(name)`: the relationship as a query of the related rows, with the writes its kind allows. */
+export type RelatedQuery<I, K extends string> =
+    RelationDef<I, K> extends { readonly kind: 'hasMany' | 'hasOne' }
+        ? Query<RelatedModel<I, K>> & {
+              /** Creates a related row that points at this one: the foreign key comes from this row. */
+              create(values: RelatedCreateValues<I, K>): Promise<RelatedRow<I, K>>
+          }
+        : RelationDef<I, K> extends BelongsToMany<unknown, infer P>
+          ? Query<RelatedModel<I, K>, RelatedRow<I, K> & PivotOf<RelationDef<I, K>>> & PivotWrites<P, RelatedRow<I, K>>
+          : Query<RelatedModel<I, K>>
 
 /**
  * A query on a model's table: `Post.query().where('votes', '>', 100).latest().get()`. The builder of `db.table()`, with
@@ -211,6 +305,53 @@ export interface Query<M extends AnyModel, R = InstanceType<M>> extends Subquery
         constrain: Constraint<InstanceType<M>, K, Q>,
     ): Query<M, R & { readonly [N in K]: RelationValue<InstanceType<M>, K, Q> }>
 
+    // ── conditions on relationships ──
+    /** The rows with related rows: `has('comments')`, `has('comments', '>=', 3)`, through a path: `has('comments.user')`. */
+    has(path: RelationPath<InstanceType<M>>, operator?: Operator, count?: number): this
+    orHas(path: RelationPath<InstanceType<M>>, operator?: Operator, count?: number): this
+    /** The rows with related rows that match: `whereHas('comments', (comments) => comments.where('approved', true))`. */
+    whereHas<P extends RelationPath<InstanceType<M>>, Q>(
+        path: P,
+        constrain?: PathConstraint<InstanceType<M>, P, Q>,
+        operator?: Operator,
+        count?: number,
+    ): this
+    orWhereHas<P extends RelationPath<InstanceType<M>>, Q>(
+        path: P,
+        constrain?: PathConstraint<InstanceType<M>, P, Q>,
+        operator?: Operator,
+        count?: number,
+    ): this
+    /** The rows without related rows: `doesntHave('comments')`. */
+    doesntHave(path: RelationPath<InstanceType<M>>): this
+    orDoesntHave(path: RelationPath<InstanceType<M>>): this
+    /** The rows without related rows that match. */
+    whereDoesntHave<P extends RelationPath<InstanceType<M>>, Q>(path: P, constrain?: PathConstraint<InstanceType<M>, P, Q>): this
+    orWhereDoesntHave<P extends RelationPath<InstanceType<M>>, Q>(path: P, constrain?: PathConstraint<InstanceType<M>, P, Q>): this
+    /**
+     * The rows that belong to these: `whereBelongsTo(user)`. The relationship is the one `belongsTo` pointing at the
+     * rows' model; when several do, name it: `whereBelongsTo(user, 'editor')`.
+     */
+    whereBelongsTo<T extends object>(rows: T | readonly T[], ...name: BelongsToArguments<InstanceType<M>, T>): this
+    orWhereBelongsTo<T extends object>(rows: T | readonly T[], ...name: BelongsToArguments<InstanceType<M>, T>): this
+
+    // ── computed columns: each is a subquery, read as a column of the row ──
+    /** Adds `<name>Count` to each row: `withCount('comments')` adds `commentsCount`. */
+    withCount<K extends ManyRelationName<InstanceType<M>>>(...names: K[]): Query<M, R & Counted<K>>
+    withCount<K extends ManyRelationName<InstanceType<M>>, Q>(
+        name: K,
+        constrain: Constraint<InstanceType<M>, K, Q>,
+    ): Query<M, R & Counted<K>>
+    /** Adds `<name>Exists`, whether there is a related row: `withExists('tags')` adds `tagsExists`. */
+    withExists<K extends RelationName<InstanceType<M>>>(...names: K[]): Query<M, R & Existing<K>>
+    withExists<K extends RelationName<InstanceType<M>>, Q>(name: K, constrain: Constraint<InstanceType<M>, K, Q>): Query<M, R & Existing<K>>
+    /** Adds the sum of a column of the related rows: `withSum('orders', 'total')` adds `ordersSumTotal`. */
+    withSum<K extends ManyRelationName<InstanceType<M>>, C extends NumericColumnName<RelatedModel<InstanceType<M>, K>>, Q = unknown>(
+        name: K,
+        column: C,
+        constrain?: Constraint<InstanceType<M>, K, Q>,
+    ): Query<M, R & Summed<K, C>>
+
     // ── composing ──
     when<V>(value: V, then: (query: this, value: Exclude<V, Falsy>) => this, otherwise?: (query: this, value: V) => this): this
     /** Applies a scope, a function of the query: `scope(published)`, `scope(byAuthor, user.id)`. */
@@ -294,6 +435,12 @@ export interface ModelInstance<C extends Columns> {
         name: K,
         constrain: Constraint<this, K, Q>,
     ): Promise<this & { readonly [N in K]: RelationValue<this, K, Q> }>
+    /**
+     * A relationship as a query of the related rows, limited to this row: `post.related('comments').latest().get()`.
+     * Through a hasMany or hasOne, `create` makes a row that points at this one; through a belongsToMany, `attach`,
+     * `detach`, `sync` and `toggle` change the pivot table.
+     */
+    related<K extends RelationName<this>>(name: K): RelatedQuery<this, K>
     /** The columns, without hidden ones. */
     toJSON(): Record<string, unknown>
 }

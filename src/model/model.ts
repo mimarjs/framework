@@ -31,6 +31,7 @@ import {
     type QueryModel,
     type ResolvedRelation,
 } from './query.ts'
+import { relationQuery } from './related.ts'
 import { isRelation, type Relation } from './relations.ts'
 import type { ModelClass } from './types.ts'
 
@@ -125,6 +126,7 @@ export function infoOf(model: RuntimeModel): QueryModel {
         relation: (name: string) => resolveRelation(model, info, resolved, name),
         load: (rows: readonly object[], nodes: readonly LoadNode[], connection: string | undefined) =>
             loadRelations(info, rows, nodes, connection),
+        create: (values: unknown, connection: string | undefined) => createRow(model, values, connection),
     })
     Object.defineProperty(model, infoKey, { value: info })
     return info
@@ -451,17 +453,7 @@ export class ModelBase {
     // ── statics: writing ─────────────────────────────────────────────────────────────────────────────────────────────
 
     static create(this: RuntimeModel, values: unknown): Promise<object> {
-        const info = infoOf(this)
-        return withHook(this, 'creating', undefined, async () => {
-            let given: Values = { ...valuesObject(info, 'create()', values) }
-            if (typeof this.hooks.creating === 'function') {
-                const changed = await this.hooks.creating({ ...given })
-                if (changed !== undefined) given = { ...valuesObject(info, 'hooks.creating()', changed) }
-            }
-            const prepared = await prepare(this, given, 'create()', false)
-            stamp(info, prepared, true)
-            return insertRow(this, prepared, undefined)
-        })
+        return createRow(this, values, undefined)
     }
 
     static async destroy(this: RuntimeModel, ids: readonly unknown[]): Promise<number> {
@@ -577,6 +569,15 @@ export class ModelBase {
         return this
     }
 
+    /** A relationship of this row as a query of its related rows: `post.related('comments').where(…).get()`. */
+    related(name: unknown): ModelQuery {
+        const info = infoOf(this.constructor as unknown as RuntimeModel)
+        if (typeof name !== 'string' || name === '') {
+            throw new InvalidModelValueError(`${info.displayName}.related() takes the name of a relationship: post.related('comments').`)
+        }
+        return relationQuery(info, this, name, (this as { [connectionKey]?: string })[connectionKey])
+    }
+
     toJSON(): Record<string, unknown> {
         const hidden = infoOf(this.constructor as unknown as RuntimeModel).meta.hidden
         const json: Record<string, unknown> = {}
@@ -586,6 +587,21 @@ export class ModelBase {
         }
         return json
     }
+}
+
+/** Inserts a row, with the `creating` hook, on the connection given. */
+function createRow(model: RuntimeModel, values: unknown, connection: string | undefined): Promise<object> {
+    const info = infoOf(model)
+    return withHook(model, 'creating', connection, async () => {
+        let given: Values = { ...valuesObject(info, 'create()', values) }
+        if (typeof model.hooks.creating === 'function') {
+            const changed = await model.hooks.creating({ ...given })
+            if (changed !== undefined) given = { ...valuesObject(info, 'hooks.creating()', changed) }
+        }
+        const prepared = await prepare(model, given, 'create()', false)
+        stamp(info, prepared, true)
+        return insertRow(model, prepared, connection)
+    })
 }
 
 /** A query for the rows whose columns equal `attributes`. */

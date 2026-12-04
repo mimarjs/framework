@@ -14,13 +14,13 @@ export interface BelongsToOptions<FK extends string = string> {
     readonly ownerKey?: string;
 }
 /** The keys of a `hasOne` or `hasMany`: `foreignKey` on the related model, pointing at `localKey` on this one. */
-export interface HasOptions {
+export interface HasOptions<FK extends string = string> {
     /** The property on the related model holding this row's key. Default `<thisModel>Id` (`postId` for `Post`). */
-    readonly foreignKey?: string;
+    readonly foreignKey?: FK;
     /** The property on this model it matches. Default the primary key. */
     readonly localKey?: string;
 }
-export interface HasOneOptions extends HasOptions {
+export interface HasOneOptions<FK extends string = string> extends HasOptions<FK> {
     /** One row of many: the latest, the oldest, or the one with the largest value of a column. */
     readonly ofMany?: 'latest' | 'oldest' | {
         readonly max: string;
@@ -53,16 +53,20 @@ export interface BelongsTo<R, FK extends string | undefined = undefined> {
         readonly scope?: RelationScope;
     };
 }
-export interface HasOne<R> {
+/** `FK`: the foreign key, when the declaration names it. */
+export interface HasOne<R, FK extends string | undefined = undefined> {
     readonly kind: 'hasOne';
     readonly related: () => R;
+    readonly foreignKey: FK;
     readonly options: HasOneOptions & {
         readonly scope?: RelationScope;
     };
 }
-export interface HasMany<R> {
+/** `FK`: the foreign key, when the declaration names it. */
+export interface HasMany<R, FK extends string | undefined = undefined> {
     readonly kind: 'hasMany';
     readonly related: () => R;
+    readonly foreignKey: FK;
     readonly options: HasOptions & {
         readonly scope?: RelationScope;
     };
@@ -79,7 +83,7 @@ export interface BelongsToMany<R, P extends string = never> {
     readonly [pivotColumns]?: P;
 }
 /** Any relationship declaration. */
-export type Relation = BelongsTo<any, any> | HasOne<any> | HasMany<any> | BelongsToMany<any, any>;
+export type Relation = BelongsTo<any, any> | HasOne<any, any> | HasMany<any, any> | BelongsToMany<any, any>;
 export type RelationKind = Relation['kind'];
 /** The model this row belongs to: `user: belongsTo(() => User)` reads `userId` on this model. */
 export declare function belongsTo<R extends ModelRef>(related: () => R, options?: {
@@ -91,13 +95,21 @@ export declare function belongsTo<R extends ModelRef, const FK extends string>(r
     readonly scope?: RelationScope;
 }): BelongsTo<R, FK>;
 /** One related row that points at this one: `profile: hasOne(() => Profile)` reads `userId` on profiles. */
-export declare function hasOne<R extends ModelRef>(related: () => R, options?: HasOneOptions & {
+export declare function hasOne<R extends ModelRef>(related: () => R, options?: Omit<HasOneOptions, 'foreignKey'> & {
     readonly scope?: RelationScope;
 }): HasOne<R>;
+export declare function hasOne<R extends ModelRef, const FK extends string>(related: () => R, options: HasOneOptions<FK> & {
+    readonly foreignKey: FK;
+    readonly scope?: RelationScope;
+}): HasOne<R, FK>;
 /** The related rows that point at this one: `comments: hasMany(() => Comment)` reads `postId` on comments. */
-export declare function hasMany<R extends ModelRef>(related: () => R, options?: HasOptions & {
+export declare function hasMany<R extends ModelRef>(related: () => R, options?: Omit<HasOptions, 'foreignKey'> & {
     readonly scope?: RelationScope;
 }): HasMany<R>;
+export declare function hasMany<R extends ModelRef, const FK extends string>(related: () => R, options: HasOptions<FK> & {
+    readonly foreignKey: FK;
+    readonly scope?: RelationScope;
+}): HasMany<R, FK>;
 /**
  * Rows joined through a pivot table: `tags: belongsToMany(() => Tag)` uses `posts_tags`. Pivot columns named in
  * `pivot.columns` (and `created_at`, `updated_at` with `pivot.timestamps`) are read onto each row's `pivot`.

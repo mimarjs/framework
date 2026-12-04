@@ -82,6 +82,14 @@ export type Where = {
     readonly boolean: Conjunction;
     readonly query: Subquery;
     readonly not: boolean;
+}
+/** The one value a subquery reads, compared: `(select count(*) from comments where …) >= 3`. */
+ | {
+    readonly type: 'subquery';
+    readonly boolean: Conjunction;
+    readonly query: Subquery;
+    readonly operator: Operator;
+    readonly value: unknown;
 } | {
     readonly type: 'raw';
     readonly boolean: Conjunction;
@@ -98,6 +106,12 @@ export type SelectItem = {
 } | {
     readonly type: 'raw';
     readonly sql: Sql;
+}
+/** The one value a subquery reads, as a column: `(select count(*) from comments where …) as comments_count`. */
+ | {
+    readonly type: 'subquery';
+    readonly query: Subquery;
+    readonly alias: string;
 };
 export type From = {
     readonly type: 'table';

@@ -3,18 +3,25 @@
 // `refresh()` can load it again.
 import { sql } from '../db/index.ts'
 import { InvalidModelValueError } from './errors.ts'
-import { type LoadNode, ModelQuery, mergeLoads, type QueryModel, type ResolvedRelation } from './query.ts'
+import {
+    type LoadNode,
+    ModelQuery,
+    mergeLoads,
+    narrow,
+    pivotKey,
+    pivotRead,
+    type QueryModel,
+    type ResolvedRelation,
+    readPivot,
+} from './query.ts'
 
 type Values = Record<string, unknown>
 
 /** On a row: the relationships loaded onto it, to load again on `refresh()`. */
 export const loadsKey: unique symbol = Symbol('mimar.model.loads')
 
-/** The prefix of the pivot columns a many-to-many query reads beside the related rows. */
-const pivotPrefix = 'mimar_pivot_'
-
 /** A key as a map key: `5`, `5n` and `'5'` are the same row. */
-function keyOf(value: unknown): string {
+export function keyOf(value: unknown): string {
     return typeof value === 'bigint' ? value.toString() : String(value)
 }
 
@@ -42,23 +49,12 @@ function groupBy(rows: readonly object[], property: string): Map<string, object[
 
 /** The query of a relationship's related rows: its declared scope, then the constraint `with()` gave. */
 function relatedQuery(relation: ResolvedRelation, node: LoadNode, connection: string | undefined): ModelQuery {
-    let query = ModelQuery.for(relation.related, connection, {
+    const query = ModelQuery.for(relation.related, connection, {
         qualified: relation.keys.kind === 'belongsToMany',
         loads: node.children,
+        pivot: pivotRead(relation),
     })
-    const apply = (helper: string, change: ((query: ModelQuery) => unknown) | undefined) => {
-        if (change === undefined) return
-        const changed = change(query)
-        if (!(changed instanceof ModelQuery)) {
-            throw new InvalidModelValueError(
-                `The function given to ${helper} for ${relation.name} must return the query it was given, with its clauses added.`,
-            )
-        }
-        query = changed
-    }
-    apply('relations()', relation.relation.options.scope as ((query: ModelQuery) => unknown) | undefined)
-    apply('with()', node.constrain)
-    return query
+    return narrow(relation, query, node.constrain, 'with()')
 }
 
 /** The related rows must hold the key they are matched by: a constraint that selects columns has to keep it. */
@@ -141,39 +137,13 @@ async function loadHas(rows: readonly object[], relation: ResolvedRelation, quer
 
 async function loadBelongsToMany(rows: readonly object[], relation: ResolvedRelation, query: ModelQuery): Promise<void> {
     if (relation.keys.kind !== 'belongsToMany') return
-    const { localKey, relatedKey, pivot } = relation.keys
+    const { localKey, pivot } = relation.keys
     const keys = keysOf(rows, localKey)
-    const options = (relation.relation.options as { pivot?: { columns?: readonly string[]; timestamps?: boolean } }).pivot ?? {}
-    const extra = [...(options.columns ?? []), ...(options.timestamps === true ? ['created_at', 'updated_at'] : [])]
-    const related = relation.related
-    const relatedColumn = related.meta.byProperty.get(relatedKey)?.name ?? relatedKey
-    const owner = `${pivotPrefix}owner`
-    let found: object[] = []
-    if (keys.length > 0) {
-        const chosen = query.toSubquery().state.columns.length > 0
-        const columns = [
-            `${pivot.table}.${pivot.foreignKey} as ${owner}`,
-            `${pivot.table}.${pivot.relatedKey} as ${pivotPrefix}related`,
-            ...extra.map((column) => `${pivot.table}.${column} as ${pivotPrefix}${column}`),
-        ]
-        const joined = query
-            .join(pivot.table, `${pivot.table}.${pivot.relatedKey}`, `${related.meta.table}.${relatedColumn}`)
-            .whereIn(`${pivot.table}.${pivot.foreignKey}`, keys)
-        found = await (chosen ? joined.addSelect(...columns) : joined.select(`${related.meta.table}.*`, ...columns)).get()
-    }
-    // The pivot's columns leave the row for its `pivot`, which holds them when the relationship asks for any.
-    const owners = new Map<object, unknown>()
-    for (const row of found) {
-        const values = row as Values
-        owners.set(row, values[owner])
-        const held: Values = { [pivot.foreignKey]: values[owner], [pivot.relatedKey]: values[`${pivotPrefix}related`] }
-        for (const column of extra) held[column] = values[`${pivotPrefix}${column}`]
-        for (const key of Object.keys(values)) if (key.startsWith(pivotPrefix)) delete values[key]
-        if (extra.length > 0) set(row, 'pivot', held)
-    }
+    const found = keys.length === 0 ? [] : await readPivot(query, relation).whereIn(`${pivot.table}.${pivot.foreignKey}`, keys).get()
+    // Each related row holds the pivot row it was read through, which names the parent.
     const groups = new Map<string, object[]>()
     for (const row of found) {
-        const key = keyOf(owners.get(row))
+        const key = keyOf((row as { [pivotKey]?: Values })[pivotKey]?.[pivot.foreignKey])
         const group = groups.get(key)
         if (group === undefined) groups.set(key, [row])
         else group.push(row)

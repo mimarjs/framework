@@ -72,6 +72,33 @@ const cases: Record<string, { run: (t: Table) => Promise<unknown> } & Record<Gra
             [1, 1, 2, 0],
         ],
     },
+    subqueries: {
+        run: (t) => {
+            const comments = t('comments').whereColumn('comments.post_id', 'posts.id')
+            return t('posts')
+                .select('posts.*')
+                .selectSub(comments.selectRaw(sql`count(*)`), 'commentsCount')
+                .where(comments.selectRaw(sql`count(*)`), '>=', 2)
+                .orWhereNot(comments.selectRaw(sql`max(votes)`), '<', t('votes').selectRaw(sql`avg(votes)`))
+                .get()
+        },
+        sqlite: [
+            'select "posts".*, (select count(*) from "comments" where "comments"."post_id" = "posts"."id") as "commentsCount" from "posts" where (select count(*) from "comments" where "comments"."post_id" = "posts"."id") >= ? or not ((select max(votes) from "comments" where "comments"."post_id" = "posts"."id") < (select avg(votes) from "votes"))',
+            [2],
+        ],
+        pgsql: [
+            'select "posts".*, (select count(*) from "comments" where "comments"."post_id" = "posts"."id") as "commentsCount" from "posts" where (select count(*) from "comments" where "comments"."post_id" = "posts"."id") >= $1 or not ((select max(votes) from "comments" where "comments"."post_id" = "posts"."id") < (select avg(votes) from "votes"))',
+            [2],
+        ],
+        mysql: [
+            'select `posts`.*, (select count(*) from `comments` where `comments`.`post_id` = `posts`.`id`) as `commentsCount` from `posts` where (select count(*) from `comments` where `comments`.`post_id` = `posts`.`id`) >= ? or not ((select max(votes) from `comments` where `comments`.`post_id` = `posts`.`id`) < (select avg(votes) from `votes`))',
+            [2],
+        ],
+        mariadb: [
+            'select `posts`.*, (select count(*) from `comments` where `comments`.`post_id` = `posts`.`id`) as `commentsCount` from `posts` where (select count(*) from `comments` where `comments`.`post_id` = `posts`.`id`) >= ? or not ((select max(votes) from `comments` where `comments`.`post_id` = `posts`.`id`) < (select avg(votes) from `votes`))',
+            [2],
+        ],
+    },
     offset: {
         run: (t) => t('posts').offset(5).sharedLock().get(),
         sqlite: ['select * from "posts" limit -1 offset 5', []],
@@ -466,6 +493,8 @@ describe('query builder', () => {
         )
         await assert.rejects(posts.where('id', 1).groupBy('a').sum('b'), InvalidQueryError)
         assert.throws(() => table('posts').joinSub(posts, '', 'a', 'b'), InvalidQueryError)
+        assert.throws(() => table('posts').selectSub(posts, ''), InvalidQueryError)
+        assert.throws(() => table('posts').where(posts, '=', null), /whereNotExists/)
     })
 
     test('a write without a where clause runs once all() says every row is meant', async () => {

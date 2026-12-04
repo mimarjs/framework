@@ -12,6 +12,8 @@ import {
     Model,
     type ModelHooks,
     type Query,
+    type SyncChanges,
+    type ToggleChanges,
 } from '../../src/model/index.ts'
 import { assertTrue, assertType, type Equal } from '../../src/support/index.ts'
 
@@ -30,6 +32,7 @@ class User extends Model('users', {
             posts: hasMany(() => Post),
             comments: hasMany(() => Comment),
             latestPost: hasOne(() => Post, { ofMany: 'latest' }),
+            edited: hasMany(() => Post, { foreignKey: 'editorId' }),
             roles: belongsToMany(() => Role, { pivot: { columns: ['expires_at'], timestamps: true } }),
         }
     }
@@ -354,4 +357,107 @@ export async function loading(post: Post, posts: Post[]) {
     byline(await Post.query().with('user', 'comments.user').firstOrFail())
     // @ts-expect-error — comments were loaded without their users
     byline(loaded)
+}
+
+export async function querying(user: User, tag: Tag) {
+    // Conditions on relationships keep the row type; a path goes through relationships.
+    assertType<Post[]>(await Post.query().has('comments').has('comments', '>=', 3).doesntHave('tags').get())
+    assertType<Post>(await Post.query().has('comments.user').orHas('tags').orDoesntHave('user').firstOrFail())
+    // The constraint's query is the last relationship's model.
+    await Post.query()
+        .whereHas('comments', (comments) => comments.where('approved', true))
+        .get()
+    await Post.query()
+        .whereHas('comments.user', (users) => users.where('role', 'admin'), '>=', 2)
+        .get()
+    await Post.query()
+        .whereDoesntHave('tags', (tags) => tags.where('name', 'draft'))
+        .orWhereHas('user')
+        .get()
+    // @ts-expect-error — no such relationship
+    Post.query().has('coments')
+    // @ts-expect-error — the constraint's query is User's: unknown column
+    Post.query().whereHas('comments.user', (users) => users.where('approved', true))
+    // @ts-expect-error — four deep
+    Post.query().has('comments.user.posts.user')
+
+    // whereBelongsTo finds the relationship from the rows' model...
+    const post = await Post.findOrFail(1)
+    assertType<Comment[]>(await Comment.query().whereBelongsTo(post).get())
+    await Comment.query().whereBelongsTo([user, user]).orWhereBelongsTo(post).get()
+    // ...and wants its name when several point at it.
+    await Post.query().whereBelongsTo(user, 'editor').get()
+    // @ts-expect-error — user, editor and reviewer all point at User: name one
+    Post.query().whereBelongsTo(user)
+    // @ts-expect-error — comments is not a belongsTo
+    Post.query().whereBelongsTo(user, 'comments')
+    // @ts-expect-error — no belongsTo of Post points at Tag
+    Post.query().whereBelongsTo(tag)
+
+    // Computed columns join the row type, named after the relationship.
+    const counted = await Post.query().withCount('comments', 'tags').withExists('user').firstOrFail()
+    assertType<number>(counted.commentsCount)
+    assertType<number>(counted.tagsCount)
+    assertType<boolean>(counted.userExists)
+    assertType<boolean>(counted.isPublished())
+    const approvedCount = await Post.query()
+        .withCount('comments', (comments) => comments.where('approved', true))
+        .get()
+    assertType<number>(approvedCount[0]!.commentsCount)
+    const summed = await User.query().withSum('posts', 'votes').with('posts').firstOrFail()
+    assertType<number>(summed.postsSumVotes)
+    assertType<Post[]>(summed.posts)
+    const fewer = await Post.query().withCount('tags').firstOrFail()
+    // @ts-expect-error — commentsCount was not asked for
+    fewer.commentsCount
+    // @ts-expect-error — a count is of many rows, and user is one
+    Post.query().withCount('user')
+    // @ts-expect-error — title is not a numeric column of Post
+    User.query().withSum('posts', 'title')
+}
+
+export async function related(post: Post, user: User, tag: Tag) {
+    // A relationship as a query of its related model, limited to the row.
+    assertType<Comment[]>(await post.related('comments').where('approved', true).latest('id').get())
+    assertType<User | null>(await post.related('user').first())
+    assertType<number>(await user.related('posts').count())
+    // @ts-expect-error — the query is Comment's: unknown column
+    post.related('comments').where('aproved', true)
+    // @ts-expect-error — no such relationship
+    post.related('coments')
+
+    // Through a hasMany or hasOne, create: the foreign key comes from the row.
+    assertType<Comment>(await post.related('comments').create({ userId: 1, body: 'Hi' }))
+    assertType<Post>(await user.related('latestPost').create({ title: 'Hello' }))
+    await post.related('comments').where('approved', true).create({ userId: 1, body: 'Hi' })
+    // @ts-expect-error — body is required
+    post.related('comments').create({ userId: 1 })
+    // A foreign key the declaration names is left out.
+    await user.related('edited').create({ userId: 1, title: 'Hello' })
+    // @ts-expect-error — editorId comes from the user
+    user.related('edited').create({ userId: 1, title: 'Hello', editorId: 2 })
+
+    // Through a belongsToMany, the pivot writes; its rows carry the pivot columns asked for.
+    await post.related('tags').attach([1, 2])
+    await post.related('tags').attach(tag)
+    assertType<number>(await post.related('tags').detach([2]))
+    assertType<number>(await post.related('tags').detach())
+    assertType<SyncChanges>(await post.related('tags').sync([1, tag]))
+    assertType<ToggleChanges>(await post.related('tags').toggle([tag, 4]))
+    await user.related('roles').attach([1], { expires_at: null })
+    await user.related('roles').sync(new Map([[1, { expires_at: '2027-01-01' }]]))
+    const roles = await user.related('roles').where('name', 'admin').get()
+    assertType<unknown>(roles[0]!.pivot.expires_at)
+    // @ts-expect-error — tags declares no pivot columns
+    post.related('tags').attach([1], { note: 'x' })
+    // @ts-expect-error — the framework fills the timestamps
+    user.related('roles').attach([1], { created_at: null })
+    // @ts-expect-error — a post is not a tag
+    post.related('tags').attach(post)
+    // @ts-expect-error — attach is for belongsToMany
+    post.related('comments').attach([1])
+    // @ts-expect-error — create is for hasMany and hasOne
+    post.related('tags').create({ name: 'x' })
+    // @ts-expect-error — a belongsTo has neither
+    post.related('user').create({})
 }

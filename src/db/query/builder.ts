@@ -295,6 +295,12 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
         return this.#derive({ columns: [...this.#state.columns, { type: 'raw', sql: fragment('selectRaw()', expression) }] })
     }
 
+    /** The one value a query reads, as a column: `selectSub(db.table('comments').selectRaw(sql\`count(*)\`).whereColumn(…), 'comments')`. */
+    selectSub(query: Subqueryable, alias: string): this {
+        if (typeof alias !== 'string' || alias === '') throw new InvalidQueryError('selectSub() takes a query and the name of its column.')
+        return this.#derive({ columns: [...this.#state.columns, { type: 'subquery', query: subquery('selectSub()', query), alias }] })
+    }
+
     distinct(): this {
         return this.#derive({ distinct: true })
     }
@@ -308,16 +314,31 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
             return this.#group(helper, boolean, not, first as (query: this) => this)
         }
         const [op, value] = comparison(helper, rest)
-        const where = condition(helper, boolean, this.#column(helper, first), op, value)
+        const where =
+            isSubqueryable(first) && !isSql(first)
+                ? this.#compared(helper, boolean, first, op, value)
+                : condition(helper, boolean, this.#column(helper, first), op, value)
         return this.#push(not ? { type: 'group', boolean, not: true, wheres: [{ ...where, boolean: 'and' }] } : where)
+    }
+
+    /** The value a subquery reads, compared with a value: `where(comments.selectRaw(sql\`count(*)\`), '>=', 3)`. */
+    #compared(helper: string, boolean: Conjunction, query: Subqueryable, op: Operator, value: unknown): Where {
+        if (value === undefined || value === null) {
+            throw new InvalidQueryError(
+                `${helper} compares the value a query reads with ${String(value)}. To match rows for which the query finds nothing, use whereNotExists(query).`,
+            )
+        }
+        return { type: 'subquery', boolean, query: subquery(helper, query), operator: op, value: operand(value) }
     }
 
     /**
      * `where('status', 'published')`, `where('votes', '>', 100)`, or a group in parentheses:
-     * `where((query) => query.where('a', 1).orWhere('b', 2))`. `where('deleted_at', null)` is `is null`.
+     * `where((query) => query.where('a', 1).orWhere('b', 2))`. `where('deleted_at', null)` is `is null`. A query in
+     * place of the column compares the one value it reads: `where(comments.selectRaw(sql\`count(*)\`), '>=', 3)`.
      */
     where(column: string, value: unknown): this
     where(column: string, operator: Operator, value: unknown): this
+    where(query: Subqueryable, operator: Operator, value: unknown): this
     where(conditions: (query: this) => this): this
     where(...args: unknown[]): this {
         return this.#where('where()', 'and', false, args)
@@ -325,6 +346,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
 
     orWhere(column: string, value: unknown): this
     orWhere(column: string, operator: Operator, value: unknown): this
+    orWhere(query: Subqueryable, operator: Operator, value: unknown): this
     orWhere(conditions: (query: this) => this): this
     orWhere(...args: unknown[]): this {
         return this.#where('orWhere()', 'or', false, args)
@@ -333,6 +355,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
     /** The condition negated: `not (…)`. */
     whereNot(column: string, value: unknown): this
     whereNot(column: string, operator: Operator, value: unknown): this
+    whereNot(query: Subqueryable, operator: Operator, value: unknown): this
     whereNot(conditions: (query: this) => this): this
     whereNot(...args: unknown[]): this {
         return this.#where('whereNot()', 'and', true, args)
@@ -340,6 +363,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
 
     orWhereNot(column: string, value: unknown): this
     orWhereNot(column: string, operator: Operator, value: unknown): this
+    orWhereNot(query: Subqueryable, operator: Operator, value: unknown): this
     orWhereNot(conditions: (query: this) => this): this
     orWhereNot(...args: unknown[]): this {
         return this.#where('orWhereNot()', 'or', true, args)

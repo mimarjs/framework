@@ -79,23 +79,30 @@ export declare class QueryBuilder<T extends object = Row> implements Subqueryabl
     addSelect(...columns: string[]): this;
     /** An expression to read: `selectRaw(sql\`count(*) as total\`)`. */
     selectRaw(expression: Sql): this;
+    /** The one value a query reads, as a column: `selectSub(db.table('comments').selectRaw(sql\`count(*)\`).whereColumn(…), 'comments')`. */
+    selectSub(query: Subqueryable, alias: string): this;
     distinct(): this;
     /**
      * `where('status', 'published')`, `where('votes', '>', 100)`, or a group in parentheses:
-     * `where((query) => query.where('a', 1).orWhere('b', 2))`. `where('deleted_at', null)` is `is null`.
+     * `where((query) => query.where('a', 1).orWhere('b', 2))`. `where('deleted_at', null)` is `is null`. A query in
+     * place of the column compares the one value it reads: `where(comments.selectRaw(sql\`count(*)\`), '>=', 3)`.
      */
     where(column: string, value: unknown): this;
     where(column: string, operator: Operator, value: unknown): this;
+    where(query: Subqueryable, operator: Operator, value: unknown): this;
     where(conditions: (query: this) => this): this;
     orWhere(column: string, value: unknown): this;
     orWhere(column: string, operator: Operator, value: unknown): this;
+    orWhere(query: Subqueryable, operator: Operator, value: unknown): this;
     orWhere(conditions: (query: this) => this): this;
     /** The condition negated: `not (…)`. */
     whereNot(column: string, value: unknown): this;
     whereNot(column: string, operator: Operator, value: unknown): this;
+    whereNot(query: Subqueryable, operator: Operator, value: unknown): this;
     whereNot(conditions: (query: this) => this): this;
     orWhereNot(column: string, value: unknown): this;
     orWhereNot(column: string, operator: Operator, value: unknown): this;
+    orWhereNot(query: Subqueryable, operator: Operator, value: unknown): this;
     orWhereNot(conditions: (query: this) => this): this;
     /** `whereIn('id', [1, 2, 3])`, or a subquery. An empty array matches no row. */
     whereIn(column: string, values: readonly unknown[] | Subqueryable): this;

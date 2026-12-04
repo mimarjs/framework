@@ -141,7 +141,15 @@ export abstract class BaseGrammar implements Grammar {
 
     protected selectList(columns: readonly SelectItem[]): Sql {
         if (columns.length === 0) return trusted('*')
-        return sql.join(columns.map((item) => (item.type === 'raw' ? item.sql : this.selected(item.name))))
+        return sql.join(
+            columns.map((item) =>
+                item.type === 'raw'
+                    ? item.sql
+                    : item.type === 'subquery'
+                      ? concat([trusted('('), this.compileSelect(item.query.state), trusted(') as '), this.alias(item.alias)])
+                      : this.selected(item.name),
+            ),
+        )
     }
 
     /** A selected column: `posts.title`, `title as heading`, `posts.*`. */
@@ -217,6 +225,8 @@ export abstract class BaseGrammar implements Grammar {
                 return this.compare(this.jsonLength(identifier(where.column), where.path), where.operator, bound(where.value))
             case 'exists':
                 return concat([trusted(where.not ? 'not exists (' : 'exists ('), this.compileSelect(where.query.state), trusted(')')])
+            case 'subquery':
+                return this.compare(this.value(where.query), where.operator, this.value(where.value))
             case 'raw':
                 return concat([trusted('('), where.sql, trusted(')')])
             case 'group':
