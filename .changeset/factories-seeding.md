@@ -1,5 +1,5 @@
 ---
-"mimar": minor
+"mimar": patch
 ---
 
 Factories. `mimar/factory` exports `defineFactory(Post, (fake) => ({ title: fake.sentence(4), slug: fake.unique.slug() }))`, a factory as an immutable value: `state`, `count`, `sequence`, `for`, `has`, `attach` and `recycle` return new factories, `make()` builds the values without inserting, and `create()` inserts through the model and returns rows (an array after `count()`). The definition is checked against the model's create values: every required column, no unknown one (the error names it), with the foreign keys of `belongsTo` relationships optional. A `belongsTo` the values leave out gets a parent made by the related model's registered factory (the one exported from `database/factories/`, which the application finds at boot), unless `for('user', user)` gives one (a row, or a factory making one parent for all the rows) or `recycle(rows)` reuses rows, here and in the factories it uses for parents and children; a nullable one stays null, and a required one with no factory names the three ways to fix it. `has('comments', comments.count(3))` makes children for each row, and `attach('tags', tags.count(2), { note })` links rows through the pivot. `for`, `has` and `attach` take only relationships of their kind, at compile time and at run time. Two factories for one model stop the application at boot.
