@@ -1,5 +1,6 @@
 export {
     anyone,
+    type Authorization,
     type Authorizer,
     type AuthorizedInput,
     authenticated,
@@ -7,6 +8,7 @@ export {
     type Input,
     input,
     isInput,
+    isUnauthorizedInput,
     PrecognitionSuccess,
     ValidationError,
     validate,

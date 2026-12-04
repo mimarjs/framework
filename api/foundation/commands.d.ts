@@ -36,6 +36,7 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly table: import("../console/command.ts").Flag<string | undefined>;
     readonly migration: import("../console/command.ts").Flag<boolean>;
+    readonly policy: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
     readonly model: import("../console/command.ts").Arg<string>;

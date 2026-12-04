@@ -36,6 +36,7 @@ import { SessionManager, type SessionStoreFactory, startSession } from '../sessi
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
+import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
@@ -565,6 +566,23 @@ export class Application implements ScopeApplication, Services {
             if (folder === false) continue
             try {
                 discovered.push(...(await this.#discover(folder)))
+            } catch (error) {
+                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+            }
+        }
+        // Inputs: every input a handler can validate says who may send it. One without .authorize(...) cannot be validated,
+        // and boot says so rather than the first request that reaches it.
+        for (const key of ['handlers', 'inputs'] as const) {
+            const folder = this.#setup.discovery[key]
+            if (folder === false) continue
+            try {
+                for (const { value, source } of await this.#discover(folder)) {
+                    if (!isUnauthorizedInput(value)) continue
+                    problem(
+                        'E_INPUT_NOT_AUTHORIZED',
+                        `${source} is an input without .authorize(...), so no handler can validate it. Say who may send it: .authorize(anyone), .authorize(authenticated) or .authorize(() => can(PostPolicy.create)). To share fields between inputs, export the fields ({ title: v.string() … }) and call input() where each is used.`,
+                    )
+                }
             } catch (error) {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
             }

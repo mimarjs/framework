@@ -256,7 +256,14 @@ export class HttpRequest<Params = {}> {
      * (`.authorize(...)`) is accepted. Throws ValidationError (422, or back to the form) when the rules fail.
      */
     validate<T>(input: Validates<T>): Promise<T> {
-        return input[validateWith](this)
+        const validator = (input as Partial<Validates<T>> | null)?.[validateWith]
+        if (typeof validator !== 'function') {
+            throw new MimarError(
+                'E_INPUT_NOT_AUTHORIZED',
+                'request.validate() takes an input that says who may send it: input({ … }).authorize(anyone), .authorize(authenticated) or .authorize(() => can(PostPolicy.create)).',
+            )
+        }
+        return validator.call(input, this)
     }
 
     /** The validated query string: `await request.query({ page: v.number().integer().min(1) })`. */

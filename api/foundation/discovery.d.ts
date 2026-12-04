@@ -12,6 +12,10 @@ export interface DiscoveryOptions {
     migrations?: string | false;
     seeders?: string | false;
     factories?: string | false;
+    /** Handler files: checked at boot for inputs that do not say who may send them. */
+    handlers?: string | false;
+    /** Shared inputs: checked at boot like the handlers. */
+    inputs?: string | false;
 }
 export declare const defaultDiscovery: Readonly<Required<DiscoveryOptions>>;
 /** One export found by discovery, with where it came from. */

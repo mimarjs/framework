@@ -235,6 +235,48 @@ describe('make:*', () => {
         await instance.app.close()
     })
 
+    test('make:policy writes a policy whose abilities deny until they are written, and make:model --policy one with the model', async () => {
+        const root = skeleton()
+        const instance = await generatorApp(root)
+        ;(await instance.command('make:policy BlogPost'))
+            .assertSuccessful()
+            .assertOutputContains('Created app/policies/blog-post-policy.ts')
+            .assertOutputContains('No model is named BlogPost yet: make it with mimar make:model BlogPost')
+            .assertOutputContains('Use it in a handler: await authorize(BlogPostPolicy.update, blogPost)')
+        assert.equal(
+            readFileSync(join(root, 'app/policies/blog-post-policy.ts'), 'utf8'),
+            [
+                "import { definePolicy } from 'mimar/auth'",
+                "import type { BlogPost } from 'app/models/blog-post'",
+                "import type { User } from 'app/models/user'",
+                '',
+                '// Each ability answers false, so nobody may, until it says who may: authorize(BlogPostPolicy.update, blogPost).',
+                'export const BlogPostPolicy = definePolicy({',
+                '    viewAny: (_user: User) => false,',
+                '    view: (_user: User, _blogPost: BlogPost) => false,',
+                '    create: (_user: User) => false,',
+                '    update: (_user: User, _blogPost: BlogPost) => false,',
+                '    delete: (_user: User, _blogPost: BlogPost) => false,',
+                '})',
+                '',
+            ].join('\n'),
+        )
+        ;(await instance.command('make:policy post-policy')).assertSuccessful().assertOutputContains('Created app/policies/post-policy.ts')
+        assert.match(readFileSync(join(root, 'app/policies/post-policy.ts'), 'utf8'), /export const PostPolicy = definePolicy\(\{/)
+        ;(await instance.command('make:policy User')).assertSuccessful()
+        const user = readFileSync(join(root, 'app/policies/user-policy.ts'), 'utf8')
+        assert.match(user, /^import type \{ User \} from 'app\/models\/user'$/m)
+        assert.match(user, /update: \(_user: User, _model: User\) => false,/)
+        ;(await instance.command('make:policy BlogPost'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('app/policies/blog-post-policy.ts already exists. Pass --force to replace it.')
+        ;(await instance.command('make:model Comment --policy'))
+            .assertSuccessful()
+            .assertOutputContains('Created app/models/comment.ts')
+            .assertOutputContains('Created app/policies/comment-policy.ts')
+        await instance.app.close()
+    })
+
     test('the generated files pass tsc and Biome once the printed lines are added, and the application runs them', async () => {
         const root = skeleton()
         const instance = await generatorApp(root)
@@ -257,6 +299,9 @@ describe('make:*', () => {
         await run('make:test posts')
         await run('make:test money --unit')
         await run('make:model blog-post --migration')
+        await run('make:model user')
+        await run('make:policy blog-post')
+        await run('make:policy User')
         await instance.app.close()
 
         const routeFile = (lines: string[], extra: string[] = []) => {
@@ -301,6 +346,7 @@ describe('make:*', () => {
             'app/http',
             'app/console',
             'app/models',
+            'app/policies',
             'app/providers/billing-service-provider.ts',
             'tests/feature',
             'tests/unit',

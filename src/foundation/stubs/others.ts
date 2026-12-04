@@ -109,6 +109,31 @@ ${body.join('\n')}
 `
 }
 
+export function policyStub(stub: {
+    readonly name: string
+    readonly model: string
+    readonly modelImport: string
+    readonly userImport: string
+}): string {
+    const self = stub.model === 'User'
+    const subject = self ? 'model' : stub.model.charAt(0).toLowerCase() + stub.model.slice(1)
+    const imports = self
+        ? `import type { User } from '${stub.userImport}'`
+        : `import type { ${stub.model} } from '${stub.modelImport}'\nimport type { User } from '${stub.userImport}'`
+    return `import { definePolicy } from 'mimar/auth'
+${imports}
+
+// Each ability answers false, so nobody may, until it says who may: authorize(${stub.name}.update, ${subject}).
+export const ${stub.name} = definePolicy({
+    viewAny: (_user: User) => false,
+    view: (_user: User, _${subject}: ${stub.model}) => false,
+    create: (_user: User) => false,
+    update: (_user: User, _${subject}: ${stub.model}) => false,
+    delete: (_user: User, _${subject}: ${stub.model}) => false,
+})
+`
+}
+
 export function seederStub(stub: { readonly name: string }): string {
     return `import { defineSeeder } from 'mimar/factory'
 

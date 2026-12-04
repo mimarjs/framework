@@ -10,7 +10,15 @@ export interface Denial {
     /** 404 hides that the record exists from someone who may not see it. */
     readonly status?: 403 | 404;
 }
-export type Authorizer<T> = (request: HttpRequest<unknown>, values: T) => boolean | Denial | Promise<boolean | Denial>;
+/** What an authorizer returns: yes, no, or a decision (`allow()`, `deny(message)`, `denyAsNotFound()` from mimar/auth). */
+export type Authorization = boolean | Denial | {
+    readonly allowed: true;
+};
+/**
+ * Says who may send an input: `anyone`, `authenticated`, or a check that may use a policy,
+ * `.authorize(() => can(PostPolicy.create))`.
+ */
+export type Authorizer<T> = (request: HttpRequest<unknown>, values: T) => Authorization | Promise<Authorization>;
 /** Anyone may send this input: a sign-up form, a contact form. */
 export declare const anyone: Authorizer<unknown>;
 /** Only a signed-in user may send this input. */
@@ -75,4 +83,6 @@ export declare function validate<S extends Shape>(shape: S, data: unknown): Prom
  */
 export declare function validateQuery<S extends Shape>(shape: S, query: URLSearchParams): Promise<Output<S>>;
 export declare function isInput(value: unknown): boolean;
+/** Whether `value` is an input that does not say who may send it yet: no `.authorize(...)`. Checked at boot. */
+export declare function isUnauthorizedInput(value: unknown): boolean;
 export {};

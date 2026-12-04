@@ -11,7 +11,17 @@ import { camel, kebab, snake, studly } from '../str/index.ts'
 import type { Application } from './application.ts'
 import { type HandlerStub, handlerStub } from './stubs/handler.ts'
 import { displayName, type RuntimeModel, relationKeys, relationsOf } from '../model/index.ts'
-import { commandStub, factoryStub, middlewareStub, migrationStub, modelStub, providerStub, seederStub, testStub } from './stubs/others.ts'
+import {
+    commandStub,
+    factoryStub,
+    middlewareStub,
+    migrationStub,
+    modelStub,
+    policyStub,
+    providerStub,
+    seederStub,
+    testStub,
+} from './stubs/others.ts'
 
 function app(): Application {
     return currentApplication('a make: command') as Application
@@ -310,6 +320,7 @@ const makeModel = defineCommand({
     flags: {
         table: flag.string('The table (instead of the name in snake case plus s).').optional(),
         migration: flag.boolean('Also create the migration that creates the table.'),
+        policy: flag.boolean("Also create the model's policy in app/policies."),
         force,
     },
     run({ args, flags, io }) {
@@ -347,6 +358,7 @@ const makeModel = defineCommand({
                 io.line(`Created ${write(migration, migrationStub({ kind: 'create', table }), false)}`)
                 io.line('Run it: mimar migrate')
             } else io.line(`Create the table: mimar make:migration create_${table.toLowerCase()}_table`)
+            if (flags.policy) io.line(`Created ${writePolicy(application, exported, name, false).created}`)
         })
     },
 })
@@ -425,6 +437,58 @@ function definitionLines(model: RuntimeModel): string[] {
     return lines
 }
 
+/** Where `app/...` imports a model from: the file discovery found it in, else where make:model would put it. */
+function modelImport(
+    application: Application,
+    modelName: string,
+    path: readonly string[],
+): { model: RuntimeModel | undefined; from: string } {
+    const model = application.models.find((each) => displayName(each) === modelName)
+    const source = model === undefined ? undefined : application.modelSource(model)
+    const from =
+        source?.endsWith('.ts') && source.startsWith('app/')
+            ? source.slice(0, -3)
+            : `app/${(application.modelsFolder || 'app/models').replace(/^app\//, '').replace(/\/+$/, '')}/${path.join('/')}`
+    return { model, from }
+}
+
+/** Writes `app/policies/<model>-policy.ts` for the model `modelName`. Returns the file and the policy's name. */
+function writePolicy(application: Application, modelName: string, name: Name, force: boolean): { created: string; exported: string } {
+    const base = name.parts[0]!
+    const exported = identifier(`${modelName}Policy`, ['definePolicy', modelName, 'User'])
+    const created = write(
+        `app/policies/${[...name.folders, base].join('/')}-policy.ts`,
+        policyStub({
+            name: exported,
+            model: modelName,
+            modelImport: modelImport(application, modelName, [...name.folders, base]).from,
+            userImport: modelImport(application, 'User', ['user']).from,
+        }),
+        force,
+    )
+    return { created, exported }
+}
+
+const makePolicy = defineCommand({
+    name: 'make:policy',
+    description: "Create a model's policy in app/policies, with the abilities viewAny, view, create, update and delete.",
+    args: { model: arg.string('The model the policy is for: Post, BlogPost.') },
+    flags: { force },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const application = app()
+            const typed = args.model.replace(/\.ts$/, '').replace(/-?policy$/i, '')
+            const name = parseName(typed, { example: 'make:policy Post' })
+            const modelName = identifier(studly(name.parts[0]!), ['definePolicy'])
+            const { created, exported } = writePolicy(application, modelName, name, flags.force)
+            io.line(`Created ${created}`)
+            if (modelImport(application, modelName, []).model === undefined)
+                io.line(`No model is named ${modelName} yet: make it with mimar make:model ${modelName}`)
+            io.line(`Use it in a handler: await authorize(${exported}.update, ${modelName === 'User' ? 'user' : camel(name.parts[0]!)})`)
+        })
+    },
+})
+
 const makeFactory = defineCommand({
     name: 'make:factory',
     description: "Create a model's factory in database/factories, with a fake value for each column the model needs.",
@@ -436,17 +500,12 @@ const makeFactory = defineCommand({
             const name = parseName(args.model.replace(/\.ts$/, ''), { example: 'make:factory Post' })
             const base = name.parts[0]!
             const modelName = identifier(studly(base), ['defineFactory'])
-            const model = application.models.find((each) => displayName(each) === modelName)
-            const source = model === undefined ? undefined : application.modelSource(model)
-            const modelImport =
-                source?.endsWith('.ts') && source.startsWith('app/')
-                    ? source.slice(0, -3)
-                    : `app/${(application.modelsFolder || 'app/models').replace(/^app\//, '').replace(/\/+$/, '')}/${[...name.folders, base].join('/')}`
+            const { model, from } = modelImport(application, modelName, [...name.folders, base])
             const exported = identifier(`${camel(base)}s`, ['defineFactory', modelName])
             const lines = model === undefined ? [] : definitionLines(model)
             const created = write(
                 `database/factories/${[...name.folders, base].join('/')}.ts`,
-                factoryStub({ name: exported, model: modelName, modelImport, lines }),
+                factoryStub({ name: exported, model: modelName, modelImport: from, lines }),
                 flags.force,
             )
             io.line(`Created ${created}`)
@@ -486,4 +545,5 @@ export const generators = Object.freeze([
     makeModel,
     makeFactory,
     makeSeeder,
+    makePolicy,
 ])

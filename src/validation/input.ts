@@ -14,7 +14,14 @@ export interface Denial {
     readonly status?: 403 | 404
 }
 
-export type Authorizer<T> = (request: HttpRequest<unknown>, values: T) => boolean | Denial | Promise<boolean | Denial>
+/** What an authorizer returns: yes, no, or a decision (`allow()`, `deny(message)`, `denyAsNotFound()` from mimar/auth). */
+export type Authorization = boolean | Denial | { readonly allowed: true }
+
+/**
+ * Says who may send an input: `anyone`, `authenticated`, or a check that may use a policy,
+ * `.authorize(() => can(PostPolicy.create))`.
+ */
+export type Authorizer<T> = (request: HttpRequest<unknown>, values: T) => Authorization | Promise<Authorization>
 
 /** Anyone may send this input: a sign-up form, a contact form. */
 export const anyone: Authorizer<unknown> = () => true
@@ -179,10 +186,21 @@ class AuthorizedInputImpl<T> implements AuthorizedInput<T> {
     async [validateWith](request: HttpRequest<unknown>): Promise<T> {
         const { data, source } = await HttpRequest.parsedBody(request)
         // Authorization comes first, so a sender who may not send learns nothing about which fields are valid.
-        const decision = await this.#authorizer(request, data as T)
-        if (decision !== true) {
-            const denial = typeof decision === 'object' && decision !== null ? decision : null
-            throw new HttpError(denial?.status ?? 403, denial?.message ?? english.unauthorized)
+        const decision: unknown = await this.#authorizer(request, data as T)
+        const object =
+            typeof decision === 'object' && decision !== null
+                ? (decision as { readonly allowed?: unknown; readonly message?: string; readonly status?: 403 | 404 })
+                : null
+        if (decision !== true && object?.allowed !== true) {
+            if (decision !== false && object?.allowed !== false) {
+                throw new MimarError(
+                    'E_INVALID_AUTHORIZER',
+                    `An input's authorizer returned ${decision === undefined ? 'nothing' : typeof decision}. It returns true, false or a decision: .authorize(() => can(PostPolicy.create)).`,
+                )
+            }
+            // A 404 denial answers as a plain 404, so the response does not confirm the record exists.
+            if (object?.status === 404) throw new HttpError(404)
+            throw new HttpError(object?.status ?? 403, object?.message ?? english.unauthorized)
         }
         if (request.header('precognition') !== 'true') return this.#check(data, source)
         // Precognition: validate, answer, and never run the rest of the handler.
@@ -305,4 +323,9 @@ export async function validateQuery<S extends Shape>(shape: S, query: URLSearchP
 
 export function isInput(value: unknown): boolean {
     return value instanceof InputImpl || value instanceof AuthorizedInputImpl
+}
+
+/** Whether `value` is an input that does not say who may send it yet: no `.authorize(...)`. Checked at boot. */
+export function isUnauthorizedInput(value: unknown): boolean {
+    return value instanceof InputImpl
 }

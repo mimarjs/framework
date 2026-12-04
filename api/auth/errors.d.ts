@@ -1,4 +1,4 @@
-import { MimarError } from '../errors/index.ts';
+import { HttpError, MimarError } from '../errors/index.ts';
 import { type Handler, type HttpRequest, type HttpResponse } from '../http/index.ts';
 /** The session key that holds where a guest was going when they were sent to sign in. */
 export declare const intendedKey = "_intended";
@@ -14,4 +14,21 @@ export declare function pagePath(handler: Handler<any>): string;
 export declare class AuthenticationError extends MimarError {
     constructor(message?: string);
     render(request: HttpRequest<unknown>): HttpResponse | null;
+}
+/**
+ * Thrown by `authorize()` when the signed-in user may not: 403 with the ability's message (or "This action is
+ * unauthorized."), or a plain 404 for `denyAsNotFound()`, so the response does not confirm the record exists.
+ */
+export declare class AuthorizationError extends HttpError {
+    /** The decision that denied. */
+    readonly decision: {
+        readonly allowed: boolean;
+        readonly message?: string;
+        readonly status?: 403 | 404;
+    };
+    constructor(decision?: {
+        readonly allowed: boolean;
+        readonly message?: string;
+        readonly status?: 403 | 404;
+    });
 }

@@ -1,4 +1,4 @@
-import { MimarError } from '../errors/index.ts'
+import { HttpError, MimarError } from '../errors/index.ts'
 import { type Handler, type HttpRequest, type HttpResponse, json, redirect } from '../http/index.ts'
 import { route } from '../routing/index.ts'
 import { currentApplication } from '../scope/index.ts'
@@ -34,5 +34,21 @@ export class AuthenticationError extends MimarError {
         if (login === undefined) return null
         if (request.method === 'GET') sessionSlot.get()?.put(intendedKey, `${request.path}${request.url.search}`)
         return redirect(pagePath(login))
+    }
+}
+
+/**
+ * Thrown by `authorize()` when the signed-in user may not: 403 with the ability's message (or "This action is
+ * unauthorized."), or a plain 404 for `denyAsNotFound()`, so the response does not confirm the record exists.
+ */
+export class AuthorizationError extends HttpError {
+    /** The decision that denied. */
+    readonly decision: { readonly allowed: boolean; readonly message?: string; readonly status?: 403 | 404 }
+
+    constructor(decision: { readonly allowed: boolean; readonly message?: string; readonly status?: 403 | 404 } = { allowed: false }) {
+        const status = decision.status ?? 403
+        if (status === 404) super(404)
+        else super(403, decision.message ?? 'This action is unauthorized.', {}, 'E_UNAUTHORIZED')
+        this.decision = decision
     }
 }
