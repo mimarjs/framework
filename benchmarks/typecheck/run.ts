@@ -4,8 +4,8 @@
 // across files), a handler file per model (an index page with eager loading and a count, a show page, a store action
 // with a validated input), a page-props type per model, and one routes file linking every handler. Until the model,
 // routing and validation modules exist, the type machinery comes from the API design spikes, which are kept with the
-// maintainer's plan outside this repository: pass their folder with --spikes (default: ../../reference/spikes from
-// the repository root's point of view, that is `reference/spikes` in the repository root).
+// maintainer's plan outside this repository: pass their folder with --spikes (default: `reference/spikes` in the folder
+// that holds the framework checkout).
 //
 //   node benchmarks/typecheck/run.ts [--spikes <dir>] [--sizes 20,100,300]
 //
@@ -21,7 +21,7 @@ const flag = (name: string) => {
     const index = process.argv.indexOf(name)
     return index === -1 ? undefined : process.argv[index + 1]
 }
-const spikes = flag('--spikes') ?? join(root, 'reference', 'spikes')
+const spikes = flag('--spikes') ?? join(root, '..', 'reference', 'spikes')
 const sizes = (flag('--sizes') ?? '20,100,300').split(',').map(Number)
 const output = join(import.meta.dirname, 'generated')
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')

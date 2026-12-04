@@ -4,7 +4,7 @@ This is the **framework** repository of Mimar (`mimarjs/framework`), a Laravel-i
 
 ## Before you start
 
-1. If `PLAN.md` exists next to this file, you are in the maintainer's checkout: read `PLAN.md`, then `STATUS.md`, then `plan/06-agent-playbook.md`, and follow the playbook. Those files and `reference/` are deliberately not under version control: never commit them, and never mention their paths, section numbers or work package numbers in code, comments, guides or commit messages.
+1. If `PLAN.md` exists in the folder that holds this checkout (`../PLAN.md`), you are in the maintainer's checkout: read `PLAN.md`, then `STATUS.md`, then `plan/06-agent-playbook.md`, and follow the playbook. Those files and `reference/` are deliberately not under version control: never commit them, and never mention their paths, section numbers or work package numbers in code, comments, guides or commit messages.
 2. Run `pnpm install && pnpm check && pnpm test`. If the tree is not green, fix that first or stop and report it.
 
 ## Rules
