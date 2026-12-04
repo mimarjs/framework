@@ -7,6 +7,7 @@ import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isC
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
 import { Encrypter } from '../crypt/index.ts'
+import { DatabaseManager } from '../db/index.ts'
 import { createEnv, type Env, type EnvValues, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
 import { Hasher } from '../hash/index.ts'
@@ -443,6 +444,11 @@ export class Application implements ScopeApplication, Services {
                 }),
             { internal: true },
         )
+        container.singleton(
+            DatabaseManager,
+            () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
+            { internal: true },
+        )
         this.#middleware = new MiddlewareConfig({
             global: [
                 securityHeaders(),
@@ -576,6 +582,7 @@ export class Application implements ScopeApplication, Services {
                 `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, file or memory, or register one with app.session().extend().`,
             )
         }
+        for (const message of this.resolve(DatabaseManager).problems()) problem('E_DATABASE_CONFIG', message)
         if (!config.app.key)
             problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: mimar key:generate', { fix: 'mimar key:generate' })
         else {

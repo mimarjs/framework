@@ -32,6 +32,9 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly path: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly connection: import("../console/command.ts").Flag<string | undefined>;
+    readonly json: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly host: import("../console/command.ts").Flag<string | undefined>;
     readonly port: import("../console/command.ts").Flag<number | undefined>;
 }> | import("../console/command.ts").CommandDefinition<{}, {

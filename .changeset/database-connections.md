@@ -1,0 +1,5 @@
+---
+"mimar": minor
+---
+
+The database layer begins: `db.select`, `db.selectOne`, `db.execute`, `db.statement` and `db.cursor` run raw SQL written with the `sql` tag (every interpolated value is bound; `sql.identifier`, `sql.list`, `sql.join` and literal-only `sql.raw` are the only ways to add text). `db.transaction` commits or rolls back, nests as savepoints, retries deadlocks with `{ attempts }`, and serializes parallel queries inside it; `db.afterCommit`, `db.outsideTransaction`, `db.inTransaction` and `db.usingConnection` complete it. Connections come from `DATABASE_URL` or `DB_CONNECTION` and the `DB_*` variables, with more in `config/database.ts`. SQLite runs on the built-in `node:sqlite` with no install; values round-trip as `Temporal` types, booleans, JSON, exact big integers, decimals as strings and bytes. Every statement is published on the `mimar:db.query` tracing channel. `mimar db:show` describes a connection, and `testDatabaseDriver()` in `mimar/testing/conformance` checks any driver.

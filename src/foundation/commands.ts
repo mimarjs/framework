@@ -1,5 +1,5 @@
 // The built-in commands of this version: list, help, serve, about, route:list, env, key:generate, eval, docs, down, up,
-// and the make: generators.
+// the database commands and the make: generators.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import { log } from '../log/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { now } from '../time/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
+import { databaseCommands } from './database-commands.ts'
 import { generators } from './generators.ts'
 
 function app(): Application {
@@ -285,5 +286,6 @@ export const builtInCommands = Object.freeze([
     docs,
     down,
     up,
+    ...databaseCommands,
     ...generators,
 ])

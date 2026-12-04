@@ -54,6 +54,38 @@ export interface SessionConfig {
     /** Where the `file` driver keeps sessions, relative to the application root. */
     files: string;
 }
+/** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
+export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable';
+export declare const sslModes: readonly SslMode[];
+/** One database connection. Unset fields take the driver's defaults. */
+export interface DatabaseConnectionConfig {
+    /** `sqlite`, `pgsql`, `mysql` or `mariadb`. Taken from the URL's scheme when there is a URL. */
+    driver?: string | undefined;
+    /** A full URL (`postgres://user:secret@db.internal:5432/shop`, `sqlite:database/database.sqlite`); wins over the parts below. */
+    url?: string | undefined;
+    host?: string | undefined;
+    port?: number | undefined;
+    /** The database name; for SQLite a file path relative to the application root, or `:memory:`. */
+    database?: string | undefined;
+    username?: string | undefined;
+    password?: string | undefined;
+    /** Connections per process. */
+    poolMax?: number | undefined;
+    /** How long a caller waits for a free connection. */
+    poolTimeout?: Temporal.Duration | undefined;
+    /** How long one statement may run, where the server enforces it (PostgreSQL, MySQL). */
+    statementTimeout?: Temporal.Duration | undefined;
+    /** Unset: `prefer` for a remote host, `disable` for this machine. */
+    ssl?: SslMode | undefined;
+    /** Options passed to the driver as they are (`application_name`, `charset`). */
+    options?: Record<string, string> | undefined;
+}
+export interface DatabaseConfig {
+    /** The connection used when none is named. */
+    default: string;
+    /** The connections by name. `default` is built from DATABASE_URL or DB_CONNECTION and the DB_* variables. */
+    connections: Record<string, DatabaseConnectionConfig>;
+}
 /** The framework's configuration. Each subsystem's section is specified with that subsystem. */
 export interface Config {
     app: AppConfig;
@@ -61,6 +93,7 @@ export interface Config {
     log: LogConfig;
     hash: HashConfig;
     session: SessionConfig;
+    database: DatabaseConfig;
 }
 /** A problem with the configuration that is not a single variable's value. */
 export type ConfigProblem = EnvProblem;

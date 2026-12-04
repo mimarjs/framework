@@ -64,6 +64,41 @@ export interface SessionConfig {
     files: string
 }
 
+/** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
+export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable'
+export const sslModes: readonly SslMode[] = ['prefer', 'require', 'verify-full', 'disable']
+
+/** One database connection. Unset fields take the driver's defaults. */
+export interface DatabaseConnectionConfig {
+    /** `sqlite`, `pgsql`, `mysql` or `mariadb`. Taken from the URL's scheme when there is a URL. */
+    driver?: string | undefined
+    /** A full URL (`postgres://user:secret@db.internal:5432/shop`, `sqlite:database/database.sqlite`); wins over the parts below. */
+    url?: string | undefined
+    host?: string | undefined
+    port?: number | undefined
+    /** The database name; for SQLite a file path relative to the application root, or `:memory:`. */
+    database?: string | undefined
+    username?: string | undefined
+    password?: string | undefined
+    /** Connections per process. */
+    poolMax?: number | undefined
+    /** How long a caller waits for a free connection. */
+    poolTimeout?: Temporal.Duration | undefined
+    /** How long one statement may run, where the server enforces it (PostgreSQL, MySQL). */
+    statementTimeout?: Temporal.Duration | undefined
+    /** Unset: `prefer` for a remote host, `disable` for this machine. */
+    ssl?: SslMode | undefined
+    /** Options passed to the driver as they are (`application_name`, `charset`). */
+    options?: Record<string, string> | undefined
+}
+
+export interface DatabaseConfig {
+    /** The connection used when none is named. */
+    default: string
+    /** The connections by name. `default` is built from DATABASE_URL or DB_CONNECTION and the DB_* variables. */
+    connections: Record<string, DatabaseConnectionConfig>
+}
+
 /** The framework's configuration. Each subsystem's section is specified with that subsystem. */
 export interface Config {
     app: AppConfig
@@ -71,6 +106,7 @@ export interface Config {
     log: LogConfig
     hash: HashConfig
     session: SessionConfig
+    database: DatabaseConfig
 }
 
 /** A problem with the configuration that is not a single variable's value. */
@@ -158,6 +194,24 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             secure: env.boolean('SESSION_SECURE_COOKIE', url.startsWith('https:')),
             sameSite: env.enum('SESSION_SAME_SITE', ['lax', 'strict', 'none'], 'lax'),
             files: 'storage/framework/sessions',
+        },
+        database: {
+            default: 'default',
+            connections: {
+                default: {
+                    driver: env.string('DB_CONNECTION', 'sqlite'),
+                    url: env.string('DATABASE_URL'),
+                    host: env.string('DB_HOST'),
+                    port: env.number('DB_PORT'),
+                    database: env.string('DB_DATABASE'),
+                    username: env.string('DB_USERNAME'),
+                    password: env.string('DB_PASSWORD'),
+                    poolMax: env.number('DB_POOL_MAX', 10),
+                    poolTimeout: env.duration('DB_POOL_TIMEOUT', '10s'),
+                    statementTimeout: env.duration('DB_STATEMENT_TIMEOUT', '30s'),
+                    ssl: env.has('DB_SSL') ? env.enum('DB_SSL', sslModes, 'prefer') : undefined,
+                },
+            },
         },
     }
     if (config.session.sameSite === 'none' && !config.session.secure) {

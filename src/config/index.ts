@@ -3,6 +3,8 @@ export {
     type AppConfig,
     type Config,
     type ConfigProblem,
+    type DatabaseConfig,
+    type DatabaseConnectionConfig,
     type Environment,
     frameworkConfig,
     type HashConfig,
@@ -12,4 +14,6 @@ export {
     logLevels,
     type ServerConfig,
     type SessionConfig,
+    type SslMode,
+    sslModes,
 } from './sections.ts'
