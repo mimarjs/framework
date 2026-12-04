@@ -1,5 +1,6 @@
 import type { SslMode } from '../config/index.ts';
-import type { SqlDialect } from './sql.ts';
+import type { AggregateFunction, InsertOptions, QueryState, Values } from './query/state.ts';
+import type { Sql, SqlDialect } from './sql.ts';
 export type { SslMode };
 /** A result row, keyed by column name. */
 export type Row = Record<string, unknown>;
@@ -62,11 +63,25 @@ export interface ResolvedConnection {
 /** What a grammar contributes to running statements. The query builder's compilation is added by each grammar. */
 export interface Grammar extends SqlDialect {
     readonly name: string;
+    /** The database's name in messages: `SQLite`, `PostgreSQL`, `MySQL`, `MariaDB`. */
+    readonly label: string;
+    /** `insert … returning` reports generated ids; without it `insertGetId` reads the driver's insert id. */
+    readonly returning: boolean;
     /** Starts a transaction, with an isolation level where the database supports one. */
     begin(isolation?: IsolationLevel): readonly string[];
     savepoint(name: string): string;
     releaseSavepoint(name: string): string;
     rollbackToSavepoint(name: string): string;
+    /** The query builder's statements, from its plain data. */
+    compileSelect(query: QueryState): Sql;
+    compileExists(query: QueryState): Sql;
+    compileAggregate(query: QueryState, aggregate: AggregateFunction, column: string): Sql;
+    compileInsert(table: string, rows: readonly Values[], options?: InsertOptions): Sql;
+    compileUpsert(table: string, rows: readonly Values[], uniqueBy: readonly string[], update: readonly string[] | Values): Sql;
+    compileUpdate(query: QueryState, values: Values): Sql;
+    compileDelete(query: QueryState): Sql;
+    /** Lists a table's columns, in order, as rows with a `name`. */
+    compileColumns(table: string): Sql;
 }
 export type IsolationLevel = 'read uncommitted' | 'read committed' | 'repeatable read' | 'serializable';
 export interface Driver {

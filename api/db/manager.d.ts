@@ -2,6 +2,7 @@ import diagnostics from 'node:diagnostics_channel';
 import type { DatabaseConfig, DatabaseConnectionConfig } from '../config/index.ts';
 import { MimarError } from '../errors/index.ts';
 import type { Driver, DriverFactory, Grammar, IsolationLevel, Pool, QueryResult, ResolvedConnection, Row } from './contract.ts';
+import { QueryBuilder } from './query/builder.ts';
 import { type CompiledSql, type Sql } from './sql.ts';
 /** What `mimar:db.query` publishes for each statement. */
 export interface QueryEvent {
@@ -58,10 +59,16 @@ export declare class DatabaseConnection {
     afterCommit(callback: () => unknown): Promise<void>;
     /** Runs `work` on connections of its own, outside the open transactions of this unit of work. */
     outsideTransaction<T>(work: () => T | Promise<T>): Promise<T>;
+    /** A query builder on a table of this connection: `db.connection('reporting').table('orders')`. */
+    table<T extends object = Row>(name: string): QueryBuilder<T>;
+    /** A table's columns, in order. Read once per table and kept: the builder lists them when a query names one that is not there. */
+    columns(table: string): Promise<readonly string[]>;
     /** The server's version, for `db:show`. Opens a connection. */
     version(): Promise<string>;
     close(): Promise<void>;
 }
+/** Checks a table name given to `table()`. */
+export declare function tableName(name: unknown): string;
 /** The built-in drivers. A driver object is cheap: it imports its package when it first connects. */
 export declare function builtInDriver(name: string): DriverFactory | undefined;
 /** Thrown for a connection whose settings cannot be used; collected as startup problems. */

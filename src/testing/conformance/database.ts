@@ -19,6 +19,7 @@ import {
 } from '../../db/index.ts'
 import { openScope, type ScopeApplication } from '../../scope/index.ts'
 import { systemClock } from '../../support/index.ts'
+import { columnTypesFor } from './column-types.ts'
 
 export interface DatabaseConformanceOptions {
     /** Where the test database is: a URL or the separate fields. Its tables are created and dropped by the suite. */
@@ -26,46 +27,6 @@ export interface DatabaseConformanceOptions {
     /** The driver under test, when it is not the built-in one for the connection's driver name. */
     driver?: DriverFactory
 }
-
-/** Column types per database, standing in for the schema builder. */
-const columnTypes = {
-    sqlite: {
-        id: 'integer primary key autoincrement',
-        instant: 'timestamp',
-        date: 'date',
-        time: 'time',
-        boolean: 'boolean',
-        json: 'json',
-        bigint: 'bigint',
-        decimal: 'decimal(12, 2)',
-        binary: 'blob',
-        text: 'varchar(200)',
-    },
-    pgsql: {
-        id: 'bigserial primary key',
-        instant: 'timestamp(6)',
-        date: 'date',
-        time: 'time(6)',
-        boolean: 'boolean',
-        json: 'jsonb',
-        bigint: 'bigint',
-        decimal: 'numeric(12, 2)',
-        binary: 'bytea',
-        text: 'varchar(200)',
-    },
-    mysql: {
-        id: 'bigint unsigned auto_increment primary key',
-        instant: 'datetime(6)',
-        date: 'date',
-        time: 'time(6)',
-        boolean: 'tinyint(1)',
-        json: 'json',
-        bigint: 'bigint',
-        decimal: 'decimal(12, 2)',
-        binary: 'blob',
-        text: 'varchar(200)',
-    },
-} as const
 
 /** Runs the conformance suite for a driver: `testDatabaseDriver('postgres', { connection: { url } })`. */
 export function testDatabaseDriver(name: string, options: DatabaseConformanceOptions): void {
@@ -108,10 +69,7 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
             }
         }
 
-        const types = () => {
-            const grammar = connection.grammar.name
-            return columnTypes[grammar === 'mariadb' ? 'mysql' : (grammar as keyof typeof columnTypes)]
-        }
+        const types = () => columnTypesFor(connection.grammar.name)
         const count = async (table: string) => {
             const { rows } = await connection.run(sql`select count(*) as total from ${sql.identifier(table)}`)
             return Number(rows[0]?.total)

@@ -24,6 +24,7 @@ import { mysqlDriver } from './drivers/mysql.ts'
 import { pgsqlDriver } from './drivers/pgsql.ts'
 import { sqliteDriver } from './drivers/sqlite.ts'
 import {
+    InvalidQueryError,
     MissingDriverPackageError,
     QueryError,
     TransactionClosedError,
@@ -31,6 +32,8 @@ import {
     UnknownConnectionError,
     UnsupportedByDatabaseError,
 } from './errors.ts'
+import { QueryBuilder } from './query/builder.ts'
+import { emptyState } from './query/state.ts'
 import { type CompiledSql, isSql, type Sql } from './sql.ts'
 
 /** What `mimar:db.query` publishes for each statement. */
@@ -141,6 +144,8 @@ export class DatabaseConnection {
     readonly driver: Driver
     readonly #debug: boolean
     #pool: Promise<Pool> | null = null
+    /** Each table's columns, read once for UnknownColumnError messages. */
+    readonly #columns = new Map<string, Promise<readonly string[]>>()
 
     constructor(name: string, config: ResolvedConnection, driver: Driver, debug: boolean) {
         this.name = name
@@ -408,6 +413,30 @@ export class DatabaseConnection {
         return transactionsSlot.with(new Map(), async () => work())
     }
 
+    /** A query builder on a table of this connection: `db.connection('reporting').table('orders')`. */
+    table<T extends object = Row>(name: string): QueryBuilder<T> {
+        return new QueryBuilder<T>({ runner: () => this }, { ...emptyState, from: { type: 'table', name: tableName(name) } })
+    }
+
+    /** A table's columns, in order. Read once per table and kept: the builder lists them when a query names one that is not there. */
+    columns(table: string): Promise<readonly string[]> {
+        let columns = this.#columns.get(table)
+        if (columns === undefined) {
+            columns = this.#readColumns(table)
+            this.#columns.set(table, columns)
+            columns.catch(() => this.#columns.delete(table))
+        }
+        return columns
+    }
+
+    async #readColumns(table: string): Promise<readonly string[]> {
+        const read = () => this.run(this.grammar.compileColumns(table), 'columns()')
+        // After a failed statement PostgreSQL refuses the rest of the transaction: read outside it. SQLite has one writer,
+        // and its transactions survive a failed statement.
+        const { rows } = this.inTransaction() && !this.driver.singleWriter ? await this.outsideTransaction(read) : await read()
+        return rows.map((row) => String(row.name))
+    }
+
     /** The server's version, for `db:show`. Opens a connection. */
     async version(): Promise<string> {
         const pool = await this.pool()
@@ -424,6 +453,14 @@ export class DatabaseConnection {
         this.#pool = null
         if (pool !== null) await (await pool.catch(() => null))?.close()
     }
+}
+
+/** Checks a table name given to `table()`. */
+export function tableName(name: unknown): string {
+    if (typeof name !== 'string' || name.trim().length === 0) {
+        throw new InvalidQueryError(`table() takes a table name, not ${typeof name === 'string' ? 'an empty string' : typeof name}.`)
+    }
+    return name
 }
 
 /** The built-in drivers. A driver object is cheap: it imports its package when it first connects. */

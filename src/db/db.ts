@@ -2,7 +2,9 @@
 // application through the scope, so it works anywhere inside a request, command, job or test.
 import { scope } from '../scope/index.ts'
 import type { QueryResult, Row } from './contract.ts'
-import { type DatabaseConnection, DatabaseManager, type TransactionOptions, withConnection } from './manager.ts'
+import { type DatabaseConnection, DatabaseManager, tableName, type TransactionOptions, withConnection } from './manager.ts'
+import { QueryBuilder } from './query/builder.ts'
+import { emptyState } from './query/state.ts'
 import type { Sql } from './sql.ts'
 
 function manager(helper: string): DatabaseManager {
@@ -19,6 +21,13 @@ export interface DatabaseTransactionOptions extends TransactionOptions {
 }
 
 export const db = Object.freeze({
+    /**
+     * A query builder on a table: `await db.table('posts').where('votes', '>', 100).latest().get()`. The connection is
+     * the current one when the query runs, so a builder can be made once and run anywhere.
+     */
+    table: <T extends object = Row>(name: string): QueryBuilder<T> =>
+        new QueryBuilder<T>({ runner: () => current('db.table()') }, { ...emptyState, from: { type: 'table', name: tableName(name) } }),
+
     /** Runs a query and returns its rows: `await db.select<{ id: number }>(sql\`select id from posts where …\`)`. */
     select: async <T extends object = Row>(query: Sql): Promise<T[]> =>
         (await current('db.select()').run(query, 'db.select()')).rows as T[],

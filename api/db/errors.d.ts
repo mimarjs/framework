@@ -36,3 +36,29 @@ export declare class UniqueConstraintError extends QueryError {
 export declare class TransactionClosedError extends MimarError {
     constructor();
 }
+/** A query builder call that cannot make a valid query: an unknown operator, a negative limit, rows that do not match. */
+export declare class InvalidQueryError extends MimarError {
+    constructor(message: string);
+}
+/** `firstOrFail()` or `sole()` found no row. Renders as 404. */
+export declare class RecordNotFoundError extends MimarError {
+    readonly table: string;
+    constructor(table: string);
+}
+/** `sole()` found more than one row. */
+export declare class MultipleRecordsFoundError extends MimarError {
+    readonly table: string;
+    constructor(table: string);
+}
+/** `update()` or `delete()` without a where clause, and without `.all()`. */
+export declare class UnscopedWriteError extends MimarError {
+    constructor(operation: string, table: string);
+}
+/** A query named a column its table does not have. The message lists the columns there are. */
+export declare class UnknownColumnError extends MimarError {
+    /** The column named in the database's message, when it gives one. */
+    readonly column: string | undefined;
+    /** Each table of the query, with its columns. */
+    readonly tables: Readonly<Record<string, readonly string[]>>;
+    constructor(column: string | undefined, tables: Readonly<Record<string, readonly string[]>>, cause: QueryError);
+}

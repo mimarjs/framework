@@ -42,15 +42,20 @@ export {
 export {
     DatabaseUnavailableError,
     describeConnection,
+    InvalidQueryError,
     MissingDriverPackageError,
+    MultipleRecordsFoundError,
     PoolTimeoutError,
     QueryError,
+    RecordNotFoundError,
     TransactionClosedError,
     UniqueConstraintError,
+    UnknownColumnError,
     UnknownConnectionError,
+    UnscopedWriteError,
     UnsupportedByDatabaseError,
 } from './errors.ts'
-export { BaseGrammar } from './grammars/grammar.ts'
+export { BaseGrammar, concat } from './grammars/grammar.ts'
 export { MariadbGrammar, MysqlGrammar } from './grammars/mysql.ts'
 export { PgsqlGrammar } from './grammars/pgsql.ts'
 export { SqliteGrammar } from './grammars/sqlite.ts'
@@ -68,4 +73,33 @@ export {
     withConnection,
 } from './manager.ts'
 export { GenericPool, PoolClosedError, type PoolOptions } from './pool.ts'
+export {
+    type FullTextOptions,
+    JoinClause,
+    type LikeOptions,
+    QueryBuilder,
+    type QueryRunner,
+    type QuerySource,
+    type Subqueryable,
+} from './query/builder.ts'
+export {
+    type AggregateFunction,
+    type Conjunction,
+    type DatePart,
+    emptyState,
+    type From,
+    type InsertOptions,
+    type Join,
+    type JsonPath,
+    type Lock,
+    type Operator,
+    type Order,
+    operators,
+    type QueryState,
+    type SelectItem,
+    Subquery,
+    type Union,
+    type Values,
+    type Where,
+} from './query/state.ts'
 export { type CompiledSql, EmptySqlListError, InvalidIdentifierError, isSql, quoteQualified, Sql, type SqlDialect, sql } from './sql.ts'

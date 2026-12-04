@@ -87,3 +87,63 @@ export class TransactionClosedError extends MimarError {
         )
     }
 }
+
+/** A query builder call that cannot make a valid query: an unknown operator, a negative limit, rows that do not match. */
+export class InvalidQueryError extends MimarError {
+    constructor(message: string) {
+        super('E_INVALID_QUERY', message)
+    }
+}
+
+/** `firstOrFail()` or `sole()` found no row. Renders as 404. */
+export class RecordNotFoundError extends MimarError {
+    readonly table: string
+
+    constructor(table: string) {
+        super('E_RECORD_NOT_FOUND', `No row of "${table}" matches the query.`, { status: 404, context: { table } })
+        this.table = table
+    }
+}
+
+/** `sole()` found more than one row. */
+export class MultipleRecordsFoundError extends MimarError {
+    readonly table: string
+
+    constructor(table: string) {
+        super(
+            'E_MULTIPLE_RECORDS',
+            `sole() expected one row of "${table}" and found more. Narrow the query, or use first() when any matching row will do.`,
+            { context: { table } },
+        )
+        this.table = table
+    }
+}
+
+/** `update()` or `delete()` without a where clause, and without `.all()`. */
+export class UnscopedWriteError extends MimarError {
+    constructor(operation: string, table: string) {
+        super(
+            'E_UNSCOPED_WRITE',
+            `${operation} has no where clause, so it would change every row of "${table}". Add a where(), or call all() first to say that every row is meant: db.table('${table}').all().${operation}`,
+        )
+    }
+}
+
+/** A query named a column its table does not have. The message lists the columns there are. */
+export class UnknownColumnError extends MimarError {
+    /** The column named in the database's message, when it gives one. */
+    readonly column: string | undefined
+    /** Each table of the query, with its columns. */
+    readonly tables: Readonly<Record<string, readonly string[]>>
+
+    constructor(column: string | undefined, tables: Readonly<Record<string, readonly string[]>>, cause: QueryError) {
+        const listed = Object.entries(tables).map(([table, columns]) => `\n  "${table}" has: ${columns.join(', ')}`)
+        super(
+            'E_UNKNOWN_COLUMN',
+            `${column === undefined ? 'The query names a column that does not exist.' : `There is no column "${column}".`}${listed.join('')}\n  SQL: ${cause.sql.length > 500 ? `${cause.sql.slice(0, 500)}…` : cause.sql}`,
+            { cause, context: { column, tables: Object.keys(tables) } },
+        )
+        this.column = column
+        this.tables = tables
+    }
+}
