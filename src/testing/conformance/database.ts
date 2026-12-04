@@ -95,6 +95,19 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
             }
         }
 
+        /** A query that runs for ten seconds, where the database has one. */
+        const slowQuery = () => {
+            switch (connection?.grammar.name) {
+                case 'pgsql':
+                    return sql`select pg_sleep(10)`
+                case 'mysql':
+                case 'mariadb':
+                    return sql`select sleep(10)`
+                default:
+                    return null
+            }
+        }
+
         const types = () => {
             const grammar = connection.grammar.name
             return columnTypes[grammar === 'mariadb' ? 'mysql' : (grammar as keyof typeof columnTypes)]
@@ -131,7 +144,7 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
                 const parent = connection.grammar.name === 'sqlite' ? 'integer' : 'bigint'
                 const unsigned = connection.grammar.name === 'mysql' || connection.grammar.name === 'mariadb' ? ' unsigned' : ''
                 await connection.run(
-                    sql`create table conformance_children (id ${sql.raw(type.id)}, item_id ${sql.raw(`${parent}${unsigned}`)} not null references conformance_items (id))`,
+                    sql`create table conformance_children (id ${sql.raw(type.id)}, item_id ${sql.raw(`${parent}${unsigned}`)} not null, foreign key (item_id) references conformance_items (id))`,
                 )
             })
         })
@@ -251,6 +264,24 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
             assert.equal(found.length, 1)
         })
 
+        test('compares big integers exactly', async () => {
+            await reset()
+            const rows = await unit(async () => {
+                for (const big of [2n ** 53n, 2n ** 53n + 1n, 2n ** 62n + 1n]) {
+                    await connection.run(sql`insert into conformance_values (big) values (${big})`)
+                }
+                return (
+                    await connection.run(
+                        sql`select big from conformance_values where big = ${2n ** 53n + 1n} or big = ${2n ** 62n + 1n} order by big`,
+                    )
+                ).rows
+            })
+            assert.deepEqual(
+                rows.map((row) => row.big),
+                [2n ** 53n + 1n, 2n ** 62n + 1n],
+            )
+        })
+
         test('reports inserted ids and changed rows', async () => {
             await reset()
             await unit(async () => {
@@ -294,6 +325,14 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
                 assert.equal(await kind(sql`insert into conformance_items (name) values (${null})`), 'notNull')
                 assert.equal(await kind(sql`insert into conformance_children (item_id) values (${999_999})`), 'foreignKey')
                 assert.equal(await kind(sql`selec 1`), 'syntax')
+                const typed = await connection
+                    .run(sql`insert into conformance_items (name, position) values (${'typed'}, ${'secret-value'})`)
+                    .then(
+                        () => null,
+                        (failure: unknown) => failure,
+                    )
+                if (typed !== null)
+                    assert.doesNotMatch((typed as Error).message, /secret-value/, 'a refused value stays out of the message')
             })
         })
 
@@ -433,7 +472,9 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
                     }
                 })
                 const seen: unknown[] = []
-                for await (const row of connection.cursor(sql`select name, position from conformance_items order by position`))
+                for await (const row of connection.cursor(
+                    sql`select name, position from conformance_items where position >= ${0} order by position`,
+                ))
                     seen.push(row.position)
                 const inside: unknown[] = []
                 await connection.transaction(async () => {
@@ -459,6 +500,47 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
             )
             const { rows } = await unit(() => connection.run(sql`select 1 as one`))
             assert.equal(Number(rows[0]?.one), 1)
+        })
+
+        test('cancels a running query when its unit of work is aborted', async (context) => {
+            const slow = slowQuery()
+            if (slow === null) {
+                context.skip('the database has no sleep function, and its queries run synchronously')
+                return
+            }
+            const controller = new AbortController()
+            const started = performance.now()
+            setTimeout(() => controller.abort(new Error('the client went away')), 200)
+            await assert.rejects(
+                unit(() => connection.run(slow), controller.signal),
+                /the client went away/,
+            )
+            const elapsed = performance.now() - started
+            assert.ok(elapsed < 5000, `the query stopped after ${Math.round(elapsed)} ms, not when it would have finished`)
+            const before = (await connection.pool()).stats().open
+            const { rows } = await unit(() => connection.run(sql`select 1 as one`))
+            assert.equal(Number(rows[0]?.one), 1)
+            assert.equal((await connection.pool()).stats().open, before, 'the connection went back to the pool')
+        })
+
+        test('streams through a cursor that stops early', async () => {
+            await reset()
+            await unit(async () => {
+                await connection.transaction(async () => {
+                    for (let index = 0; index < 30; index++) {
+                        await connection.run(sql`insert into conformance_items (name, position) values (${`row ${index}`}, ${index})`)
+                    }
+                })
+                const seen: unknown[] = []
+                for await (const row of connection.cursor(sql`select position from conformance_items order by position`)) {
+                    seen.push(row.position)
+                    if (seen.length === 3) break
+                }
+                assert.deepEqual(seen, [0, 1, 2])
+                assert.equal(await count('conformance_items'), 30, 'the connection is usable after the cursor stops')
+            })
+            const stats = (await connection.pool()).stats()
+            assert.equal(stats.open, stats.idle, 'every connection went back to the pool')
         })
 
         test('stays within the pool size', async () => {

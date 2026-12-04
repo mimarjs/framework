@@ -1,13 +1,19 @@
 // The database module's errors. Each says what happened, where, and what to do.
 import { MimarError } from '../errors/index.ts'
-import type { DatabaseFailure, DatabaseFailureKind } from './contract.ts'
+import type { DatabaseFailure, DatabaseFailureKind, ResolvedConnection } from './contract.ts'
+
+/** Where a connection points, for messages: never its password. */
+export function describeConnection(config: ResolvedConnection): string {
+    if (config.driver === 'sqlite') return config.database === ':memory:' ? 'an in-memory SQLite database' : config.database
+    return `${config.host}${config.host.startsWith('/') ? '' : `:${config.port}`}/${config.database}`
+}
 
 /** A database could not be reached. */
 export class DatabaseUnavailableError extends MimarError {
-    constructor(connection: string, where: string, cause: unknown) {
+    constructor(config: ResolvedConnection, cause: unknown) {
         super(
             'E_DATABASE_UNAVAILABLE',
-            `The database connection "${connection}" could not reach ${where}: ${(cause as Error)?.message ?? String(cause)}. Check that the database server is running and that DATABASE_URL (or DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD) points at it.`,
+            `The database connection "${config.name}" could not reach ${describeConnection(config)}: ${((cause as Error)?.message ?? String(cause)).replace(/\.$/, '')}. Check that the database server is running and that DATABASE_URL (or DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD) points at it.`,
             { cause, status: 503 },
         )
     }

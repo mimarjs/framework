@@ -21,7 +21,7 @@ import { DatabaseUnavailableError } from '../errors.ts'
 import { SqliteGrammar } from '../grammars/sqlite.ts'
 import { GenericPool } from '../pool.ts'
 
-const style: BindStyle = { booleans: 'integer', bigints: 'native', instants: 'text', binary: 'uint8array' }
+const style: BindStyle = { booleans: 'integer', bigints: 'native', instants: 'text', binary: 'buffer' }
 
 /** Prepared statements kept per connection. */
 const statementCacheSize = 200
@@ -44,6 +44,8 @@ export interface SqliteHandle {
 }
 
 export interface SqliteStatement {
+    /** Reads every integer as a bigint (the driver turns safe ones back into numbers). */
+    setReadBigInts(enabled: boolean): void
     columns(): { name: string; type: string | null }[]
     all(...values: unknown[]): unknown[]
     run(...values: unknown[]): { changes: number | bigint; lastInsertRowid: number | bigint }
@@ -72,7 +74,7 @@ export class SqliteConnection implements Connection {
             return cached
         }
         const statement = this.#handle.prepare(sql) as unknown as StatementSync
-        ;(statement as { setReadBigInts?(enabled: boolean): void }).setReadBigInts?.(true)
+        statement.setReadBigInts(true)
         const columns = statement.columns()
         const prepared: Prepared = {
             statement,
@@ -156,7 +158,7 @@ class SqlitePool implements Pool {
             try {
                 handle = open(memory ? ':memory:' : config.database, { readOnly, timeoutMs: 5000 })
             } catch (error) {
-                throw new DatabaseUnavailableError(config.name, memory ? 'an in-memory SQLite database' : config.database, error)
+                throw new DatabaseUnavailableError(config, error)
             }
             if (!readOnly) {
                 if (!memory) handle.exec('pragma journal_mode = wal')
@@ -219,11 +221,24 @@ const codes: Record<number, DatabaseFailure['kind']> = {
     14: 'connection',
 }
 
+/** Extended result codes by name, as `better-sqlite3` reports them. */
+const names: Record<string, DatabaseFailure['kind']> = {
+    SQLITE_CONSTRAINT_UNIQUE: 'unique',
+    SQLITE_CONSTRAINT_PRIMARYKEY: 'unique',
+    SQLITE_CONSTRAINT_FOREIGNKEY: 'foreignKey',
+    SQLITE_CONSTRAINT_NOTNULL: 'notNull',
+    SQLITE_CONSTRAINT_CHECK: 'check',
+    SQLITE_BUSY: 'lockTimeout',
+    SQLITE_LOCKED: 'lockTimeout',
+    SQLITE_CANTOPEN: 'connection',
+}
+
 export function classifySqlite(error: unknown): DatabaseFailure {
     const failure = error as { errcode?: number; code?: string; message?: string }
     const message = failure?.message ?? String(error)
     const errcode = typeof failure?.errcode === 'number' ? failure.errcode : (error as { rawCode?: number })?.rawCode
-    let kind: DatabaseFailure['kind'] = errcode !== undefined ? (codes[errcode] ?? 'other') : 'other'
+    let kind: DatabaseFailure['kind'] =
+        errcode !== undefined ? (codes[errcode] ?? 'other') : typeof failure?.code === 'string' ? (names[failure.code] ?? 'other') : 'other'
     if (kind === 'other') {
         if (/no such table/i.test(message)) kind = 'unknownTable'
         else if (/no such column|has no column named/i.test(message)) kind = 'unknownColumn'
@@ -235,13 +250,21 @@ export function classifySqlite(error: unknown): DatabaseFailure {
     return { kind, code: errcode !== undefined ? `SQLITE_${errcode}` : (failure?.code ?? 'SQLITE'), message }
 }
 
-/** The SQLite driver. `open` replaces `node:sqlite` (the tests run the same suite on `better-sqlite3`). */
-export function sqliteDriver(open: SqliteOpener = openBuiltIn, name = 'sqlite'): Driver {
+export interface SqliteDriverOptions {
+    /** Loads another SQLite implementation than `node:sqlite` (the `better-sqlite3` adapter). */
+    readonly load?: () => Promise<SqliteOpener>
+    /** The package `load` imports, checked at startup. */
+    readonly packageName?: string
+}
+
+/** The SQLite driver, on `node:sqlite` unless `load` gives another implementation. */
+export function sqliteDriver(options: SqliteDriverOptions = {}): Driver {
     return {
-        name,
+        name: 'sqlite',
         grammar: new SqliteGrammar(),
         singleWriter: true,
-        connect: async (config) => new SqlitePool(config, open),
+        ...(options.packageName !== undefined ? { packageName: options.packageName } : {}),
+        connect: async (config) => new SqlitePool(config, options.load ? await options.load() : openBuiltIn),
         classify: classifySqlite,
         async version(connection) {
             const { rows } = await connection.query('select sqlite_version() as version', [])

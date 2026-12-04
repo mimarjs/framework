@@ -27,6 +27,8 @@ Both must pass before you start. Never build on a failing tree.
 | `pnpm format`                        | Apply Biome's formatting and safe fixes                                                                       |
 | `pnpm changeset`                     | Record a change that users will notice                                                                        |
 
+To run the database tests against servers you already have instead of the containers, point them at an empty database on each: `TEST_POSTGRES_URL=postgres://user:secret@127.0.0.1:5432/mimar_test TEST_MYSQL_URL=mysql://user:secret@127.0.0.1:3306/mimar_test pnpm test:db`. The tests create and drop their own tables (`conformance_*`).
+
 ## How the framework is organised
 
 `src/` has one directory per module. A module's `index.ts` contains only re-exports and is its whole surface: other modules import it through that file and nothing else.

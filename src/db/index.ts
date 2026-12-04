@@ -28,9 +28,20 @@ export type {
     SslMode,
 } from './contract.ts'
 export { type DatabaseTransactionOptions, db } from './db.ts'
-export { classifySqlite, type SqliteHandle, type SqliteOpener, type SqliteStatement, sqliteDriver } from './drivers/sqlite.ts'
+export { betterSqliteDriver } from './drivers/better-sqlite3.ts'
+export { classifyMysql, mysqlDriver } from './drivers/mysql.ts'
+export { classifyPgsql, pgsqlDriver } from './drivers/pgsql.ts'
+export {
+    classifySqlite,
+    type SqliteDriverOptions,
+    type SqliteHandle,
+    type SqliteOpener,
+    type SqliteStatement,
+    sqliteDriver,
+} from './drivers/sqlite.ts'
 export {
     DatabaseUnavailableError,
+    describeConnection,
     MissingDriverPackageError,
     PoolTimeoutError,
     QueryError,
@@ -50,7 +61,6 @@ export {
     DatabaseManager,
     type DatabaseManagerOptions,
     databaseQueryChannel,
-    describeConnection,
     InvalidConnectionError,
     type QueryEvent,
     resolveConnection,

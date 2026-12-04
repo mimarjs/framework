@@ -70,8 +70,6 @@ export declare class InvalidConnectionError extends MimarError {
 }
 /** Resolves one connection's settings: the URL, then the separate fields, then the driver's defaults. */
 export declare function resolveConnection(name: string, config: DatabaseConnectionConfig, basePath: string): ResolvedConnection;
-/** Where a connection points, for messages: never its password. */
-export declare function describeConnection(config: ResolvedConnection): string;
 export interface DatabaseManagerOptions {
     readonly config: DatabaseConfig;
     readonly basePath: string;

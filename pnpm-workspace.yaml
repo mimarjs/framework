@@ -1,0 +1,3 @@
+# pnpm settings only: there is no workspace (ADR-28). better-sqlite3 is the test-only fallback SQLite driver and needs its native build.
+allowBuilds:
+    better-sqlite3: true

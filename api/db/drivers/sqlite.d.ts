@@ -6,6 +6,8 @@ export interface SqliteHandle {
     close(): void;
 }
 export interface SqliteStatement {
+    /** Reads every integer as a bigint (the driver turns safe ones back into numbers). */
+    setReadBigInts(enabled: boolean): void;
     columns(): {
         name: string;
         type: string | null;
@@ -34,5 +36,11 @@ export type SqliteOpener = (path: string, options: {
     timeoutMs: number;
 }) => SqliteHandle;
 export declare function classifySqlite(error: unknown): DatabaseFailure;
-/** The SQLite driver. `open` replaces `node:sqlite` (the tests run the same suite on `better-sqlite3`). */
-export declare function sqliteDriver(open?: SqliteOpener, name?: string): Driver;
+export interface SqliteDriverOptions {
+    /** Loads another SQLite implementation than `node:sqlite` (the `better-sqlite3` adapter). */
+    readonly load?: () => Promise<SqliteOpener>;
+    /** The package `load` imports, checked at startup. */
+    readonly packageName?: string;
+}
+/** The SQLite driver, on `node:sqlite` unless `load` gives another implementation. */
+export declare function sqliteDriver(options?: SqliteDriverOptions): Driver;

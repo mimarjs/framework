@@ -1,8 +1,10 @@
 import { MimarError } from '../errors/index.ts';
-import type { DatabaseFailure, DatabaseFailureKind } from './contract.ts';
+import type { DatabaseFailure, DatabaseFailureKind, ResolvedConnection } from './contract.ts';
+/** Where a connection points, for messages: never its password. */
+export declare function describeConnection(config: ResolvedConnection): string;
 /** A database could not be reached. */
 export declare class DatabaseUnavailableError extends MimarError {
-    constructor(connection: string, where: string, cause: unknown);
+    constructor(config: ResolvedConnection, cause: unknown);
 }
 /** No connection became free in time. */
 export declare class PoolTimeoutError extends MimarError {

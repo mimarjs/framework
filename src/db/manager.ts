@@ -20,6 +20,8 @@ import type {
     Row,
     SslMode,
 } from './contract.ts'
+import { mysqlDriver } from './drivers/mysql.ts'
+import { pgsqlDriver } from './drivers/pgsql.ts'
 import { sqliteDriver } from './drivers/sqlite.ts'
 import {
     MissingDriverPackageError,
@@ -429,12 +431,15 @@ export function builtInDriver(name: string): DriverFactory | undefined {
     switch (name) {
         case 'sqlite':
             return () => sqliteDriver()
+        case 'pgsql':
+            return () => pgsqlDriver()
+        case 'mysql':
+        case 'mariadb':
+            return () => mysqlDriver(name)
         default:
             return undefined
     }
 }
-
-const builtInNames = ['sqlite', 'pgsql', 'mysql', 'mariadb']
 
 const schemes: Readonly<Record<string, string>> = {
     'postgres:': 'pgsql',
@@ -538,12 +543,6 @@ export function resolveConnection(name: string, config: DatabaseConnectionConfig
     }
 }
 
-/** Where a connection points, for messages: never its password. */
-export function describeConnection(config: ResolvedConnection): string {
-    if (config.driver === 'sqlite') return config.database === ':memory:' ? 'an in-memory SQLite database' : config.database
-    return `${config.host}${config.host.startsWith('/') ? '' : `:${config.port}`}/${config.database}`
-}
-
 export interface DatabaseManagerOptions {
     readonly config: DatabaseConfig
     readonly basePath: string
@@ -589,9 +588,7 @@ export class DatabaseManager {
         if (factory === undefined) {
             throw new InvalidConnectionError(
                 connection,
-                builtInNames.includes(driverName)
-                    ? `uses the ${driverName} driver, which this version of Mimar does not include yet. Use sqlite for now.`
-                    : `uses the driver "${driverName}", which does not exist. Use sqlite, pgsql, mysql or mariadb.`,
+                `uses the driver "${driverName}", which does not exist. Use sqlite, pgsql, mysql or mariadb.`,
             )
         }
         return factory()

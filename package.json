@@ -223,11 +223,26 @@
         "@clack/prompts": "^1.9.0",
         "busboy": "^1.6.0"
     },
+    "peerDependencies": {
+        "mysql2": "^3.26.0",
+        "pg": "^8.23.0"
+    },
+    "peerDependenciesMeta": {
+        "mysql2": {
+            "optional": true
+        },
+        "pg": {
+            "optional": true
+        }
+    },
     "devDependencies": {
         "@biomejs/biome": "^2.6.10",
         "@changesets/cli": "^3.1.0",
         "@types/node": "^26.6.11",
-        "typescript": "^7.0.2",
-        "autocannon": "9.0.0"
+        "autocannon": "9.0.0",
+        "better-sqlite3": "^13.2.0",
+        "mysql2": "^3.26.1",
+        "pg": "^8.23.1",
+        "typescript": "^7.0.2"
     }
 }

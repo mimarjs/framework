@@ -5,6 +5,8 @@ export interface PoolOptions<C> {
     readonly timeoutMs: number;
     create(): Promise<C>;
     destroy(connection: C): Promise<void> | void;
+    /** Whether an idle connection can still be used (its server may have closed it). A dead one is destroyed. */
+    validate?(connection: C): boolean;
 }
 /** Thrown by `acquire()` once the pool is closed. */
 export declare class PoolClosedError extends MimarError {

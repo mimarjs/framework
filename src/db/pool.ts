@@ -10,6 +10,8 @@ export interface PoolOptions<C> {
     readonly timeoutMs: number
     create(): Promise<C>
     destroy(connection: C): Promise<void> | void
+    /** Whether an idle connection can still be used (its server may have closed it). A dead one is destroyed. */
+    validate?(connection: C): boolean
 }
 
 interface Waiter<C> {
@@ -38,8 +40,11 @@ export class GenericPool<C> {
     async acquire(signal?: AbortSignal): Promise<C> {
         if (this.#closed) throw new PoolClosedError(this.#options.name)
         signal?.throwIfAborted()
-        const idle = this.#idle.pop()
-        if (idle !== undefined) return idle
+        for (let idle = this.#idle.pop(); idle !== undefined; idle = this.#idle.pop()) {
+            if (this.#options.validate === undefined || this.#options.validate(idle)) return idle
+            this.#open--
+            void Promise.resolve(this.#options.destroy(idle)).catch(() => {})
+        }
         if (this.#open < this.#options.max) {
             this.#open++
             try {
