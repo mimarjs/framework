@@ -1,11 +1,13 @@
 // What the database suites share: a database manager on the database under test, and units of work whose application
-// resolves it (and a hasher and an encrypter, for model columns), so `schema`, `db` and models find the connection.
+// resolves it (and a hasher and an encrypter, for model columns; a fake generator and the registered factories, for
+// factories), so `schema`, `db`, models and factories find what they need.
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseConnectionConfig } from '../../config/index.ts'
 import { Encrypter, generateKey } from '../../crypt/index.ts'
 import { type DatabaseConnection, DatabaseManager, type DriverFactory, resolveConnection } from '../../db/index.ts'
+import { FactoryRegistry, Faker } from '../../factory/index.ts'
 import { Hasher } from '../../hash/index.ts'
 import { openScope, type ScopeApplication } from '../../scope/index.ts'
 import { TestClock } from '../../time/index.ts'
@@ -23,6 +25,10 @@ export interface Harness {
     readonly connection: DatabaseConnection
     /** The units of work's clock: `now()` reads it. */
     readonly clock: TestClock
+    /** The units of work's fake generator; a suite replaces it to start a fresh run (`fake.unique`) or to seed it. */
+    faker: Faker
+    /** The factories the units of work see as registered. */
+    readonly factories: FactoryRegistry
     /** Errors the units of work reported; the suites check it stays empty. */
     readonly reported: unknown[]
     /** A second manager on the same database, with pools of its own: another process, as far as locks go. */
@@ -50,6 +56,7 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
     const clock = new TestClock()
     const hasher = new Hasher('low')
     const encrypter = Encrypter.fromConfig({ key: generateKey(), previousKeys: [] })
+    const factories = new FactoryRegistry()
     const applicationOf = (database: DatabaseManager): ScopeApplication => ({
         environment: 'testing',
         clock,
@@ -58,15 +65,21 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
             if (key === DatabaseManager) return database as T
             if (key === Hasher) return hasher as T
             if (key === Encrypter) return encrypter as T
-            throw new Error('The conformance suite resolves only the database manager, the hasher and the encrypter.')
+            if (key === Faker) return harness.faker as T
+            if (key === FactoryRegistry) return factories as T
+            throw new Error(
+                'The conformance suite resolves only the database manager, the hasher, the encrypter, the fake generator and the factories.',
+            )
         },
         report: (error) => void reported.push(error),
     })
-    return {
+    const harness: Harness = {
         basePath,
         manager,
         connection: manager.connection(),
         clock,
+        faker: new Faker(1),
+        factories,
         reported,
         another: create,
         async unit<T>(work: () => Promise<T>, database: DatabaseManager = manager): Promise<T> {
@@ -82,4 +95,5 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
             await rm(basePath, { recursive: true, force: true })
         },
     }
+    return harness
 }

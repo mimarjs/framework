@@ -1,4 +1,5 @@
 export { type DatabaseConformanceOptions, testDatabaseDriver } from './database.ts'
+export { testFactories } from './factories.ts'
 export type { ConformanceDatabase } from './harness.ts'
 export { testMigrator } from './migrations.ts'
 export { testModels } from './models.ts'

@@ -6,6 +6,7 @@
 import { betterSqliteDriver } from 'mimar/db'
 import {
     testDatabaseDriver,
+    testFactories,
     testMigrator,
     testModels,
     testPagination,
@@ -35,6 +36,7 @@ testMigrator('sqlite', { connection: { driver: 'sqlite', database: 'conformance.
 testModels('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 testRelationships('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 testPagination('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
+testFactories('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 
 if (databases.has('postgres')) {
     const connection = { url: process.env.TEST_POSTGRES_URL ?? 'postgres://mimar:mimar@127.0.0.1:55432/mimar_test' }
@@ -45,6 +47,7 @@ if (databases.has('postgres')) {
     testModels('pgsql', { connection })
     testRelationships('pgsql', { connection })
     testPagination('pgsql', { connection })
+    testFactories('pgsql', { connection })
 }
 if (databases.has('mysql')) {
     const connection = { url: process.env.TEST_MYSQL_URL ?? 'mysql://mimar:mimar@127.0.0.1:53306/mimar_test' }
@@ -55,4 +58,5 @@ if (databases.has('mysql')) {
     testModels('mysql', { connection })
     testRelationships('mysql', { connection })
     testPagination('mysql', { connection })
+    testFactories('mysql', { connection })
 }

@@ -1,6 +1,11 @@
 /** Where this copy of the framework keeps its guides. */
 export declare function docsDirectory(): string;
 export declare const builtInCommands: readonly (import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string | undefined>;
+}, {
+    readonly connection: import("../console/command.ts").Flag<string | undefined>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly name: import("../console/command.ts").Arg<string>;
 }, {
     readonly resource: import("../console/command.ts").Flag<boolean>;
@@ -33,6 +38,10 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly migration: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
+    readonly model: import("../console/command.ts").Arg<string>;
+}, {
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly command: import("../console/command.ts").Arg<string | undefined>;
 }, {}> | import("../console/command.ts").CommandDefinition<{
     readonly model: import("../console/command.ts").Arg<string>;
@@ -51,6 +60,10 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly json: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly connection: import("../console/command.ts").Flag<string | undefined>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly connection: import("../console/command.ts").Flag<string | undefined>;
+    readonly seed: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly connection: import("../console/command.ts").Flag<string | undefined>;

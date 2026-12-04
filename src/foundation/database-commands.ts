@@ -1,9 +1,10 @@
-// The database commands: db:show, db:wipe, and the migration commands (migrate, migrate:status, migrate:fresh,
-// schema:dump). The seeding commands arrive with seeders.
+// The database commands: db:show, db:wipe, db:seed, and the migration commands (migrate, migrate:status,
+// migrate:fresh, schema:dump).
 import { rm } from 'node:fs/promises'
 import { relative, sep } from 'node:path'
-import { defineCommand, flag, type Io } from '../console/index.ts'
-import { type DatabaseConnection, DatabaseManager, describeConnection } from '../db/index.ts'
+import { arg, defineCommand, flag, type Io } from '../console/index.ts'
+import { type DatabaseConnection, DatabaseManager, db, describeConnection } from '../db/index.ts'
+import { runSeeder } from '../factory/index.ts'
 import {
     createDatabase,
     dumpSchema,
@@ -160,6 +161,25 @@ async function warnDrift(io: Io, app: Application, connection: string | undefine
 
 const connectionFlag = () => flag.string('The connection to use. Default: the default connection.').optional()
 
+/** Runs a seeder by name in one transaction, printing what ran. Returns the exit code. */
+async function runSeederNamed(io: Io, app: Application, name: string, connection: string | undefined): Promise<number> {
+    const seeder = app.seeders.find((each) => each.name === name)
+    if (seeder === undefined) {
+        const names = app.seeders.map((each) => each.name)
+        io.error(
+            `No seeder is named "${name}". ${names.length === 0 ? 'There are none in database/seeders/.' : `The seeders are: ${names.join(', ')}.`} Make one: mimar make:seeder ${name}`,
+        )
+        return 1
+    }
+    const started = performance.now()
+    const manager = app.resolve(DatabaseManager)
+    const ran = await db.usingConnection(connection ?? manager.defaultName, () => runSeeder(seeder))
+    const ms = performance.now() - started
+    for (const each of ran) io.line(`  ${each} ${'.'.repeat(Math.max(3, 70 - each.length))} DONE`)
+    io.success(`Seeded the database with ${ran.length === 1 ? `the ${name} seeder` : `${ran.length} seeders`} in ${duration(ms)}.`)
+    return 0
+}
+
 const migrate = defineCommand({
     name: 'migrate',
     description: 'Run the migrations that have not run yet. On an empty database, loads the schema dump first.',
@@ -181,14 +201,30 @@ const fresh = defineCommand({
     description: 'Drop every table and view, then run every migration. For development databases.',
     flags: {
         connection: connectionFlag(),
+        seed: flag.boolean('Then run the database seeder, as db:seed does.'),
         force: flag.boolean('Run in production without asking.'),
     },
     async run({ flags, io }) {
         if (!(await io.confirmInProduction('This drops every table of the database.'))) return 1
         const { app, migrator } = migratorFor('migrate:fresh', flags.connection)
         const code = await runMigrations(io, migrator, () => migrator.fresh(printer(io, app)))
-        if (code === 0) await warnDrift(io, app, flags.connection)
-        return code
+        if (code !== 0) return code
+        await warnDrift(io, app, flags.connection)
+        return flags.seed ? runSeederNamed(io, app, 'database', flags.connection) : 0
+    },
+})
+
+const seedCommand = defineCommand({
+    name: 'db:seed',
+    description: 'Seed the database: run the database seeder from database/seeders/, or the one named, in one transaction.',
+    args: { name: arg.string('The seeder. Default: database.').optional() },
+    flags: {
+        connection: connectionFlag(),
+        force: flag.boolean('Run in production without asking.'),
+    },
+    async run({ args, flags, io }) {
+        if (!(await io.confirmInProduction('This writes rows to the database.'))) return 1
+        return runSeederNamed(io, application('db:seed'), args.name ?? 'database', flags.connection)
     },
 })
 
@@ -282,4 +318,4 @@ const dump = defineCommand({
     },
 })
 
-export const databaseCommands = Object.freeze([show, wipe, migrate, fresh, status, dump])
+export const databaseCommands = Object.freeze([show, wipe, seedCommand, migrate, fresh, status, dump])

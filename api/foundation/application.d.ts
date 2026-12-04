@@ -4,6 +4,7 @@ import { type AnyCommand, ConsoleKernel, type RunOptions } from '../console/inde
 import { Container } from '../container/index.ts';
 import { type Env, type EnvValues } from '../env/index.ts';
 import { type StartupProblem } from '../errors/index.ts';
+import { type Seeder } from '../factory/index.ts';
 import { HttpKernel, MiddlewareConfig } from '../http/index.ts';
 import { type MigrationSource } from '../migrations/index.ts';
 import { type RuntimeModel } from '../model/index.ts';
@@ -89,6 +90,8 @@ export declare class Application implements ScopeApplication, Services {
     get providers(): readonly Provider[];
     /** What discovery found, by source, for `mimar about`. */
     get discovered(): readonly string[];
+    /** The seeders found at boot (database/seeders/), in the order of their files. */
+    get seeders(): readonly Seeder[];
     /** The models found at boot, in the order of their files. */
     get models(): readonly RuntimeModel[];
     /** Where a model was found: its file (`app/models/post.ts`), or `app.add()`. */

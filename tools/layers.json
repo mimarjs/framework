@@ -311,6 +311,11 @@
             "why": "model queries return paginators"
         },
         {
+            "from": "factory",
+            "to": "model",
+            "why": "factories make model rows through the model's own create()"
+        },
+        {
             "from": "schema",
             "to": "db",
             "why": "the schema builder runs its statements on the database connections"

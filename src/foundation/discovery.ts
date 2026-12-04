@@ -17,6 +17,7 @@ export interface DiscoveryOptions {
     /** Migrations are only listed at boot, never imported by discovery: a migration's file is imported when it runs. */
     migrations?: string | false
     seeders?: string | false
+    factories?: string | false
 }
 
 export const defaultDiscovery: Readonly<Required<DiscoveryOptions>> = Object.freeze({
@@ -30,6 +31,7 @@ export const defaultDiscovery: Readonly<Required<DiscoveryOptions>> = Object.fre
     features: 'app/features',
     migrations: 'database/migrations',
     seeders: 'database/seeders',
+    factories: 'database/factories',
 })
 
 /** One export found by discovery, with where it came from. */

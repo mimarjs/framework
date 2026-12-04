@@ -11,6 +11,7 @@ import { Encrypter } from '../crypt/index.ts'
 import { DatabaseManager } from '../db/index.ts'
 import { createEnv, type Env, type EnvValues, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
+import { Faker, FactoryRegistry, isRootFactory, isSeeder, type Seeder } from '../factory/index.ts'
 import { Hasher } from '../hash/index.ts'
 import {
     cors,
@@ -153,6 +154,7 @@ export class Application implements ScopeApplication, Services {
     #console: ConsoleKernel | null = null
     #http: HttpKernel | null = null
     #ticks: TickDefinition[] = []
+    #seeders: readonly Seeder[] = []
     #models: readonly RuntimeModel[] = []
     #modelSources: ReadonlyMap<RuntimeModel, string> = new Map()
     #ticker: TickRunner | null = null
@@ -258,6 +260,11 @@ export class Application implements ScopeApplication, Services {
     /** What discovery found, by source, for `mimar about`. */
     get discovered(): readonly string[] {
         return this.#discovered
+    }
+
+    /** The seeders found at boot (database/seeders/), in the order of their files. */
+    get seeders(): readonly Seeder[] {
+        return this.#seeders
     }
 
     /** The models found at boot, in the order of their files. */
@@ -439,6 +446,8 @@ export class Application implements ScopeApplication, Services {
         )
         container.singleton(Encrypter, () => Encrypter.fromConfig(config.app), { internal: true })
         container.singleton(Hasher, () => new Hasher(config.hash.cost), { internal: true })
+        const fakerSeed = env.string('FAKER_SEED')
+        container.singleton(Faker, () => new Faker(fakerSeed), { internal: true })
         container.singleton(RateLimiter, () => new RateLimiter({ clock: this.#clock }), { internal: true })
         container.singleton(
             HeadManager,
@@ -526,7 +535,7 @@ export class Application implements ScopeApplication, Services {
 
         // 4. Discovery
         const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
-        for (const key of ['commands', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders'] as const) {
+        for (const key of ['commands', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders', 'factories'] as const) {
             const folder = this.#setup.discovery[key]
             if (folder === false) continue
             try {
@@ -582,6 +591,9 @@ export class Application implements ScopeApplication, Services {
         } catch (error) {
             problem('E_DISCOVERY_FAILED', `An error page in resources/views/errors/ could not be loaded: ${(error as Error).message}`)
         }
+        const seeders: { value: Seeder; source: string }[] = []
+        const factories = new FactoryRegistry()
+        container.instance(FactoryRegistry, factories, { internal: true })
         const commands: AnyCommand[] = [...builtInCommands]
         const commandSources = new Map<string, string>()
         for (const { value, source } of discovered) {
@@ -593,6 +605,18 @@ export class Application implements ScopeApplication, Services {
                 commandSources.set(value.name, source)
                 commands.push(value)
                 this.#discovered.push(`command ${value.name} (${source})`)
+            } else if (isSeeder(value)) {
+                const earlier = seeders.find((seeder) => seeder.value.name === value.name)
+                if (earlier !== undefined && earlier.value !== value) {
+                    problem('E_DUPLICATE_SEEDER', `Two seeders are named "${value.name}":\n  ${earlier.source}\n  ${source}`)
+                } else if (earlier === undefined) {
+                    seeders.push({ value, source })
+                    this.#discovered.push(`seeder ${value.name} (${source})`)
+                }
+            } else if (isRootFactory(value)) {
+                const duplicate = factories.add(value, source)
+                if (duplicate !== null) problem('E_DUPLICATE_FACTORY', duplicate)
+                else this.#discovered.push(`factory ${displayName(value.model)} (${source})`)
             } else if (isTick(value)) {
                 if (this.#ticks.some((tick) => tick.name === value.name))
                     problem('E_DUPLICATE_TICK', `Two ticks are named "${value.name}".`)
@@ -600,6 +624,7 @@ export class Application implements ScopeApplication, Services {
                 this.#discovered.push(`tick ${value.name} (${source})`)
             }
         }
+        this.#seeders = Object.freeze(seeders.map((seeder) => seeder.value))
         this.#console = new ConsoleKernel(this, commands, frameworkVersion())
 
         // 5. The application's setup callbacks: they run after every provider, so they have the last word

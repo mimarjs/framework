@@ -11,6 +11,7 @@ export interface DiscoveryOptions {
     /** Migrations are only listed at boot, never imported by discovery: a migration's file is imported when it runs. */
     migrations?: string | false;
     seeders?: string | false;
+    factories?: string | false;
 }
 export declare const defaultDiscovery: Readonly<Required<DiscoveryOptions>>;
 /** One export found by discovery, with where it came from. */

@@ -10,7 +10,8 @@ import { currentApplication } from '../scope/index.ts'
 import { camel, kebab, snake, studly } from '../str/index.ts'
 import type { Application } from './application.ts'
 import { type HandlerStub, handlerStub } from './stubs/handler.ts'
-import { commandStub, middlewareStub, migrationStub, modelStub, providerStub, testStub } from './stubs/others.ts'
+import { displayName, type RuntimeModel, relationKeys, relationsOf } from '../model/index.ts'
+import { commandStub, factoryStub, middlewareStub, migrationStub, modelStub, providerStub, seederStub, testStub } from './stubs/others.ts'
 
 function app(): Application {
     return currentApplication('a make: command') as Application
@@ -350,4 +351,139 @@ const makeModel = defineCommand({
     },
 })
 
-export const generators = Object.freeze([makeHandler, makeMiddleware, makeCommand, makeProvider, makeTest, makeMigration, makeModel])
+/** A definition line for a column the model needs, from its kind and name: `title: fake.sentence(4),`. */
+function fakeFor(property: string, model: RuntimeModel): string | null {
+    const { options } = model.columns[property]!
+    const named = (pattern: RegExp) => pattern.test(property)
+    switch (options.kind) {
+        case 'string':
+            if (named(/email/i)) return 'fake.unique.email()'
+            if (named(/slug/i)) return 'fake.unique.slug()'
+            if (named(/url|link|website/i)) return 'fake.url()'
+            if (named(/phone/i)) return 'fake.phone()'
+            if (named(/^(name|fullName)$/)) return 'fake.name()'
+            if (named(/firstName/)) return 'fake.firstName()'
+            if (named(/lastName/)) return 'fake.lastName()'
+            if (named(/user(name)?$/i)) return 'fake.unique.username()'
+            if (named(/company/i)) return 'fake.company()'
+            if (named(/address/i)) return 'fake.address()'
+            if (named(/title|subject|headline/i)) return 'fake.sentence(4)'
+            return 'fake.words(3)'
+        case 'text':
+            return 'fake.paragraph()'
+        case 'integer':
+        case 'bigint':
+        case 'float':
+            return 'fake.number(1, 1000)'
+        case 'decimal':
+            return 'fake.decimal(1, 1000)'
+        case 'boolean':
+            return 'fake.boolean()'
+        case 'enum':
+            return `fake.pick([${(options.values ?? []).map((value) => `'${value.replaceAll("'", "\\'")}'`).join(', ')}])`
+        case 'json':
+            return '{}'
+        case 'timestamp':
+            return 'fake.past()'
+        case 'date':
+            return "fake.past().toZonedDateTimeISO('UTC').toPlainDate()"
+        case 'time':
+            return "fake.past().toZonedDateTimeISO('UTC').toPlainTime()"
+        case 'password':
+            return 'fake.password()'
+        case 'encrypted':
+            return 'fake.words(3)'
+        case 'uuid':
+            return 'fake.uuid()'
+        case 'ulid':
+            return 'fake.ulid()'
+        case 'binary':
+            return 'new Uint8Array()'
+        case 'vector':
+            return `new Float32Array(${options.dimensions ?? 0})`
+        case 'id':
+        case 'foreignId':
+            return null
+    }
+}
+
+/** The definition of a factory for `model`: a line for each column `create` needs, except the parents' keys. */
+function definitionLines(model: RuntimeModel): string[] {
+    const parentKeys = new Set<string>()
+    for (const [name, relation] of Object.entries(relationsOf(model))) {
+        if (relation.kind !== 'belongsTo') continue
+        const keys = relationKeys(model, name, relation, relation.related() as RuntimeModel)
+        if (keys.kind === 'belongsTo') parentKeys.add(keys.foreignKey)
+    }
+    const lines: string[] = []
+    for (const [property, declaration] of Object.entries(model.columns)) {
+        const { nullable, hasDefault, generated } = declaration.options
+        if (nullable || hasDefault || generated !== undefined || parentKeys.has(property)) continue
+        const value = fakeFor(property, model)
+        lines.push(value === null ? `// ${property}: a key the factory cannot make up,` : `${property}: ${value},`)
+    }
+    return lines
+}
+
+const makeFactory = defineCommand({
+    name: 'make:factory',
+    description: "Create a model's factory in database/factories, with a fake value for each column the model needs.",
+    args: { model: arg.string('The model: Post, BlogPost.') },
+    flags: { force },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const application = app()
+            const name = parseName(args.model.replace(/\.ts$/, ''), { example: 'make:factory Post' })
+            const base = name.parts[0]!
+            const modelName = identifier(studly(base), ['defineFactory'])
+            const model = application.models.find((each) => displayName(each) === modelName)
+            const source = model === undefined ? undefined : application.modelSource(model)
+            const modelImport =
+                source?.endsWith('.ts') && source.startsWith('app/')
+                    ? source.slice(0, -3)
+                    : `app/${(application.modelsFolder || 'app/models').replace(/^app\//, '').replace(/\/+$/, '')}/${[...name.folders, base].join('/')}`
+            const exported = identifier(`${camel(base)}s`, ['defineFactory', modelName])
+            const lines = model === undefined ? [] : definitionLines(model)
+            const created = write(
+                `database/factories/${[...name.folders, base].join('/')}.ts`,
+                factoryStub({ name: exported, model: modelName, modelImport, lines }),
+                flags.force,
+            )
+            io.line(`Created ${created}`)
+            if (model === undefined) io.line(`No model is named ${modelName} yet: fill in the definition once it has columns.`)
+            io.line(`Use it: await ${exported}.create(), or ${exported}.count(3).create()`)
+        })
+    },
+})
+
+const makeSeeder = defineCommand({
+    name: 'make:seeder',
+    description: 'Create a seeder in database/seeders. The one named database is what db:seed runs.',
+    args: { name: arg.string('The seeder: database, DemoContent, demo-content.') },
+    flags: { force },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name.replace(/\.ts$/, ''), { example: 'make:seeder demo-content' })
+            const base = name.parts[0]!.replace(/-seeder$/, '') || 'database'
+            const created = write(`database/seeders/${[...name.folders, base].join('/')}.ts`, seederStub({ name: base }), flags.force)
+            io.line(`Created ${created}`)
+            io.line(`Run it: mimar db:seed${base === 'database' ? '' : ` ${base}`}`)
+            if (base !== 'database')
+                io.line(
+                    `Or from the database seeder: await seed(${identifier(camel(base))}), importing it from app/${created.slice(0, -3)}`,
+                )
+        })
+    },
+})
+
+export const generators = Object.freeze([
+    makeHandler,
+    makeMiddleware,
+    makeCommand,
+    makeProvider,
+    makeTest,
+    makeMigration,
+    makeModel,
+    makeFactory,
+    makeSeeder,
+])

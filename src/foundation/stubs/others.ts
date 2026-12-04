@@ -92,3 +92,28 @@ export class ${stub.name} extends Model('${stub.table}', {
 }) {}
 `
 }
+
+export function factoryStub(stub: {
+    readonly name: string
+    readonly model: string
+    readonly modelImport: string
+    readonly lines: readonly string[]
+}): string {
+    const body = stub.lines.length === 0 ? ['    // title: fake.sentence(),'] : stub.lines.map((line) => `    ${line}`)
+    return `import { defineFactory } from 'mimar/factory'
+import { ${stub.model} } from '${stub.modelImport}'
+
+export const ${stub.name} = defineFactory(${stub.model}, (fake) => ({
+${body.join('\n')}
+}))
+`
+}
+
+export function seederStub(stub: { readonly name: string }): string {
+    return `import { defineSeeder } from 'mimar/factory'
+
+export default defineSeeder('${stub.name}', async () => {
+    //
+})
+`
+}
