@@ -1,7 +1,6 @@
 // Enforces the module layering of src/, as declared in tools/layers.json.
 //
-//   1. A module imports only from a lower layer, or from its own layer when tools/layers.json lists the pair (tests may
-//      use any module of their own layer to build fixtures).
+//   1. A module imports only from a lower layer, or from its own layer when tools/layers.json lists the pair.
 //   2. Another module is imported only through its index.ts.
 //   3. The forbidden pairs in layers.json are never imported, whatever their layers.
 //   4. Nothing imports `foundation` except the modules listed in foundationImporters (and the root index).
@@ -9,6 +8,7 @@
 //   6. A module's index.ts contains only `export ... from` statements.
 //   7. No module-level mutable state (`let`, `var`, or a module-level Map/Set) outside the allowed files.
 //   8. `Date.now()` and `new Date()` only in src/time; `process.env` only in src/env.
+//   9. No tests in src/: they live in tests/<module>/, so src/ holds only what the package ships.
 import { readFileSync } from 'node:fs'
 import { dirname, join, normalize, relative, sep } from 'node:path'
 import { type LayerConfig, readJson, readLayers, report, repositoryRoot, walk } from './lib.ts'
@@ -132,7 +132,6 @@ export function checkLayers(root: string): string[] {
         const own = moduleOf(file)
         const ownConfig = own ? config.modules[own] : undefined
         const where = `src/${file}`
-        const isTest = /\.test(-d)?\.ts$/.test(file)
 
         if (own && !ownConfig) {
             problems.push(`${where}: module \`${own}\` is not listed in tools/layers.json. Add it with its layer.`)
@@ -152,7 +151,12 @@ export function checkLayers(root: string): string[] {
             }
         }
 
-        if (!isTest && !config.mutableStateAllowed.includes(file)) {
+        if (/\.test(-d)?\.ts$/.test(file)) {
+            problems.push(`${where}: tests live in tests/, not src/. Move it to tests/${file}; src/ holds only what the package ships.`)
+            continue
+        }
+
+        if (!config.mutableStateAllowed.includes(file)) {
             const code = withoutComments(source).split('\n')
             code.forEach((text, index) => {
                 const declaration = /^(?:export\s+)?(let|var)\s/.exec(text)
@@ -168,22 +172,16 @@ export function checkLayers(root: string): string[] {
             })
         }
 
-        if (!isTest) {
-            withoutComments(source)
-                .split('\n')
-                .forEach((text, index) => {
-                    if (own !== 'time' && /\bDate\.now\(|\bnew Date\(/.test(text)) {
-                        problems.push(
-                            `${where}:${index + 1}: read the time with now() (or Temporal), not Date. Only src/time touches Date.`,
-                        )
-                    }
-                    if (own !== 'env' && /\bprocess\.env\b/.test(text)) {
-                        problems.push(
-                            `${where}:${index + 1}: only src/env reads process.env. Read configuration through config() or an Env.`,
-                        )
-                    }
-                })
-        }
+        withoutComments(source)
+            .split('\n')
+            .forEach((text, index) => {
+                if (own !== 'time' && /\bDate\.now\(|\bnew Date\(/.test(text)) {
+                    problems.push(`${where}:${index + 1}: read the time with now() (or Temporal), not Date. Only src/time touches Date.`)
+                }
+                if (own !== 'env' && /\bprocess\.env\b/.test(text)) {
+                    problems.push(`${where}:${index + 1}: only src/env reads process.env. Read configuration through config() or an Env.`)
+                }
+            })
 
         for (const { specifier, line } of findImports(source)) {
             const at = `${where}:${line}`
@@ -237,11 +235,7 @@ export function checkLayers(root: string): string[] {
                 problems.push(
                     `${at}: \`${own}\` (layer ${layerName(ownLayer)}) must not import \`${targetModule}\` (layer ${layerName(targetConfig.layer)}). A module imports only from lower layers.`,
                 )
-            } else if (
-                targetConfig.layer === ownLayer &&
-                !isTest &&
-                !config.sameLayer.some((pair) => pair.from === own && pair.to === targetModule)
-            ) {
+            } else if (targetConfig.layer === ownLayer && !config.sameLayer.some((pair) => pair.from === own && pair.to === targetModule)) {
                 problems.push(
                     `${at}: \`${own}\` imports \`${targetModule}\` from the same layer (${layerName(ownLayer)}). List the pair under sameLayer in tools/layers.json with the reason.`,
                 )

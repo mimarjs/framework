@@ -1,0 +1,454 @@
+import assert from 'node:assert/strict'
+import { request as httpRequest } from 'node:http'
+import { connect } from 'node:net'
+import { setTimeout as wait } from 'node:timers/promises'
+import { describe, test } from 'node:test'
+import { Container } from '../../src/container/index.ts'
+import { HttpError } from '../../src/errors/index.ts'
+import { Password } from '../../src/hash/index.ts'
+import { type Router, RouterRecorder, RouteTable } from '../../src/routing/index.ts'
+import { context, contextKey, defer, scope } from '../../src/scope/index.ts'
+import { systemClock } from '../../src/support/index.ts'
+import { HttpKernel, type KernelOptions } from '../../src/http/kernel.ts'
+import { cors, defineMiddleware, securityHeaders } from '../../src/http/middleware.ts'
+import type { HttpRequest } from '../../src/http/request.ts'
+import { events, json, redirect, stream, text } from '../../src/http/response.ts'
+import { HttpServer } from '../../src/http/server.ts'
+import type { Middleware } from '../../src/http/types.ts'
+
+function kernel(routes: (route: Router) => void, options: Partial<KernelOptions> & { group?: 'web' | 'api' | null } = {}) {
+    const reported: unknown[] = []
+    const recorder = new RouterRecorder(options.group ?? 'web', options.group === 'api' ? '/api' : '')
+    routes(recorder)
+    const table = new RouteTable(recorder.definitions, recorder.fallbackDefinition)
+    const container = new Container()
+    const app = {
+        clock: systemClock,
+        timeZone: 'UTC',
+        resolve: container.resolve.bind(container),
+        report: (error: unknown) => void reported.push(error),
+    }
+    const instance = new HttpKernel({
+        app,
+        matcher: table,
+        middleware: { global: [], web: [], api: [] },
+        errors: { render: async () => null, report: (error) => void reported.push(error), debug: false },
+        trustedProxies: [],
+        appUrl: 'http://localhost:8000',
+        ...options,
+    })
+    const call = (path: string, init: RequestInit = {}) => instance.fetch(new Request(`http://app.test${path}`, init))
+    return { kernel: instance, call, reported }
+}
+
+describe('routing outcomes', () => {
+    test('a handler answers; HEAD is answered from GET with no body', async () => {
+        const { call } = kernel((route) =>
+            route.get('/posts/{post}', (request: HttpRequest<{ post: string }>) => json({ post: request.paramInt('post') })),
+        )
+        const response = await call('/posts/42')
+        assert.equal(response.status, 200)
+        assert.deepEqual(await response.json(), { post: 42 })
+        const head = await call('/posts/42', { method: 'HEAD' })
+        assert.equal(head.status, 200)
+        assert.equal(await head.text(), '')
+        assert.equal((await call('/posts/abc')).status, 404)
+    })
+
+    test('405 lists the allowed methods; OPTIONS answers with them', async () => {
+        const { call } = kernel((route) => route.get('/posts', () => json([])))
+        const response = await call('/posts', { method: 'DELETE' })
+        assert.equal(response.status, 405)
+        assert.equal(response.headers.get('allow'), 'GET, HEAD, OPTIONS')
+        const options = await call('/posts', { method: 'OPTIONS' })
+        assert.equal(options.status, 204)
+        assert.equal(options.headers.get('allow'), 'GET, HEAD, OPTIONS')
+    })
+
+    test('a trailing slash redirects GET with 308 and is ignored for other methods', async () => {
+        const { call } = kernel((route) => {
+            route.get('/posts', () => json([]))
+            route.post('/posts', () => json({}, 201))
+        })
+        const response = await call('/posts/?page=2', { redirect: 'manual' })
+        assert.equal(response.status, 308)
+        assert.equal(response.headers.get('location'), '/posts?page=2')
+        assert.equal((await call('/posts/', { method: 'POST' })).status, 201)
+    })
+
+    test('the fallback route answers what nothing else does', async () => {
+        const { call } = kernel((route) => {
+            route.get('/', () => text('home'))
+            route.fallback(() => text('custom not found', 404))
+        })
+        const response = await call('/missing')
+        assert.equal(response.status, 404)
+        assert.equal(await response.text(), 'custom not found')
+    })
+
+    test('an unsupported method is 501 and never reaches a handler', async () => {
+        let reached = false
+        const { call } = kernel((route) => route.any('/x', () => ((reached = true), text('x'))))
+        assert.equal((await call('/x', { method: 'PROPFIND' })).status, 501)
+        assert.equal(reached, false)
+    })
+
+    test('the health route answers before any middleware, and reports failing checks', async () => {
+        let ranMiddleware = false
+        const global: Middleware = async (request, next) => ((ranMiddleware = true), next(request))
+        const ok = kernel(() => {}, { health: { path: '/up', checks: [] }, middleware: { global: [global], web: [], api: [] } })
+        const up = await ok.call('/up')
+        assert.equal(up.status, 200)
+        assert.deepEqual(await up.json(), { status: 'up' })
+        assert.equal(ranMiddleware, false)
+        const failing = kernel(() => {}, {
+            health: {
+                path: '/up',
+                checks: [
+                    { name: 'database', run: async () => Promise.reject(new Error('down')) },
+                    { name: 'cache', run: async () => {} },
+                ],
+            },
+        })
+        const down = await failing.call('/up')
+        assert.equal(down.status, 503)
+        assert.deepEqual(await down.json(), { status: 'down', failed: ['database'] })
+        assert.equal((failing.reported[0] as Error).message, 'down')
+    })
+})
+
+describe('safety limits', () => {
+    test('a body over the route limit is 413 and never reaches the handler', async () => {
+        let reached = false
+        const { call } = kernel((route) => route.post('/upload', () => ((reached = true), text('ok'))).limits({ body: '1kb' }))
+        const response = await call('/upload', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ data: 'x'.repeat(2000) }),
+        })
+        assert.equal(response.status, 413)
+        assert.equal(reached, false)
+    })
+
+    test('the limit holds while the body streams in, without a Content-Length', async () => {
+        const { call } = kernel((route) =>
+            route.post('/upload', async (request) => text(String((await request.bytes()).length))).limits({ body: '1kb' }),
+        )
+        const body = new ReadableStream({
+            start(controller) {
+                for (let index = 0; index < 5; index++) controller.enqueue(new Uint8Array(400))
+                controller.close()
+            },
+        })
+        const response = await call('/upload', { method: 'POST', body, duplex: 'half' } as RequestInit)
+        assert.equal(response.status, 413)
+    })
+
+    test('malformed JSON is 400, too-deep JSON is 400, prototype keys are 400', async () => {
+        const { call } = kernel((route) => route.post('/data', async (request) => json(await request.json())))
+        const send = (body: string) =>
+            call('/data', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body })
+        assert.equal((await send('{"a":')).status, 400)
+        assert.equal((await send('[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]')).status, 400)
+        const proto = await send('{"__proto__":{"admin":true}}')
+        assert.equal(proto.status, 400)
+        assert.deepEqual(await proto.json(), { message: 'The JSON body contains the forbidden key "__proto__".' })
+        assert.deepEqual(await (await send('{"a":[1,{"b":2}]}')).json(), { a: [1, { b: 2 }] })
+    })
+
+    test('a route timeout answers 503, aborts the signal and reports', async () => {
+        let aborted = false
+        const { call, reported } = kernel((route) =>
+            route
+                .get('/slow', async (request) => {
+                    request.signal.addEventListener('abort', () => (aborted = true))
+                    await wait(200)
+                    return text('late')
+                })
+                .timeout('20ms'),
+        )
+        const response = await call('/slow', { headers: { accept: 'application/json' } })
+        assert.equal(response.status, 503)
+        assert.deepEqual(await response.json(), { message: 'Server Error' })
+        assert.match((reported[0] as Error).message, /The request took longer than 20ms/)
+        await wait(10)
+        assert.equal(aborted, true)
+    })
+})
+
+describe('errors', () => {
+    test('content negotiation: JSON for API clients, HTML for browsers, text otherwise', async () => {
+        const { call } = kernel((route) => route.get('/fail', () => Promise.reject(new HttpError(403, 'Only the author can do that.'))))
+        const asJson = await call('/fail', { headers: { accept: 'application/json' } })
+        assert.equal(asJson.status, 403)
+        assert.deepEqual(await asJson.json(), { message: 'Only the author can do that.' })
+        const asHtml = await call('/fail', { headers: { accept: 'text/html' } })
+        assert.match(await asHtml.text(), /<h1>403 Forbidden<\/h1><p>Only the author can do that\.<\/p>/)
+        const asText = await call('/fail', { headers: { accept: 'text/plain' } })
+        assert.equal(await asText.text(), '403 Only the author can do that.\n')
+    })
+
+    test('api routes always answer JSON', async () => {
+        const { call } = kernel((route) => route.get('/fail', () => Promise.reject(new HttpError(404))), { group: 'api' })
+        const response = await call('/api/fail', { headers: { accept: 'text/html' } })
+        assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8')
+    })
+
+    test('an unexpected error is a 500 that hides its message outside debug, and is reported once', async () => {
+        const failing = () => Promise.reject(new Error('database password is hunter2'))
+        const production = kernel((route) => route.get('/fail', failing))
+        const response = await production.call('/fail', { headers: { accept: 'application/json' } })
+        assert.equal(response.status, 500)
+        assert.deepEqual(await response.json(), { message: 'Server Error' })
+        assert.equal(production.reported.length, 1)
+        const debug = kernel((route) => route.get('/fail', failing), {
+            errors: { render: async () => null, report: () => {}, debug: true },
+        })
+        const detailed = (await (await debug.call('/fail', { headers: { accept: 'application/json' } })).json()) as {
+            message: string
+            trace: string[]
+        }
+        assert.equal(detailed.message, 'database password is hunter2')
+        assert.ok(detailed.trace.length > 0)
+    })
+
+    test('4xx errors are not reported; an error with render() renders itself; app renderers come first', async () => {
+        class CardDeclined extends Error {
+            status = 402
+            render() {
+                return json({ declined: true }, 402)
+            }
+        }
+        class Teapot extends Error {}
+        const { call, reported } = kernel(
+            (route) => {
+                route.get('/card', () => Promise.reject(new CardDeclined('declined')))
+                route.get('/teapot', () => Promise.reject(new Teapot('short and stout')))
+                route.get('/missing', () => Promise.reject(new HttpError(404)))
+            },
+            {
+                errors: {
+                    render: async (error) => (error instanceof Teapot ? text('I am a teapot', 418) : null),
+                    report: () => {},
+                    debug: false,
+                },
+            },
+        )
+        assert.deepEqual(await (await call('/card')).json(), { declined: true })
+        assert.equal((await call('/teapot')).status, 418)
+        await call('/missing')
+        assert.deepEqual(reported, [])
+    })
+
+    test('a handler that returns something other than a response is a clear 500', async () => {
+        const { call, reported } = kernel((route) => route.get('/oops', (() => ({ not: 'a response' })) as never))
+        assert.equal((await call('/oops')).status, 500)
+        assert.match((reported[0] as Error).message, /The handler for GET \/oops returned object, not a response/)
+    })
+
+    test('a Password in a JSON response is refused, naming where it was', async () => {
+        const { call, reported } = kernel((route) => route.get('/user', () => json({ user: { name: 'Ada', password: new Password('x') } })))
+        assert.equal((await call('/user')).status, 500)
+        assert.equal(
+            (reported[0] as Error).message,
+            'A Password was about to be sent to the client at `user.password`. Remove it from the response.',
+        )
+    })
+})
+
+describe('the request in the kernel', () => {
+    test('each request gets its own scope, id, and deferred work after the response', async () => {
+        const team = contextKey<number>('team')
+        const ran: string[] = []
+        const { call } = kernel((route) =>
+            route.get('/', (request) => {
+                context.set(team, 1)
+                defer(() => void ran.push(`deferred ${scope().kind}`))
+                request.onFinish(() => void ran.push('finished'))
+                return json({ id: request.id, kind: scope().kind })
+            }),
+        )
+        const [first, second] = await Promise.all([call('/'), call('/')])
+        const a = (await first!.json()) as { id: string; kind: string }
+        const b = (await second!.json()) as { id: string; kind: string }
+        assert.notEqual(a.id, b.id)
+        assert.equal(a.kind, 'request')
+        await wait(5)
+        assert.deepEqual(ran.sort(), ['deferred request', 'deferred request', 'finished', 'finished'])
+    })
+
+    test('forwarded headers are honoured only from trusted proxies', async () => {
+        const handler = (request: HttpRequest) =>
+            json({ ip: request.ip, url: request.url.toString(), id: request.id, secure: request.isSecure() })
+        const headers = {
+            'x-forwarded-for': '203.0.113.9, 10.0.0.2',
+            'x-forwarded-proto': 'https',
+            'x-forwarded-host': 'shop.example',
+            'x-request-id': 'edge-123',
+        }
+        const untrusted = kernel((route) => route.get('/', handler))
+        const direct = (await (
+            await untrusted.kernel.fetch(new Request('http://app.test/', { headers }), '198.51.100.1')
+        ).json()) as Record<string, unknown>
+        assert.equal(direct.ip, '198.51.100.1')
+        assert.equal(direct.url, 'http://app.test/')
+        assert.notEqual(direct.id, 'edge-123')
+        const trusted = kernel((route) => route.get('/', handler), { trustedProxies: ['10.0.0.0/8'] })
+        const proxied = (await (await trusted.kernel.fetch(new Request('http://app.test/', { headers }), '10.0.0.5')).json()) as Record<
+            string,
+            unknown
+        >
+        assert.deepEqual(proxied, { ip: '203.0.113.9', url: 'https://shop.example/', id: 'edge-123', secure: true })
+    })
+
+    test('middleware wraps the handler in order, and group middleware applies to its group', async () => {
+        const order: string[] = []
+        const tag =
+            (name: string): Middleware =>
+            async (request, next) => {
+                order.push(`${name} in`)
+                const response = await next(request)
+                order.push(`${name} out`)
+                return response.header(`x-${name}`, '1')
+            }
+        const { call } = kernel((route) => route.get('/', () => (order.push('handler'), text('ok'))).middleware(tag('route')), {
+            middleware: { global: [tag('global')], web: [tag('web')], api: [tag('api')] },
+        })
+        const response = await call('/')
+        assert.deepEqual(order, ['global in', 'web in', 'route in', 'handler', 'route out', 'web out', 'global out'])
+        assert.equal(response.headers.get('x-api'), null)
+    })
+
+    test('without() leaves a group middleware out for one route', async () => {
+        const stamp = defineMiddleware(() => async (request, next) => (await next(request)).header('x-stamp', '1'), 'stamp')
+        const { call } = kernel(
+            (route) => {
+                route.get('/stamped', () => text('a'))
+                route.get('/plain', () => text('b')).without(stamp)
+            },
+            { middleware: { global: [], web: [stamp()], api: [] } },
+        )
+        assert.equal((await call('/stamped')).headers.get('x-stamp'), '1')
+        assert.equal((await call('/plain')).headers.get('x-stamp'), null)
+    })
+
+    test('built-in middleware: security headers and CORS', async () => {
+        const { call } = kernel((route) => route.get('/api/posts', () => json([])), {
+            middleware: { global: [securityHeaders(), cors()], web: [], api: [] },
+        })
+        const response = await call('/api/posts', { headers: { origin: 'https://other.test' } })
+        assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+        assert.equal(response.headers.get('access-control-allow-origin'), '*')
+        const preflight = await call('/api/posts', {
+            method: 'OPTIONS',
+            headers: { origin: 'https://other.test', 'access-control-request-method': 'POST' },
+        })
+        assert.equal(preflight.status, 204)
+        assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/)
+    })
+
+    test('redirects stay on the site unless asked; streams and events are written as they come', async () => {
+        const { call } = kernel((route) => {
+            route.get('/out', () => redirect('https://evil.example/'))
+            route.get('/away', () => redirect.away('https://partner.example/'))
+            route.get('/stream', () =>
+                stream(async (write) => {
+                    await write('a')
+                    await write('b')
+                }),
+            )
+            route.get('/events', () =>
+                events(
+                    (async function* () {
+                        yield { data: { n: 1 }, event: 'tick', id: '1' }
+                    })(),
+                ),
+            )
+        })
+        assert.equal((await call('/out')).status, 500)
+        assert.equal((await call('/away', { redirect: 'manual' })).headers.get('location'), 'https://partner.example/')
+        assert.equal(await (await call('/stream')).text(), 'ab')
+        assert.equal(await (await call('/events')).text(), 'id: 1\nevent: tick\ndata: {"n":1}\n\n')
+    })
+})
+
+describe('the server', () => {
+    async function serve(routes: (route: Router) => void, shutdownTimeoutMs = 1000) {
+        const { kernel: instance } = kernel(routes)
+        const server = new HttpServer(instance, { host: '127.0.0.1', port: 0, shutdownTimeoutMs, headersTimeoutMs: 200 })
+        const address = await server.listen()
+        return { server, port: address.port, kernel: instance }
+    }
+
+    function get(port: number, path: string): Promise<{ status: number; body: string }> {
+        return new Promise((resolve, reject) => {
+            httpRequest({ host: '127.0.0.1', port, path, agent: false }, (response) => {
+                let body = ''
+                response.on('data', (chunk) => (body += chunk))
+                response.on('end', () => resolve({ status: response.statusCode ?? 0, body }))
+            })
+                .on('error', reject)
+                .end()
+        })
+    }
+
+    test('a stop under load finishes every accepted request', async () => {
+        const {
+            server,
+            port,
+            kernel: instance,
+        } = await serve((route) =>
+            route.get('/work', async () => {
+                await wait(50)
+                return text('done')
+            }),
+        )
+        const requests = Array.from({ length: 20 }, () => get(port, '/work'))
+        // The guarantee is for requests the server has accepted; wait until all twenty are being handled.
+        for (let waited = 0; instance.inFlight < 20 && waited < 2000; waited += 5) await wait(5)
+        assert.equal(instance.inFlight, 20)
+        await server.stop()
+        const results = await Promise.all(requests)
+        assert.ok(results.every((result) => result.status === 200 && result.body === 'done'))
+        assert.equal(server.listening, false)
+    })
+
+    test('requests still running after the shutdown timeout are cut off', async () => {
+        const { server, port } = await serve(
+            (route) =>
+                route.get('/forever', async () => {
+                    await wait(5000)
+                    return text('late')
+                }),
+            100,
+        )
+        const pending = get(port, '/forever').catch((error: Error) => ({ status: -1, body: error.message }))
+        await wait(10)
+        const started = performance.now()
+        await server.stop()
+        assert.ok(performance.now() - started < 1000)
+        assert.notEqual((await pending).status, 200)
+    })
+
+    test('a client that never finishes its headers is disconnected, and oversized headers are refused', async () => {
+        const { server, port } = await serve((route) => route.get('/', () => text('ok')))
+        try {
+            const slow = connect(port, '127.0.0.1')
+            slow.write('GET / HTTP/1.1\r\nHost: x\r\n')
+            slow.resume() // read what the server sends, so its closing the connection is seen
+            const closed = await Promise.race([
+                new Promise<boolean>((resolve) => slow.on('close', () => resolve(true))),
+                wait(2000).then(() => false),
+            ])
+            assert.equal(closed, true)
+            const big = connect(port, '127.0.0.1')
+            let reply = ''
+            big.on('data', (chunk) => (reply += chunk))
+            big.write(`GET / HTTP/1.1\r\nHost: x\r\nX-Big: ${'a'.repeat(20_000)}\r\n\r\n`)
+            await new Promise((resolve) => big.on('close', resolve))
+            assert.match(reply, /^HTTP\/1\.1 431|^HTTP\/1\.1 400/)
+        } finally {
+            await server.stop()
+        }
+    })
+})

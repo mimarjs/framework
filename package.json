@@ -19,8 +19,6 @@
         "bin",
         "dist",
         "src",
-        "!src/**/*.test.ts",
-        "!src/**/*.test-d.ts",
         "docs"
     ],
     "exports": {
@@ -210,8 +208,8 @@
         "build": "tsc -p tsconfig.build.json",
         "check": "biome check . && pnpm typecheck && node tools/check-layers.ts && node tools/check-exports.ts && pnpm build && node tools/api-snapshot.ts --check && node tools/check-docs.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p benchmarks/tsconfig.json",
-        "test": "node --test --conditions=mimar-source \"src/**/*.test.ts\" \"tests/**/*.test.ts\" \"tools/*.test.ts\"",
-        "test:db": "TEST_DATABASES=sqlite,postgres,mysql node --test --conditions=mimar-source \"src/**/*.test.ts\" \"tests/**/*.test.ts\"",
+        "test": "node --test --conditions=mimar-source \"tests/**/*.test.ts\" \"tools/*.test.ts\"",
+        "test:db": "TEST_DATABASES=sqlite,postgres,mysql node --test --conditions=mimar-source \"tests/**/*.test.ts\"",
         "api:update": "pnpm build && node tools/api-snapshot.ts --update",
         "bench": "node benchmarks/run.ts",
         "bench:check": "node benchmarks/run.ts --check",

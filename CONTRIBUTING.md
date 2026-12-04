@@ -16,16 +16,16 @@ Both must pass before you start. Never build on a failing tree.
 
 ## Commands
 
-| Command                              | Does                                                                                                          |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`                         | Biome, `tsc --noEmit`, type tests, layering, exports, the API snapshot, documentation samples                 |
-| `pnpm test`                          | Every test of the framework and the tools (SQLite only, unless services are available)                        |
-| `pnpm test:db`                       | The database tests against PostgreSQL and MySQL (start them with `docker compose up -d` in `tools/services/`) |
-| `node --test src/<module>/*.test.ts` | One module's tests                                                                                            |
-| `pnpm build`                         | Emit `dist/` with declarations                                                                                |
-| `pnpm api:update`                    | Refresh the API snapshot after an intended change to the public API                                           |
-| `pnpm format`                        | Apply Biome's formatting and safe fixes                                                                       |
-| `pnpm changeset`                     | Record a change that users will notice                                                                        |
+| Command                                                          | Does                                                                                                          |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                                                     | Biome, `tsc --noEmit`, type tests, layering, exports, the API snapshot, documentation samples                 |
+| `pnpm test`                                                      | Every test of the framework and the tools (SQLite only, unless services are available)                        |
+| `pnpm test:db`                                                   | The database tests against PostgreSQL and MySQL (start them with `docker compose up -d` in `tools/services/`) |
+| `node --test --conditions=mimar-source tests/<module>/*.test.ts` | One module's tests                                                                                            |
+| `pnpm build`                                                     | Emit `dist/` with declarations                                                                                |
+| `pnpm api:update`                                                | Refresh the API snapshot after an intended change to the public API                                           |
+| `pnpm format`                                                    | Apply Biome's formatting and safe fixes                                                                       |
+| `pnpm changeset`                                                 | Record a change that users will notice                                                                        |
 
 To run the database tests against servers you already have instead of the containers, point them at an empty database on each: `TEST_POSTGRES_URL=postgres://user:secret@127.0.0.1:5432/mimar_test TEST_MYSQL_URL=mysql://user:secret@127.0.0.1:3306/mimar_test pnpm test:db`. The tests create and drop their own tables (`conformance_*`).
 
@@ -59,7 +59,7 @@ A module with a `subpath` in `tools/layers.json` is public (`mimar/http`, `mimar
 
 ## Tests
 
-- Tests use `node:test` and `node:assert/strict`, next to the code (`src/<module>/*.test.ts`). Type tests are `*.test-d.ts` files, checked by `tsc`, using `Equal` and `assertTrue` from the `support` module and `// @ts-expect-error` for what must not compile.
+- Tests use `node:test` and `node:assert/strict`, and live in `tests/`, as Laravel's do: `tests/<module>/` holds a module's tests (`tests/db/pool.test.ts` for `src/db/pool.ts`), `tests/integration/` the tests that go through an application or several modules, and `tests/fixtures/` their applications. `src/` holds only what the package ships; the conformance suites in `src/testing/conformance` ship, for driver authors. Type tests are `*.test-d.ts` files, checked by `tsc`, using `Equal` and `assertTrue` from the `support` module and `// @ts-expect-error` for what must not compile.
 - A bug fix starts with a failing test. Tests never sleep on real time, never depend on order, and never share data.
 
 ## Documentation

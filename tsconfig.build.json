@@ -9,6 +9,5 @@
         "rewriteRelativeImportExtensions": true,
         "noEmit": false
     },
-    "include": ["src"],
-    "exclude": ["src/**/*.test.ts", "src/**/*.test-d.ts"]
+    "include": ["src"]
 }

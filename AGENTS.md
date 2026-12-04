@@ -16,7 +16,7 @@ This is the **framework** repository of Mimar (`mimarjs/framework`), a Laravel-i
 - No module-level mutable state (`let`, `var`, a module-level `Map` or `Set`).
 - `Temporal`, never `Date`.
 - Every error extends `MimarError`, has a `code`, and has a test asserting its message.
-- Tests use `node:test` and `node:assert/strict` only. Type tests go in `*.test-d.ts`.
+- Tests use `node:test` and `node:assert/strict` only, in `tests/<module>/` (cross-module ones in `tests/integration/`), never in `src/`. Type tests go in `*.test-d.ts`.
 - Do not add a dependency.
 - Do not guess Mimar's API from Laravel PHP, AdonisJS, NestJS or Express. When the existing code and guides do not answer a question, ask.
 

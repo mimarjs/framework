@@ -68,6 +68,13 @@ describe('check-layers', () => {
         assert.match(checkLayers(root)[0]!, /an index\.ts holds only re-exports\. Move `export const helper = 1`/)
     })
 
+    test('a test in src/ is a problem: tests live in tests/', () => {
+        const root = makeRepository({ 'src/db/pool.test.ts': "import { test } from 'node:test'\n" })
+        assert.deepEqual(checkLayers(root), [
+            'src/db/pool.test.ts: tests live in tests/, not src/. Move it to tests/db/pool.test.ts; src/ holds only what the package ships.',
+        ])
+    })
+
     test('module-level mutable state fails outside the allowed file', () => {
         const root = makeRepository({
             'src/db/pool.ts': 'let current = null\nexport const pools = new Map()\nexport const names = ["a"]\n',
