@@ -37,6 +37,7 @@ export function testDatabaseDriver(name: string, options: DatabaseConformanceOpt
         const reported: unknown[] = []
 
         const app: ScopeApplication = {
+            environment: 'testing',
             clock: systemClock,
             timeZone: 'UTC',
             resolve: <T>(key: unknown) => {

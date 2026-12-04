@@ -144,6 +144,7 @@ export function testQueryBuilder(name: string, options: DatabaseConformanceOptio
         clock.freeze(frozenAt)
 
         const app: ScopeApplication = {
+            environment: 'testing',
             clock,
             timeZone,
             resolve: <T>(key: unknown) => {

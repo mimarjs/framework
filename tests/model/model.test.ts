@@ -2,6 +2,7 @@
 // without a row, and each boot check with its message. Reading and writing are in the model conformance suite.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import util from 'node:util'
 import {
     belongsTo,
     belongsToMany,
@@ -16,6 +17,10 @@ import {
     type RuntimeModel,
     relationsOf,
 } from '../../src/model/index.ts'
+import { infoOf } from '../../src/model/model.ts'
+import { hydrateRow } from '../../src/model/query.ts'
+import { openScope } from '../../src/scope/index.ts'
+import { systemClock } from '../../src/support/index.ts'
 
 const check = (...models: unknown[]) =>
     checkModels(models.map((model, index) => ({ model: model as RuntimeModel, source: `app/models/${index}.ts` })))
@@ -152,6 +157,27 @@ describe('model declarations', () => {
             message: `Model('posts') declares two properties for the column "title" of "posts": title and heading. Give one of them another column with .named('…').`,
         })
         assert.throws(() => new Post(), ModelDefinitionError)
+    })
+})
+
+describe('rows', () => {
+    test('rows are wrapped to catch unloaded relationships in local and testing, and left alone in production', () => {
+        const read = (environment: string) =>
+            openScope(
+                { environment, clock: systemClock, timeZone: 'UTC', resolve: () => assert.fail('not used'), report: () => {} },
+                'test',
+            ).run(() => hydrateRow(infoOf(Post as unknown as RuntimeModel), { id: 1, user_id: 2, title: 'Hello' }, true, undefined))
+        for (const environment of ['local', 'testing']) {
+            const row = read(environment) as Record<string, unknown>
+            assert.throws(() => row.user, {
+                message: "Post.user was read but not loaded. Add .with('user') to the query, or call post.load('user').",
+            })
+            assert.equal(row.title, 'Hello')
+            assert.ok(row instanceof Post)
+        }
+        const production = read('production') as Record<string, unknown>
+        assert.equal(production.user, undefined)
+        assert.ok(!util.types.isProxy(production), 'no wrapper, and no cost, in production')
     })
 })
 

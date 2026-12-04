@@ -3,7 +3,7 @@
 // name and the model narrows them to its own.
 import type { CompiledSql, FullTextOptions, LikeOptions, Operator, Sql, Subqueryable } from '../db/index.ts'
 import type { Columns, CreateValues, NumericColumn, ReadValue, Row, UpdateValues } from './columns.ts'
-import type { Relation } from './relations.ts'
+import type { BelongsToMany, Relation } from './relations.ts'
 
 /** The static side of any model class. */
 export interface AnyModel {
@@ -28,6 +28,73 @@ export type JsonPath<M extends AnyModel> = ColumnName<M> | `${ColumnName<M>}->${
 export type Expression = Sql | Subqueryable
 
 type Falsy = false | 0 | 0n | '' | null | undefined
+
+// ── relationships ────────────────────────────────────────────────────────────────────────────────────────────────────
+// Everything here starts from a row type `I`, so that a row's own methods can use it through `this`.
+
+/** The relationships a row's class declares: the type its `relations()` returns. */
+type RelationsOf<I> = I extends { relations(): infer R } ? R : {}
+
+/** The names of a row's relationships. A model that declares none has none (not every string). */
+export type RelationName<I> = string extends keyof RelationsOf<I> ? never : Extract<keyof RelationsOf<I>, string>
+
+type RelationDef<I, N extends string> = N extends keyof RelationsOf<I> ? RelationsOf<I>[N] : never
+
+/** The model class a relationship points at. */
+export type RelatedModel<I, N extends string> =
+    RelationDef<I, N> extends { readonly related: () => infer R } ? (R extends AnyModel ? R : never) : never
+
+type RelatedRow<I, N extends string> = InstanceType<RelatedModel<I, N>>
+
+/** Whether a `belongsTo` can find no row: its foreign key (`<name>Id` unless named) is nullable, or unknown. */
+type ForeignKeyIsNullable<I, N extends string, FK> = (FK extends string ? FK : `${N}Id`) extends infer Key
+    ? Key extends keyof I
+        ? null extends I[Key]
+            ? true
+            : false
+        : true
+    : true
+
+type PivotOf<D> =
+    D extends BelongsToMany<unknown, infer P> ? ([P] extends [never] ? {} : { readonly pivot: { readonly [K in P]: unknown } }) : {}
+
+/** What a loaded relationship holds, `Item` being one related row as it was loaded. */
+export type RelationValue<I, N extends string, Item> =
+    RelationDef<I, N> extends { readonly kind: 'belongsTo'; readonly foreignKey: infer FK }
+        ? ForeignKeyIsNullable<I, N, FK> extends true
+            ? Item | null
+            : Item
+        : RelationDef<I, N> extends { readonly kind: 'hasOne' }
+          ? Item | null
+          : RelationDef<I, N> extends { readonly kind: 'hasMany' }
+            ? Item[]
+            : RelationDef<I, N> extends { readonly kind: 'belongsToMany' }
+              ? (Item & PivotOf<RelationDef<I, N>>)[]
+              : never
+
+type Path2<I> = { [K in RelationName<I>]: `${K}.${RelationName<RelatedRow<I, K>>}` }[RelationName<I>]
+type Path3<I> = { [K in RelationName<I>]: `${K}.${Path2<RelatedRow<I, K>>}` }[RelationName<I>]
+
+/** A relationship, or a path through them: `'user'`, `'comments.user'`, at most three deep. */
+export type RelationPath<I> = RelationName<I> | Path2<I> | Path3<I>
+
+type LoadPath<I, P extends string> = P extends `${infer Head}.${infer Tail}`
+    ? { readonly [K in Head]: RelationValue<I, Head, RelatedRow<I, Head> & LoadedRelations<RelatedRow<I, Head>, Tail>> }
+    : { readonly [K in P]: RelationValue<I, P, RelatedRow<I, P>> }
+
+type UnionToIntersection<U> = (U extends unknown ? (x: U) => void : never) extends (x: infer I) => void ? I : never
+
+/** The relationships of the paths `P`, as loaded onto a row of type `I`. */
+export type LoadedRelations<I, P extends string> = UnionToIntersection<P extends unknown ? LoadPath<I, P> : never>
+
+/**
+ * A row with relationships loaded: `Loaded<Post, 'user' | 'comments.user'>` is a `Post` whose `user` and `comments`
+ * (each with its `user`) can be read. For a function that needs them: `(post: Loaded<Post, 'user'>) => post.user.name`.
+ */
+export type Loaded<I, P extends RelationPath<I>> = I & LoadedRelations<I, P>
+
+/** A constraint on a relationship's query, as `with()` and `load()` take it. `Q` is the row type it returns. */
+type Constraint<I, K extends string, Q> = (query: Query<RelatedModel<I, K>>) => Query<RelatedModel<I, K>, Q>
 
 /**
  * A query on a model's table: `Post.query().where('votes', '>', 100).latest().get()`. The builder of `db.table()`, with
@@ -135,6 +202,15 @@ export interface Query<M extends AnyModel, R = InstanceType<M>> extends Subquery
     skipLocked(): this
     noWait(): this
 
+    // ── relationships ──
+    /** Loads relationships with the rows, one query each: `with('user', 'comments.user')`. They join the result type. */
+    with<P extends RelationPath<InstanceType<M>>>(...paths: P[]): Query<M, R & LoadedRelations<InstanceType<M>, P>>
+    /** Loads one relationship with its query constrained: `with('comments', (comments) => comments.where('approved', true))`. */
+    with<K extends RelationName<InstanceType<M>>, Q>(
+        name: K,
+        constrain: Constraint<InstanceType<M>, K, Q>,
+    ): Query<M, R & { readonly [N in K]: RelationValue<InstanceType<M>, K, Q> }>
+
     // ── composing ──
     when<V>(value: V, then: (query: this, value: Exclude<V, Falsy>) => this, otherwise?: (query: this, value: V) => this): this
     /** Applies a scope, a function of the query: `scope(published)`, `scope(byAuthor, user.id)`. */
@@ -207,8 +283,17 @@ export interface ModelInstance<C extends Columns> {
     /** `votes = votes + by` in the database; the new value is read back into this row. */
     increment(column: NumericColumn<C>, by?: number | bigint): Promise<this>
     decrement(column: NumericColumn<C>, by?: number | bigint): Promise<this>
-    /** Reads the row again into this object. */
+    /** Reads the row again into this object, and the relationships loaded on it. */
     refresh(): Promise<this>
+    /**
+     * Loads relationships onto this row and returns it, typed with them: `const post2 = await post.load('tags')`. The
+     * row itself gains them too, but its variable keeps its type: read them through the returned value.
+     */
+    load<P extends RelationPath<this>>(...paths: P[]): Promise<this & LoadedRelations<this, P>>
+    load<K extends RelationName<this>, Q>(
+        name: K,
+        constrain: Constraint<this, K, Q>,
+    ): Promise<this & { readonly [N in K]: RelationValue<this, K, Q> }>
     /** The columns, without hidden ones. */
     toJSON(): Record<string, unknown>
 }
@@ -239,6 +324,12 @@ export interface ModelStatics<T extends string, C extends Columns> {
     findMany<M extends AnyModel>(this: M, ids: readonly (number | string | bigint)[]): Promise<InstanceType<M>[]>
     /** Every row. For small tables only. */
     all<M extends AnyModel>(this: M): Promise<InstanceType<M>[]>
+    /** Loads relationships onto rows already read, one query per relationship: `Post.loadMany(posts, 'user')`. */
+    loadMany<M extends AnyModel, T extends InstanceType<M>, P extends RelationPath<T>>(
+        this: M,
+        rows: readonly T[],
+        ...paths: P[]
+    ): Promise<(T & LoadedRelations<T, P>)[]>
     /** Inserts a row and returns it. Columns with a database default are read back. */
     create<M extends AnyModel>(this: M, values: CreateValues<M['columns']>): Promise<InstanceType<M>>
     /** Deletes rows by key, one at a time so that hooks run. Returns the number deleted. */

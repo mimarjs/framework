@@ -20,11 +20,18 @@ export {
     type WriteValue,
 } from './columns.ts'
 export { type ColumnDescription, describeModel, type ModelDescription, type RelationDescription } from './describe.ts'
-export { InvalidModelValueError, ModelDefinitionError, ModelNotFoundError, UnknownModelColumnError } from './errors.ts'
+export {
+    InvalidModelValueError,
+    ModelDefinitionError,
+    ModelNotFoundError,
+    RelationNotLoadedError,
+    UnknownModelColumnError,
+    UnknownRelationError,
+} from './errors.ts'
 export { type BelongsToKeys, type BelongsToManyKeys, type HasKeys, type RelationKeys, relationKeys } from './keys.ts'
 export { type ColumnMeta, type ModelMeta, readModelValue } from './meta.ts'
 export { displayName, isModel, Model, ModelBase, type RuntimeModel, relationsOf } from './model.ts'
-export { ModelQuery, type ModelSource, type QueryModel } from './query.ts'
+export { type LoadNode, ModelQuery, type ModelSource, type QueryModel, type ResolvedRelation } from './query.ts'
 export {
     type BelongsTo,
     type BelongsToMany,
@@ -49,11 +56,17 @@ export type {
     ColumnName,
     Expression,
     JsonPath,
+    Loaded,
+    LoadedRelations,
     ModelClass,
     ModelHooks,
     ModelInstance,
     ModelStatics,
     NumericColumnName,
     Query,
+    RelatedModel,
+    RelationName,
+    RelationPath,
+    RelationValue,
     ValueOf,
 } from './types.ts'

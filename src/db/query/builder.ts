@@ -50,6 +50,12 @@ export interface QuerySource<T> {
     column?(name: string): string
     /** A result row as the builder returns it (models make instances). `state` is the query that read it. */
     hydrate?(row: Row, state: QueryState): T
+    /**
+     * Runs on the rows of each read once they are hydrated, before they are returned: a model loads relationships here.
+     * Reads that return rows call it (`get`, `first`, `sole`, `find`, a page of `chunk`, `chunkById` or `lazyById`), with
+     * every row they read at once; `cursor()`, which reads one row at a time, does not.
+     */
+    complete?(rows: readonly T[]): Promise<void>
     /** The primary key, for `find()`, `insertGetId()` and `chunkById()`. Default `id`. */
     readonly key?: string
 }
@@ -883,19 +889,26 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
         return this.#source.hydrate === undefined ? (row as T) : this.#source.hydrate(row, this.#state)
     }
 
+    /** Rows as the builder returns them: hydrated, then completed by the source. */
+    async #finish(rows: readonly Row[]): Promise<T[]> {
+        const hydrated = rows.map((row) => this.#hydrate(row))
+        if (this.#source.complete !== undefined && hydrated.length > 0) await this.#source.complete(hydrated)
+        return hydrated
+    }
+
     async #rows(helper: string): Promise<Row[]> {
         return (await this.#run(helper, (grammar) => grammar.compileSelect(this.#state))).rows
     }
 
     /** Every matching row. Always an array. */
     async get(): Promise<T[]> {
-        return (await this.#rows('get()')).map((row) => this.#hydrate(row))
+        return this.#finish(await this.#rows('get()'))
     }
 
     /** The first matching row, or null. */
     async first(): Promise<T | null> {
-        const [row] = await this.limit(1).#rows('first()')
-        return row === undefined ? null : this.#hydrate(row)
+        const [row] = await this.#finish(await this.limit(1).#rows('first()'))
+        return row ?? null
     }
 
     /** The first matching row; RecordNotFoundError (404) when there is none. */
@@ -910,7 +923,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
         const [row, other] = await this.limit(2).#rows('sole()')
         if (row === undefined) throw new RecordNotFoundError(this.#table())
         if (other !== undefined) throw new MultipleRecordsFoundError(this.#table())
-        return this.#hydrate(row)
+        return (await this.#finish([row]))[0]!
     }
 
     /** The row with this primary key, or null. */
@@ -1154,13 +1167,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
         let page = 0
         for await (const rows of this.#pagesById('chunkById()', size, column)) {
             page++
-            if (
-                (await callback(
-                    rows.map((row) => this.#hydrate(row)),
-                    page,
-                )) === false
-            )
-                return false
+            if ((await callback(await this.#finish(rows), page)) === false) return false
         }
         return true
     }
@@ -1168,7 +1175,7 @@ export class QueryBuilder<T extends object = Row> implements Subqueryable {
     /** Each row, read a page at a time by the primary key. */
     async *lazyById(size = 1000, column?: string): AsyncGenerator<T> {
         for await (const rows of this.#pagesById('lazyById()', size, column)) {
-            for (const row of rows) yield this.#hydrate(row)
+            for (const row of await this.#finish(rows)) yield row
         }
     }
 

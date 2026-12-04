@@ -1,8 +1,18 @@
 // What the compiler accepts and refuses for models: rows typed from the column declarations, circular models,
-// relationships absent from the row until loaded, column names and values checked in queries and writes, read-only
-// columns, writes on the row typed through `this`, hooks typed by their model.
+// relationships absent from the row until loaded and present once loaded, column names and values checked in queries
+// and writes, read-only columns, writes on the row typed through `this`, hooks typed by their model.
 import { Password, type PasswordHash } from '../../src/hash/index.ts'
-import { belongsTo, belongsToMany, column, hasMany, Model, type ModelHooks, type Query } from '../../src/model/index.ts'
+import {
+    belongsTo,
+    belongsToMany,
+    column,
+    hasMany,
+    hasOne,
+    type Loaded,
+    Model,
+    type ModelHooks,
+    type Query,
+} from '../../src/model/index.ts'
 import { assertTrue, assertType, type Equal } from '../../src/support/index.ts'
 
 // Circular on purpose: User → Post → User.
@@ -19,6 +29,8 @@ class User extends Model('users', {
         return {
             posts: hasMany(() => Post),
             comments: hasMany(() => Comment),
+            latestPost: hasOne(() => Post, { ofMany: 'latest' }),
+            roles: belongsToMany(() => Role, { pivot: { columns: ['expires_at'], timestamps: true } }),
         }
     }
 
@@ -92,6 +104,8 @@ class Tag extends Model('tags', {
         return { posts: belongsToMany(() => Post) }
     }
 }
+
+class Role extends Model('roles', { id: column.id(), name: column.string() }) {}
 
 export const published = (query: Query<typeof Post>) => query.whereNotNull('publishedAt')
 export const byAuthor = (query: Query<typeof Post>, userId: number) => query.where('userId', userId)
@@ -251,4 +265,93 @@ export function hooks() {
         }
     }
     void Note
+}
+
+export async function loading(post: Post, posts: Post[]) {
+    // `with` adds the relationships to the result type; the rest stay absent.
+    const loaded = await Post.query().with('user', 'comments').firstOrFail()
+    assertType<User>(loaded.user)
+    assertType<Comment[]>(loaded.comments)
+    assertType<boolean>(loaded.user.isAdmin())
+    assertType<boolean>(loaded.isPublished())
+    // @ts-expect-error — tags was not loaded
+    loaded.tags
+    // A nullable foreign key gives a nullable relationship; a named foreign key is honoured.
+    const withEditor = await Post.query().with('editor', 'reviewer').firstOrFail()
+    assertTrue<Equal<typeof withEditor.editor, User | null>>()
+    assertTrue<Equal<typeof withEditor.reviewer, User | null>>()
+    // hasOne is nullable, ofMany included.
+    const user = await User.query().with('latestPost').firstOrFail()
+    assertTrue<Equal<typeof user.latestPost, Post | null>>()
+
+    // Paths, up to three deep.
+    const nested = await Post.query().with('comments.user', 'user').get()
+    assertType<string>(nested[0]!.comments[0]!.user.name)
+    assertType<string>(nested[0]!.user.email)
+    // @ts-expect-error — comments.post was not loaded
+    nested[0]!.comments[0]!.post
+    const deep = await Post.query().with('comments.user.posts').firstOrFail()
+    assertType<Post[]>(deep.comments[0]!.user.posts)
+    // @ts-expect-error — four deep: load deeper ones in a callback
+    Post.query().with('comments.user.posts.user')
+    // @ts-expect-error — no such relationship
+    Post.query().with('coments')
+    // @ts-expect-error — no such nested relationship
+    Post.query().with('comments.author')
+    // @ts-expect-error — a model that declares no relationships has none
+    Role.query().with('users')
+
+    // A constraint on the related query; what it loads in turn is in the type.
+    const constrained = await Post.query()
+        .with('comments', (comments) => comments.where('approved', true).latest('id'))
+        .firstOrFail()
+    assertType<Comment[]>(constrained.comments)
+    const callback = await Post.query()
+        .with('comments', (comments) => comments.with('user.posts'))
+        .firstOrFail()
+    assertType<Post[]>(callback.comments[0]!.user.posts)
+    // @ts-expect-error — the constraint's query is the related model's: unknown column
+    Post.query().with('comments', (comments) => comments.where('aproved', true))
+    // @ts-expect-error — one relationship is constrained, not a path
+    Post.query().with('comments.user', (users) => users)
+
+    // Pivot columns, when asked for, are on each row's `pivot`.
+    const withRoles = await User.query().with('roles').firstOrFail()
+    assertType<unknown>(withRoles.roles[0]!.pivot.expires_at)
+    assertType<unknown>(withRoles.roles[0]!.pivot.created_at)
+    // @ts-expect-error — tags declares no pivot columns
+    loaded.load('tags').then((row) => row.tags[0]!.pivot)
+
+    // A row writes keep what it has loaded.
+    const updated = await loaded.update({ title: 'New title' })
+    assertType<User>(updated.user)
+    assertType<Comment[]>(updated.comments)
+    assertType<User>((await loaded.refresh()).user)
+
+    // `load` adds relationships to a row already read, through `this`.
+    const later = await post.load('tags')
+    assertType<Tag[]>(later.tags)
+    const more = await loaded.load('tags', 'comments.user')
+    assertType<User>(more.user)
+    assertType<Tag[]>(more.tags)
+    assertType<string>(more.comments[0]!.user.name)
+    const approved = await post.load('comments', (comments) => comments.where('approved', true))
+    assertType<Comment[]>(approved.comments)
+    // @ts-expect-error — no such relationship
+    await post.load('coments')
+    const inFunction = (row: Post) => row.load('user')
+    assertType<Promise<Post & { readonly user: User }>>(inFunction(post))
+
+    // `loadMany` loads onto rows already read.
+    const many = await Post.loadMany(posts, 'user', 'tags')
+    assertType<User>(many[0]!.user)
+    assertType<Tag[]>(many[0]!.tags)
+    // @ts-expect-error — no such relationship
+    await Post.loadMany(posts, 'coments')
+
+    // A function says which relationships it needs; `Loaded` spells a long list.
+    const byline = (row: Loaded<Post, 'user' | 'comments.user'>) => `${row.title} by ${row.user.name}, ${row.comments[0]?.user.name}`
+    byline(await Post.query().with('user', 'comments.user').firstOrFail())
+    // @ts-expect-error — comments were loaded without their users
+    byline(loaded)
 }

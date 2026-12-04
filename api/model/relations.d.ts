@@ -67,15 +67,19 @@ export interface HasMany<R> {
         readonly scope?: RelationScope;
     };
 }
-export interface BelongsToMany<R> {
+declare const pivotColumns: unique symbol;
+/** `P`: the pivot columns read onto each related row's `pivot`. */
+export interface BelongsToMany<R, P extends string = never> {
     readonly kind: 'belongsToMany';
     readonly related: () => R;
     readonly options: BelongsToManyOptions & {
         readonly scope?: RelationScope;
     };
+    /** The pivot columns, for the type checker only; never set. */
+    readonly [pivotColumns]?: P;
 }
 /** Any relationship declaration. */
-export type Relation = BelongsTo<any, any> | HasOne<any> | HasMany<any> | BelongsToMany<any>;
+export type Relation = BelongsTo<any, any> | HasOne<any> | HasMany<any> | BelongsToMany<any, any>;
 export type RelationKind = Relation['kind'];
 /** The model this row belongs to: `user: belongsTo(() => User)` reads `userId` on this model. */
 export declare function belongsTo<R extends ModelRef>(related: () => R, options?: {
@@ -94,10 +98,17 @@ export declare function hasOne<R extends ModelRef>(related: () => R, options?: H
 export declare function hasMany<R extends ModelRef>(related: () => R, options?: HasOptions & {
     readonly scope?: RelationScope;
 }): HasMany<R>;
-/** Rows joined through a pivot table: `tags: belongsToMany(() => Tag)` uses `posts_tags`. */
-export declare function belongsToMany<R extends ModelRef>(related: () => R, options?: BelongsToManyOptions & {
+/**
+ * Rows joined through a pivot table: `tags: belongsToMany(() => Tag)` uses `posts_tags`. Pivot columns named in
+ * `pivot.columns` (and `created_at`, `updated_at` with `pivot.timestamps`) are read onto each row's `pivot`.
+ */
+export declare function belongsToMany<R extends ModelRef, const C extends string = never, T extends boolean = false>(related: () => R, options?: {
+    readonly pivot?: Omit<PivotOptions, 'columns' | 'timestamps'> & {
+        readonly columns?: readonly C[];
+        readonly timestamps?: T;
+    };
     readonly scope?: RelationScope;
-}): BelongsToMany<R>;
+}): BelongsToMany<R, C | (T extends true ? 'created_at' | 'updated_at' : never)>;
 /** Whether a value is a relationship declaration. */
 export declare function isRelation(value: unknown): value is Relation;
 export {};

@@ -6,6 +6,8 @@ export type ScopeKind = 'request' | 'command' | 'job' | 'listener' | 'schedule' 
  * foundation see only this.
  */
 export interface ScopeApplication {
+    /** APP_ENV: `local`, `testing`, `production`, … Development aids (checks that cost time) run in `local` and `testing`. */
+    readonly environment: string;
     readonly clock: Clock;
     /** The default zone for `today()` and display helpers (APP_TIMEZONE). Storage is always UTC. */
     readonly timeZone: string;

@@ -42,6 +42,8 @@ export declare class ModelBase {
     static findOrFail(this: RuntimeModel, id: unknown): Promise<object>;
     static findMany(this: RuntimeModel, ids: readonly unknown[]): Promise<object[]>;
     static all(this: RuntimeModel): Promise<object[]>;
+    /** Loads relationships onto rows already read, one query per relationship: `Post.loadMany(posts, 'user')`. */
+    static loadMany(this: RuntimeModel, rows: readonly object[], ...args: unknown[]): Promise<object[]>;
     static create(this: RuntimeModel, values: unknown): Promise<object>;
     static destroy(this: RuntimeModel, ids: readonly unknown[]): Promise<number>;
     static firstOrCreate(this: RuntimeModel, attributes: unknown, values?: unknown): Promise<[object, boolean]>;
@@ -54,6 +56,8 @@ export declare class ModelBase {
     increment(column: unknown, by?: number | bigint): Promise<this>;
     decrement(column: unknown, by?: number | bigint): Promise<this>;
     refresh(): Promise<this>;
+    /** Loads relationships onto this row and returns it: `post.load('tags', 'comments.user')`. */
+    load(...args: unknown[]): Promise<this>;
     toJSON(): Record<string, unknown>;
 }
 /**

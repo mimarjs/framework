@@ -11,9 +11,26 @@ import type { JsonValue } from '../support/index.ts'
 import { ulid, uuid } from '../str/index.ts'
 import { now } from '../time/index.ts'
 import { type ColumnKind, type Columns, isColumn } from './columns.ts'
-import { InvalidModelValueError, ModelDefinitionError, ModelNotFoundError, UnknownModelColumnError } from './errors.ts'
+import {
+    InvalidModelValueError,
+    ModelDefinitionError,
+    ModelNotFoundError,
+    UnknownModelColumnError,
+    UnknownRelationError,
+} from './errors.ts'
+import { relationKeys } from './keys.ts'
+import { loadRelations, loadsKey } from './loading.ts'
 import { type ColumnMeta, describeColumns, type ModelMeta, readModelValue } from './meta.ts'
-import { baseQuery, connectionKey, ModelQuery, type QueryModel } from './query.ts'
+import {
+    baseQuery,
+    connectionKey,
+    guardRow,
+    type LoadNode,
+    ModelQuery,
+    parseLoads,
+    type QueryModel,
+    type ResolvedRelation,
+} from './query.ts'
 import { isRelation, type Relation } from './relations.ts'
 import type { ModelClass } from './types.ts'
 
@@ -86,6 +103,8 @@ export function infoOf(model: RuntimeModel): QueryModel {
     const own = model as unknown as { [infoKey]?: QueryModel }
     if (Object.hasOwn(model, infoKey)) return own[infoKey]!
     const meta = metaOf(model)
+    const resolved = new Map<string, ResolvedRelation>()
+    let names: readonly string[] | undefined
     const info: QueryModel = Object.freeze({
         table: meta.table,
         get primaryKey() {
@@ -99,9 +118,37 @@ export function infoOf(model: RuntimeModel): QueryModel {
             stamp(info, prepared, false)
             return prepared.stored
         },
+        get relationNames() {
+            names ??= Object.freeze(Object.keys(relationsOf(model)))
+            return names
+        },
+        relation: (name: string) => resolveRelation(model, info, resolved, name),
+        load: (rows: readonly object[], nodes: readonly LoadNode[], connection: string | undefined) =>
+            loadRelations(info, rows, nodes, connection),
     })
     Object.defineProperty(model, infoKey, { value: info })
     return info
+}
+
+/** A relationship of the model with its related model and keys, resolved on first use and kept. */
+function resolveRelation(model: RuntimeModel, info: QueryModel, resolved: Map<string, ResolvedRelation>, name: string): ResolvedRelation {
+    const known = resolved.get(name)
+    if (known !== undefined) return known
+    const relations = relationsOf(model)
+    const relation = Object.hasOwn(relations, name) ? relations[name] : undefined
+    if (relation === undefined) throw new UnknownRelationError(info.displayName, name, Object.keys(relations))
+    const related = relation.related() as unknown as RuntimeModel
+    if (!isModel(related)) {
+        throw new ModelDefinitionError(`${info.displayName}.relations() declares ${name}, and its function does not return a model class.`)
+    }
+    const entry: ResolvedRelation = Object.freeze({
+        name,
+        relation,
+        related: infoOf(related),
+        keys: relationKeys(model, name, relation, related),
+    })
+    resolved.set(name, entry)
+    return entry
 }
 
 /** Whether a value is a model class: one made by Model(), or a class extending it. */
@@ -255,7 +302,7 @@ function rowFrom(model: RuntimeModel, info: QueryModel, values: Values, connecti
         if (column.property in values) row[column.property] = values[column.property]
     }
     if (connection !== undefined) Object.defineProperty(row, connectionKey, { value: connection })
-    return row
+    return guardRow(info, row)
 }
 
 /** Inserts prepared values and returns the row, with its key and the columns the database filled. */
@@ -380,6 +427,27 @@ export class ModelBase {
         return ModelQuery.for(infoOf(this), undefined).get()
     }
 
+    /** Loads relationships onto rows already read, one query per relationship: `Post.loadMany(posts, 'user')`. */
+    static async loadMany(this: RuntimeModel, rows: readonly object[], ...args: unknown[]): Promise<object[]> {
+        const info = infoOf(this)
+        if (!Array.isArray(rows) || rows.some((row) => !(row instanceof this))) {
+            throw new InvalidModelValueError(
+                `${info.displayName}.loadMany() takes an array of ${info.displayName} rows, then the relationships.`,
+            )
+        }
+        const nodes = parseLoads(info, 'loadMany()', args)
+        // Rows read from different connections load from their own.
+        const byConnection = new Map<string | undefined, object[]>()
+        for (const row of rows) {
+            const connection = (row as { [connectionKey]?: string })[connectionKey]
+            const group = byConnection.get(connection)
+            if (group === undefined) byConnection.set(connection, [row])
+            else group.push(row)
+        }
+        for (const [connection, group] of byConnection) await info.load(group, nodes, connection)
+        return rows as object[]
+    }
+
     // ── statics: writing ─────────────────────────────────────────────────────────────────────────────────────────────
 
     static create(this: RuntimeModel, values: unknown): Promise<object> {
@@ -496,6 +564,16 @@ export class ModelBase {
         for (const column of info.meta.columns) {
             if (column.property in fresh) values[column.property] = fresh[column.property]
         }
+        const loads = (this as { [loadsKey]?: readonly LoadNode[] })[loadsKey]
+        if (loads !== undefined) await info.load([this], loads, connection)
+        return this
+    }
+
+    /** Loads relationships onto this row and returns it: `post.load('tags', 'comments.user')`. */
+    async load(...args: unknown[]): Promise<this> {
+        const model = this.constructor as unknown as RuntimeModel
+        const info = infoOf(model)
+        await info.load([this], parseLoads(info, 'load()', args), (this as { [connectionKey]?: string })[connectionKey])
         return this
     }
 

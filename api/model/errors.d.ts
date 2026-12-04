@@ -19,3 +19,14 @@ export declare class InvalidModelValueError extends MimarError {
 export declare class ModelDefinitionError extends MimarError {
     constructor(message: string);
 }
+/** A relationship name the model does not declare: `with('coments')`. */
+export declare class UnknownRelationError extends MimarError {
+    constructor(model: string, name: string, relations: readonly string[]);
+}
+/**
+ * A relationship read on a row that did not load it. Thrown in `local` and `testing` only, where rows are wrapped to
+ * catch it; in production the property is undefined.
+ */
+export declare class RelationNotLoadedError extends MimarError {
+    constructor(model: string, name: string, variable: string);
+}

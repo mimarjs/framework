@@ -72,15 +72,20 @@ export interface HasMany<R> {
     readonly options: HasOptions & { readonly scope?: RelationScope }
 }
 
-export interface BelongsToMany<R> {
+declare const pivotColumns: unique symbol
+
+/** `P`: the pivot columns read onto each related row's `pivot`. */
+export interface BelongsToMany<R, P extends string = never> {
     readonly kind: 'belongsToMany'
     readonly related: () => R
     readonly options: BelongsToManyOptions & { readonly scope?: RelationScope }
+    /** The pivot columns, for the type checker only; never set. */
+    readonly [pivotColumns]?: P
 }
 
 /** Any relationship declaration. */
 // biome-ignore lint/suspicious/noExplicitAny: the widest declaration; each model's own relations keep their types
-export type Relation = BelongsTo<any, any> | HasOne<any> | HasMany<any> | BelongsToMany<any>
+export type Relation = BelongsTo<any, any> | HasOne<any> | HasMany<any> | BelongsToMany<any, any>
 
 export type RelationKind = Relation['kind']
 
@@ -109,11 +114,17 @@ export function hasMany<R extends ModelRef>(related: () => R, options: HasOption
     return Object.freeze({ kind: 'hasMany', related, options: Object.freeze({ ...options }) })
 }
 
-/** Rows joined through a pivot table: `tags: belongsToMany(() => Tag)` uses `posts_tags`. */
-export function belongsToMany<R extends ModelRef>(
+/**
+ * Rows joined through a pivot table: `tags: belongsToMany(() => Tag)` uses `posts_tags`. Pivot columns named in
+ * `pivot.columns` (and `created_at`, `updated_at` with `pivot.timestamps`) are read onto each row's `pivot`.
+ */
+export function belongsToMany<R extends ModelRef, const C extends string = never, T extends boolean = false>(
     related: () => R,
-    options: BelongsToManyOptions & { readonly scope?: RelationScope } = {},
-): BelongsToMany<R> {
+    options: {
+        readonly pivot?: Omit<PivotOptions, 'columns' | 'timestamps'> & { readonly columns?: readonly C[]; readonly timestamps?: T }
+        readonly scope?: RelationScope
+    } = {},
+): BelongsToMany<R, C | (T extends true ? 'created_at' | 'updated_at' : never)> {
     return Object.freeze({
         kind: 'belongsToMany',
         related,

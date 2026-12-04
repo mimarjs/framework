@@ -69,6 +69,7 @@ function setup(fake = fakeDriver(), config: Partial<DatabaseConfig> = {}, debug 
     const reported: unknown[] = []
     const app: ScopeApplication = {
         clock: systemClock,
+        environment: 'testing',
         timeZone: 'UTC',
         resolve: (() => manager) as never,
         report: (error) => void reported.push(error),

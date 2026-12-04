@@ -38,7 +38,7 @@ function setup(values: Record<string, string> = {}) {
     })
     const container = new Container()
     container.instance(LogManager, manager)
-    const app = { clock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }
+    const app = { environment: 'testing', clock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }
     return { memory, manager, app, clock }
 }
 

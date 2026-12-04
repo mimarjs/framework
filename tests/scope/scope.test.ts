@@ -13,6 +13,7 @@ function application(name = 'app'): ScopeApplication & { name: string; reported:
         name,
         reported,
         clock: systemClock,
+        environment: 'testing',
         timeZone: 'UTC',
         resolve: () => {
             throw new Error('not used')

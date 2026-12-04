@@ -40,3 +40,30 @@ export class ModelDefinitionError extends MimarError {
         super('E_INVALID_MODEL', message)
     }
 }
+
+/** A relationship name the model does not declare: `with('coments')`. */
+export class UnknownRelationError extends MimarError {
+    constructor(model: string, name: string, relations: readonly string[]) {
+        super(
+            'E_UNKNOWN_RELATION',
+            relations.length === 0
+                ? `${model} has no relationship "${name}": it declares none. Declare them in relations(): override relations() { return { user: belongsTo(() => User) } }`
+                : `${model} has no relationship "${name}". Its relationships are: ${relations.join(', ')}.`,
+            { context: { model, relation: name } },
+        )
+    }
+}
+
+/**
+ * A relationship read on a row that did not load it. Thrown in `local` and `testing` only, where rows are wrapped to
+ * catch it; in production the property is undefined.
+ */
+export class RelationNotLoadedError extends MimarError {
+    constructor(model: string, name: string, variable: string) {
+        super(
+            'E_RELATION_NOT_LOADED',
+            `${model}.${name} was read but not loaded. Add .with('${name}') to the query, or call ${variable}.load('${name}').`,
+            { context: { model, relation: name } },
+        )
+    }
+}

@@ -18,6 +18,12 @@ export interface QuerySource<T> {
     column?(name: string): string;
     /** A result row as the builder returns it (models make instances). `state` is the query that read it. */
     hydrate?(row: Row, state: QueryState): T;
+    /**
+     * Runs on the rows of each read once they are hydrated, before they are returned: a model loads relationships here.
+     * Reads that return rows call it (`get`, `first`, `sole`, `find`, a page of `chunk`, `chunkById` or `lazyById`), with
+     * every row they read at once; `cursor()`, which reads one row at a time, does not.
+     */
+    complete?(rows: readonly T[]): Promise<void>;
     /** The primary key, for `find()`, `insertGetId()` and `chunkById()`. Default `id`. */
     readonly key?: string;
 }

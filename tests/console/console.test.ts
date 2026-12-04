@@ -10,6 +10,7 @@ function application() {
     return {
         reported,
         clock: systemClock,
+        environment: 'testing',
         timeZone: 'UTC',
         resolve: () => assert.fail('not used'),
         report: (error: unknown) => void reported.push(error),

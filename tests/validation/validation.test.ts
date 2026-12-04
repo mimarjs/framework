@@ -320,7 +320,13 @@ describe('through a request', () => {
         const recorder = new RouterRecorder(group, group === 'api' ? '/api' : '')
         routes(recorder)
         const container = new Container()
-        const app = { clock: systemClock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }
+        const app = {
+            environment: 'testing',
+            clock: systemClock,
+            timeZone: 'UTC',
+            resolve: container.resolve.bind(container),
+            report: () => {},
+        }
         const kernel = new HttpKernel({
             app,
             matcher: new RouteTable(recorder.definitions),
@@ -397,7 +403,7 @@ describe('through a request', () => {
 
     test('authenticated lets a signed-in user through', async () => {
         const decision = await openScope(
-            { clock: systemClock, timeZone: 'UTC', resolve: () => assert.fail(), report: () => {} },
+            { environment: 'testing', clock: systemClock, timeZone: 'UTC', resolve: () => assert.fail(), report: () => {} },
             'request',
             { slots: [userSlot.entry({ id: 1 })] },
         ).run(() => authenticated({} as HttpRequest, {}))

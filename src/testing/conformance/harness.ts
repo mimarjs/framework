@@ -51,6 +51,7 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
     const hasher = new Hasher('low')
     const encrypter = Encrypter.fromConfig({ key: generateKey(), previousKeys: [] })
     const applicationOf = (database: DatabaseManager): ScopeApplication => ({
+        environment: 'testing',
         clock,
         timeZone: 'UTC',
         resolve: <T>(key: unknown) => {

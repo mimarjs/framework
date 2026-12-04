@@ -24,6 +24,7 @@ function kernel(routes: (route: Router) => void, options: Partial<KernelOptions>
     const container = new Container()
     const app = {
         clock: systemClock,
+        environment: 'testing',
         timeZone: 'UTC',
         resolve: container.resolve.bind(container),
         report: (error: unknown) => void reported.push(error),

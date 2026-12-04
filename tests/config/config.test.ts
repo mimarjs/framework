@@ -84,7 +84,7 @@ describe('defineConfig and config()', () => {
             ConfigRepository,
             new ConfigRepository(framework, new Map([[services, services.build(createEnv({ STRIPE_KEY: 'sk' }))]])),
         )
-        return { clock: systemClock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }
+        return { environment: 'testing', clock: systemClock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }
     }
 
     test('both forms are recognisable values', () => {

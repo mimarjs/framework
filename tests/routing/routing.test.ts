@@ -195,7 +195,10 @@ describe('URL generation', () => {
         container.instance(Encrypter, new Encrypter(key))
         const clock = new TestClock()
         clock.freeze(Temporal.Instant.from('2026-12-04T12:00:00Z'))
-        return openScope({ clock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }, 'test').run(work)
+        return openScope(
+            { environment: 'testing', clock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} },
+            'test',
+        ).run(work)
     }
 
     const table = compile((route) => {
@@ -276,8 +279,9 @@ describe('URL generation', () => {
         container.instance(Encrypter, new Encrypter(key))
         const clock = new TestClock()
         clock.freeze(Temporal.Instant.from('2026-12-04T12:00:05Z'))
-        openScope({ clock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} }, 'test').run(() =>
-            assert.equal(verifySignedUrl(later), false),
-        )
+        openScope(
+            { environment: 'testing', clock, timeZone: 'UTC', resolve: container.resolve.bind(container), report: () => {} },
+            'test',
+        ).run(() => assert.equal(verifySignedUrl(later), false))
     })
 })

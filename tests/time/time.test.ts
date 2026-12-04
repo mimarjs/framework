@@ -5,6 +5,7 @@ import { ago, duration, fromDate, humanize, milliseconds, now, TestClock, toDate
 
 function application(clock = new TestClock(), timeZone = 'UTC'): ScopeApplication & { clock: TestClock } {
     return {
+        environment: 'testing',
         clock,
         timeZone,
         resolve: () => {

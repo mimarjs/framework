@@ -11,6 +11,7 @@ function application(clock = systemClock as ScopeApplication['clock']): ScopeApp
     return {
         reported,
         clock,
+        environment: 'testing',
         timeZone: 'UTC',
         resolve: () => {
             throw new Error('not used')
