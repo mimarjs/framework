@@ -1,6 +1,7 @@
 // The development error page: what failed, where (the stack with source excerpts), and the request that caused it.
 // Shown only for server errors while APP_DEBUG is true. Everything it prints goes through `html`, so it is escaped.
 import { readFile } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { HttpRequest } from '../http/index.ts'
 import { type Html, html } from '../view/index.ts'
@@ -25,9 +26,9 @@ function framesOf(stack: string, basePath: string): Frame[] {
             } catch {}
         }
         const kind =
-            file.startsWith('node:') || !file.startsWith('/')
+            file.startsWith('node:') || !isAbsolute(file)
                 ? 'node'
-                : file.startsWith(basePath) && !file.includes('/node_modules/')
+                : file.startsWith(basePath) && !/[\\/]node_modules[\\/]/.test(file)
                   ? 'application'
                   : 'framework'
         frames.push({ name: match[1] ?? '(anonymous)', file, line: Number(match[3]), column: Number(match[4]), kind })

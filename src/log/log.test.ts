@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { createEnv } from '../env/index.ts'
 import { frameworkConfig, type LogConfig } from '../config/index.ts'
 import { Container } from '../container/index.ts'
@@ -187,14 +188,15 @@ describe('log', () => {
     })
 
     test('no line is lost when the process dies right after writing', () => {
+        // The script imports by file URL: on Windows an absolute path such as D:\… is not a module specifier.
         const directory = mkdtempSync(join(tmpdir(), 'mimar-crash-'))
         const script = join(directory, 'crash.ts')
         writeFileSync(
             script,
-            `import { LogManager } from ${JSON.stringify(join(import.meta.dirname, 'index.ts'))}
-import { frameworkConfig } from ${JSON.stringify(join(import.meta.dirname, '..', 'config', 'index.ts'))}
-import { createEnv } from ${JSON.stringify(join(import.meta.dirname, '..', 'env', 'index.ts'))}
-import { systemClock } from ${JSON.stringify(join(import.meta.dirname, '..', 'support', 'index.ts'))}
+            `import { LogManager } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)}
+import { frameworkConfig } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'config', 'index.ts')).href)}
+import { createEnv } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'env', 'index.ts')).href)}
+import { systemClock } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'support', 'index.ts')).href)}
 const manager = new LogManager({ config: frameworkConfig(createEnv({})).config.log, basePath: '.', clock: systemClock, colors: false })
 manager.write('error', 'written before the crash')
 throw new Error('boom')

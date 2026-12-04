@@ -56,6 +56,8 @@ function skeleton(): string {
                     noEmit: true,
                     skipLibCheck: true,
                     types: ['node'],
+                    // The framework's own type packages; found by the same path tsc uses for the framework on every platform.
+                    typeRoots: [join(framework, 'node_modules', '@types')],
                 },
                 include: ['app', 'bootstrap', 'routes', 'tests'],
             },
@@ -74,7 +76,6 @@ function skeleton(): string {
     mkdirSync(join(root, 'node_modules'))
     // A junction on Windows, where a directory symlink needs administrator rights; a plain symlink elsewhere.
     symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
-    symlinkSync(join(framework, 'node_modules', '@types'), join(root, 'node_modules', '@types'), 'junction')
     return root
 }
 
