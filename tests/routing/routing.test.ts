@@ -219,6 +219,13 @@ describe('URL generation', () => {
                 slug = 'hello world'
             }
             assert.equal(route(posts.show, { post: new Article() as never }), '/posts/hello%20world')
+            // Without a route key, the model's primary key, which need not be `id`.
+            class Badge {
+                static primaryKey = 'uuid'
+                static routeKey: string | undefined = undefined
+                uuid = '0b1c'
+            }
+            assert.equal(route(posts.show, { post: new Badge() as never }), '/posts/0b1c')
             assert.equal(route(comments.show, { post: 1 }), '/posts/1/comments')
             assert.equal(route(comments.show, { post: 1, comment: 2 }), '/posts/1/comments/2')
             assert.equal(route(files.show, { path: 'a b/c.txt' }), '/files/a%20b/c.txt')

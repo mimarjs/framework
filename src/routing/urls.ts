@@ -7,7 +7,7 @@ import { duration, now } from '../time/index.ts'
 import { parsePath } from './paths.ts'
 import { RouteTable } from './table.ts'
 
-/** A model instance works as its own route key: its `id`, or the column its class names in `static routeKey`. */
+/** A model instance works as its own route key: its primary key, or the column its class names in `static routeKey`. */
 export type RouteKey = string | number | { readonly id: string | number }
 export type Query = Readonly<Record<string, string | number | boolean | null | undefined | readonly (string | number)[]>>
 
@@ -21,8 +21,9 @@ export type RouteArgs<H> =
 function keyOf(value: unknown, name: string, helper: string): string {
     if (typeof value === 'string' || typeof value === 'number') return String(value)
     if (value !== null && typeof value === 'object') {
-        const column = (value.constructor as { routeKey?: unknown }).routeKey
-        const key = (value as Record<string, unknown>)[typeof column === 'string' ? column : 'id']
+        const model = value.constructor as { routeKey?: unknown; primaryKey?: unknown }
+        const column = typeof model.routeKey === 'string' ? model.routeKey : typeof model.primaryKey === 'string' ? model.primaryKey : 'id'
+        const key = (value as Record<string, unknown>)[column]
         if (typeof key === 'string' || typeof key === 'number') return String(key)
     }
     throw new MimarError(

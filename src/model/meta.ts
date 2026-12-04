@@ -50,6 +50,24 @@ export function describeColumns(model: string, table: string, columns: Columns):
     })
 }
 
+/**
+ * Sets a column's value on a row. A hidden column's property is not enumerable, so JSON, `toWire`, spreading, log lines
+ * and `util.inspect` all leave it out, while `row.password` still reads it.
+ */
+export function setColumn(row: object, column: ColumnMeta, value: unknown): void {
+    if (column.options.hidden) Object.defineProperty(row, column.property, { value, writable: true, configurable: true, enumerable: false })
+    else (row as Record<string, unknown>)[column.property] = value
+}
+
+/** Sets values by property on a row of the model; a property that is not a column is set as it is. */
+export function assignColumns(meta: ModelMeta, row: object, values: Readonly<Record<string, unknown>>): void {
+    for (const [property, value] of Object.entries(values)) {
+        const column = meta.byProperty.get(property)
+        if (column === undefined) (row as Record<string, unknown>)[property] = value
+        else setColumn(row, column, value)
+    }
+}
+
 const maxSafe = BigInt(Number.MAX_SAFE_INTEGER)
 
 function integer(model: string, column: ColumnMeta, value: unknown): unknown {

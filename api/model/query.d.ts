@@ -43,6 +43,8 @@ export interface Computed {
 export interface QueryModel {
     readonly table: string;
     readonly primaryKey: string;
+    /** The column `fromRoute()` and `route()` use: the model's `routeKey`, or its primary key. */
+    readonly routeKey: string;
     readonly prototype: object;
     /** `Post`, for messages. */
     readonly displayName: string;
@@ -135,7 +137,6 @@ export declare function mergeLoads(nodes: readonly LoadNode[], added: readonly L
  * or one name and a function that constrains its query. Each name is checked against the models it passes through.
  */
 export declare function parseLoads(model: QueryModel, helper: string, args: readonly unknown[]): LoadNode[];
-/** The runtime query of a model. */
 export declare class ModelQuery extends QueryBuilder<object> {
     #private;
     constructor(source: ModelSource, state?: QueryState);
@@ -176,6 +177,11 @@ export declare class ModelQuery extends QueryBuilder<object> {
     withSum(name: string, column: string, constrain?: (query: ModelQuery) => unknown): ModelQuery;
     /** Streams the rows one at a time. It cannot load relationships with them: lazyById() reads a page at a time and can. */
     cursor(): AsyncGenerator<object>;
+    /**
+     * The row a route parameter names, among the rows of this query: `Post.query().scope(published).fromRoute(request,
+     * 'post')`, or `user.related('posts').fromRoute(request, 'post')`, which is a 404 for another user's post.
+     */
+    fromRoute(request: unknown, name: unknown, column?: unknown): Promise<object>;
     /** A page of rows and the total: `paginate(15)` reads `?page=` from the current request. */
     paginate(perPage?: number, options?: PageOptions): Promise<Paginator<object>>;
     /** A page of rows without the total: one query, reading one row more than a page to know whether another follows. */

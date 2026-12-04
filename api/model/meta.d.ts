@@ -15,5 +15,12 @@ export interface ModelMeta {
 }
 /** The metadata of a model's columns. Throws when two properties name the same database column. */
 export declare function describeColumns(model: string, table: string, columns: Columns): ModelMeta;
+/**
+ * Sets a column's value on a row. A hidden column's property is not enumerable, so JSON, `toWire`, spreading, log lines
+ * and `util.inspect` all leave it out, while `row.password` still reads it.
+ */
+export declare function setColumn(row: object, column: ColumnMeta, value: unknown): void;
+/** Sets values by property on a row of the model; a property that is not a column is set as it is. */
+export declare function assignColumns(meta: ModelMeta, row: object, values: Readonly<Record<string, unknown>>): void;
 /** A stored value as its column's declared type. */
 export declare function readModelValue(model: string, column: ColumnMeta, value: unknown): unknown;

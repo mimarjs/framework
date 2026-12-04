@@ -1,6 +1,6 @@
 import { type Handler, type HttpRequest, type HttpResponse } from '../http/index.ts';
 import type { DurationInput } from '../support/index.ts';
-/** A model instance works as its own route key: its `id`, or the column its class names in `static routeKey`. */
+/** A model instance works as its own route key: its primary key, or the column its class names in `static routeKey`. */
 export type RouteKey = string | number | {
     readonly id: string | number;
 };

@@ -19,6 +19,7 @@ export interface RuntimeModel {
     readonly table: string;
     readonly columns: Columns;
     primaryKey: string;
+    routeKey?: string | undefined;
     hooks: RuntimeHooks;
 }
 /** `Post`, or `Model('posts')` for a class made by Model() and not extended. */
@@ -29,10 +30,14 @@ export declare function infoOf(model: RuntimeModel): QueryModel;
 export declare function isModel(value: unknown): value is RuntimeModel;
 /** The model's relationships, read once from `relations()` without a row. */
 export declare function relationsOf(model: RuntimeModel): Readonly<Record<string, Relation>>;
+/** The key `toWire()` (in `mimar/http`) looks for: a row's wire form is its JSON. */
+declare const toWireKey: unique symbol;
 /** The base of every model. Its statics act on the model's table; its methods on one row. */
 export declare class ModelBase {
     /** The primary key's property. */
     static primaryKey: string;
+    /** The column `route()` and `fromRoute()` use for the model: the primary key unless a model names another. */
+    static routeKey: string | undefined;
     /** Functions run around the model's own writes. */
     static hooks: RuntimeHooks;
     constructor();
@@ -41,6 +46,11 @@ export declare class ModelBase {
     static find(this: RuntimeModel, id: unknown): Promise<object | null>;
     static findOrFail(this: RuntimeModel, id: unknown): Promise<object>;
     static findMany(this: RuntimeModel, ids: readonly unknown[]): Promise<object[]>;
+    /**
+     * The row a route parameter names: `Post.fromRoute(request, 'post')`, by the model's route key, or by `column`.
+     * ModelNotFoundError (404) when there is none, or when the value cannot be one of the column's.
+     */
+    static fromRoute(this: RuntimeModel, request: unknown, name: unknown, column?: unknown): Promise<object>;
     static all(this: RuntimeModel): Promise<object[]>;
     /** Loads relationships onto rows already read, one query per relationship: `Post.loadMany(posts, 'user')`. */
     static loadMany(this: RuntimeModel, rows: readonly object[], ...args: unknown[]): Promise<object[]>;
@@ -60,6 +70,9 @@ export declare class ModelBase {
     load(...args: unknown[]): Promise<this>;
     /** A relationship of this row as a query of its related rows: `post.related('comments').where(…).get()`. */
     related(name: unknown): ModelQuery;
+    /** The row as `toWire()` sends it: the same as its JSON. */
+    [toWireKey](): Record<string, unknown>;
+    /** The columns, minus hidden ones, and the relationships loaded, recursively. */
     toJSON(): Record<string, unknown>;
 }
 /**

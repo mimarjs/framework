@@ -898,6 +898,26 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
             })
         })
 
+        test("fromRoute() through related() finds only the row's own related rows: another's is a 404", async () => {
+            await unit(async () => {
+                const { ada, grace, first, third, math } = await seed()
+                const routed = <P extends Record<string, string>>(params: P) => ({ params })
+                assert.equal((await ada.related('posts').fromRoute(routed({ post: String(first.id) }), 'post')).title, 'First')
+                await assert.rejects(ada.related('posts').fromRoute(routed({ post: String(third.id) }), 'post'), {
+                    code: 'E_MODEL_NOT_FOUND',
+                    status: 404,
+                })
+                assert.equal((await grace.related('posts').fromRoute(routed({ post: String(third.id) }), 'post')).title, 'Third')
+                // Through a pivot table, and through a path of relationships.
+                assert.equal((await first.related('tags').fromRoute(routed({ tag: String(math.id) }), 'tag')).name, 'math')
+                await assert.rejects(third.related('tags').fromRoute(routed({ tag: String(math.id) }), 'tag'), { status: 404 })
+                const [comment] = await first.related('comments').get()
+                const id = String(comment?.id)
+                assert.equal((await ada.related('postComments').fromRoute(routed({ comment: id }), 'comment')).id, comment?.id)
+                await assert.rejects(grace.related('postComments').fromRoute(routed({ comment: id }), 'comment'), { status: 404 })
+            })
+        })
+
         test('a through relationship’s path is checked', async () => {
             await unit(async () => {
                 class Odd extends Model('rel_users', { id: column.id(), mentorId: column.foreignId().nullable(), name: column.string() }) {

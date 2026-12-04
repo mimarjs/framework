@@ -2,6 +2,7 @@
 // relationships absent from the row until loaded and present once loaded, column names and values checked in queries
 // and writes, read-only columns, writes on the row typed through `this`, hooks typed by their model.
 import { Password, type PasswordHash } from '../../src/hash/index.ts'
+import type { HttpRequest } from '../../src/http/index.ts'
 import {
     belongsTo,
     belongsToMany,
@@ -511,4 +512,25 @@ export async function pages(user: User) {
     Post.query().paginate(15, { cursor: 'x' })
     // @ts-expect-error — the page is a number
     Post.query().paginate(15, { page: '2' })
+}
+
+class Page extends Model('pages', { id: column.id(), slug: column.string() }) {
+    static override routeKey = 'slug'
+}
+
+export async function binding(request: HttpRequest<{ post: string; page: string; comment?: string }>, user: User) {
+    // The parameter's name is one of the request's; the row is the query's.
+    assertType<Post>(await Post.fromRoute(request, 'post'))
+    assertType<Post>(await Post.fromRoute(request, 'post', 'title'))
+    assertType<Page>(await Page.fromRoute(request, 'page'))
+    const loaded = await Post.query().with('user').fromRoute(request, 'post')
+    assertType<string>(loaded.user.name)
+    assertType<Post>(await user.related('posts').fromRoute(request, 'post'))
+    await Post.fromRoute(request, 'comment')
+    // @ts-expect-error — the route has no parameter "posts"
+    Post.fromRoute(request, 'posts')
+    // @ts-expect-error — not a column of Post
+    Post.fromRoute(request, 'post', 'slug')
+    // @ts-expect-error — a request without parameters has none to name
+    Post.fromRoute({} as HttpRequest, 'post')
 }

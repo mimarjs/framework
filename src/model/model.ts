@@ -20,7 +20,7 @@ import {
 } from './errors.ts'
 import { relationKeys } from './keys.ts'
 import { loadRelations, loadsKey } from './loading.ts'
-import { type ColumnMeta, describeColumns, type ModelMeta, readModelValue } from './meta.ts'
+import { assignColumns, type ColumnMeta, describeColumns, type ModelMeta, readModelValue, setColumn } from './meta.ts'
 import {
     baseQuery,
     connectionKey,
@@ -72,6 +72,7 @@ export interface RuntimeModel {
     readonly table: string
     readonly columns: Columns
     primaryKey: string
+    routeKey?: string | undefined
     hooks: RuntimeHooks
 }
 
@@ -110,6 +111,9 @@ export function infoOf(model: RuntimeModel): QueryModel {
         table: meta.table,
         get primaryKey() {
             return model.primaryKey
+        },
+        get routeKey() {
+            return typeof model.routeKey === 'string' ? model.routeKey : model.primaryKey
         },
         prototype: model.prototype,
         displayName: displayName(model),
@@ -301,7 +305,7 @@ function withHook<T>(model: RuntimeModel, hook: keyof RuntimeHooks, connection: 
 function rowFrom(model: RuntimeModel, info: QueryModel, values: Values, connection: string | undefined): object {
     const row: Values = Object.create(model.prototype)
     for (const column of info.meta.columns) {
-        if (column.property in values) row[column.property] = values[column.property]
+        if (column.property in values) setColumn(row, column, values[column.property])
     }
     if (connection !== undefined) Object.defineProperty(row, connectionKey, { value: connection })
     return guardRow(info, row)
@@ -378,16 +382,20 @@ async function step(row: ModelBase, helper: string, column: unknown, by: unknown
             : await query.decrement(meta.property, by as number, prepared.stored)
     if (affected === 0) throw new ModelNotFoundError(info.displayName, [id])
     const value = await baseQuery(info, connection).where(model.primaryKey, id).value(meta.property)
-    const values = row as unknown as Values
-    values[meta.property] = readModelValue(info.displayName, meta, value)
-    Object.assign(row, prepared.read)
+    setColumn(row, meta, readModelValue(info.displayName, meta, value))
+    assignColumns(info.meta, row, prepared.read)
     return row
 }
+
+/** The key `toWire()` (in `mimar/http`) looks for: a row's wire form is its JSON. */
+const toWireKey = Symbol.for('mimar.toWire')
 
 /** The base of every model. Its statics act on the model's table; its methods on one row. */
 export class ModelBase {
     /** The primary key's property. */
     static primaryKey = 'id'
+    /** The column `route()` and `fromRoute()` use for the model: the primary key unless a model names another. */
+    static routeKey: string | undefined = undefined
     /** Functions run around the model's own writes. */
     static hooks: RuntimeHooks = Object.freeze({})
 
@@ -423,6 +431,14 @@ export class ModelBase {
 
     static findMany(this: RuntimeModel, ids: readonly unknown[]): Promise<object[]> {
         return ModelQuery.for(infoOf(this), undefined).findMany(ids)
+    }
+
+    /**
+     * The row a route parameter names: `Post.fromRoute(request, 'post')`, by the model's route key, or by `column`.
+     * ModelNotFoundError (404) when there is none, or when the value cannot be one of the column's.
+     */
+    static fromRoute(this: RuntimeModel, request: unknown, name: unknown, column?: unknown): Promise<object> {
+        return ModelQuery.for(infoOf(this), undefined).fromRoute(request, name, column)
     }
 
     static all(this: RuntimeModel): Promise<object[]> {
@@ -526,7 +542,7 @@ export class ModelBase {
             stamp(info, prepared, false)
             const affected = await baseQuery(info, connection).where(model.primaryKey, id).update(prepared.stored)
             if (affected === 0) throw new ModelNotFoundError(info.displayName, [id])
-            Object.assign(this, prepared.read)
+            assignColumns(info.meta, this, prepared.read)
             return this
         })
     }
@@ -552,9 +568,8 @@ export class ModelBase {
         const { model, info, id, connection } = target(this, 'refresh()')
         const fresh = (await baseQuery(info, connection).where(model.primaryKey, id).first()) as Values | null
         if (fresh === null) throw new ModelNotFoundError(info.displayName, [id])
-        const values = this as unknown as Values
         for (const column of info.meta.columns) {
-            if (column.property in fresh) values[column.property] = fresh[column.property]
+            if (column.property in fresh) setColumn(this, column, fresh[column.property])
         }
         const loads = (this as { [loadsKey]?: readonly LoadNode[] })[loadsKey]
         if (loads !== undefined) await info.load([this], loads, connection)
@@ -578,6 +593,12 @@ export class ModelBase {
         return relationQuery(info, this, name, (this as { [connectionKey]?: string })[connectionKey])
     }
 
+    /** The row as `toWire()` sends it: the same as its JSON. */
+    [toWireKey](): Record<string, unknown> {
+        return this.toJSON()
+    }
+
+    /** The columns, minus hidden ones, and the relationships loaded, recursively. */
     toJSON(): Record<string, unknown> {
         const hidden = infoOf(this.constructor as unknown as RuntimeModel).meta.hidden
         const json: Record<string, unknown> = {}

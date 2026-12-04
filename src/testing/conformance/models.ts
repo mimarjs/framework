@@ -3,8 +3,11 @@
 // runs against the database under test; the models are declared here, over tables the suite creates.
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
+import { inspect } from 'node:util'
 import { db, sql } from '../../db/index.ts'
 import { Password } from '../../hash/index.ts'
+import { toWire } from '../../http/index.ts'
+import { formatJson, formatText, redact } from '../../log/index.ts'
 import {
     column,
     InvalidModelValueError,
@@ -85,6 +88,18 @@ export function testModels(name: string, options: ConformanceDatabase): void {
         }) {
             static override primaryKey = 'uuid'
         }
+
+        /** The same table, found in routes by its label. */
+        class LabelledBadge extends Model('model_badges', {
+            uuid: column.uuid().generated(),
+            label: column.string(),
+        }) {
+            static override primaryKey = 'uuid'
+            static override routeKey = 'label'
+        }
+
+        /** A request as fromRoute() reads it: its route parameters. */
+        const routed = <P extends Record<string, string>>(params: P) => ({ params })
 
         const published = (query: Query<typeof Article>) => query.where('status', 'published')
         const byAuthor = (query: Query<typeof Article>, authorId: number) => query.where('authorId', authorId)
@@ -535,6 +550,131 @@ export function testModels(name: string, options: ConformanceDatabase): void {
                     .update({ password: new Password('changed') })
                 assert.match((await Author.findOrFail(ada.id)).password, /^\$argon2id\$/)
                 await assert.rejects(Article.query().update({ title: 'All' }), { code: 'E_UNSCOPED_WRITE' })
+            })
+        })
+
+        test('hidden columns are not enumerable: JSON, toWire, spreading, log lines and inspect leave them out', async () => {
+            await unit(async () => {
+                const created = await Author.create({
+                    name: 'Ada',
+                    email: 'ada@example.com',
+                    password: new Password('secret'),
+                    secret: { pin: '4321' },
+                })
+                const found = await Author.findOrFail(created.id)
+                const changed = await (await Author.findOrFail(created.id)).update({
+                    password: new Password('other'),
+                    secret: { pin: '8765' },
+                })
+                const partial = await Author.query().select('id', 'name').firstOrFail()
+                const chosen = await Author.query().select('id', 'password', 'secret').firstOrFail()
+                assert.match(found.password, /^\$argon2id\$/, 'the row still reads a hidden column')
+                assert.deepEqual(found.secret, { pin: '4321' })
+                assert.deepEqual(chosen.secret, { pin: '8765' })
+                const visible = ['balance', 'createdAt', 'email', 'id', 'name', 'updatedAt']
+                for (const [label, row] of [
+                    ['created', created],
+                    ['found', found],
+                    ['updated', changed],
+                    ['chosen columns', chosen],
+                ] as const) {
+                    const leaks = (text: string) => /argon2id|4321|8765/.test(text)
+                    assert.equal(leaks(JSON.stringify(row)), false, `${label}: JSON`)
+                    assert.equal(leaks(JSON.stringify(toWire({ author: row, list: [row] }))), false, `${label}: toWire`)
+                    const spread = JSON.stringify({ ...row }, (_key, value: unknown) => (typeof value === 'bigint' ? String(value) : value))
+                    assert.equal(leaks(spread), false, `${label}: spread`)
+                    assert.equal(leaks(inspect(row, { depth: 5 })), false, `${label}: inspect`)
+                    const record = {
+                        time: start,
+                        level: 'info' as const,
+                        message: 'signed in',
+                        context: redact({ author: row }, new Set()) as Record<string, unknown>,
+                        scope: {},
+                        channel: 'test',
+                    }
+                    assert.equal(leaks(formatJson(record)) || leaks(formatText(record, false)), false, `${label}: log line`)
+                    assert.deepEqual(
+                        Object.keys(row).filter((key) => key === 'password' || key === 'secret'),
+                        [],
+                        `${label}: keys`,
+                    )
+                }
+                assert.deepEqual(Object.keys(toWire(found) as object).sort(), visible)
+                assert.deepEqual(Object.keys(found.toJSON()).sort(), visible)
+                // Refreshing reads the hidden columns again, still hidden.
+                const refreshed = await found.refresh()
+                assert.deepEqual(refreshed.secret, { pin: '8765' })
+                assert.equal(Object.keys(refreshed).includes('secret'), false)
+                assert.deepEqual(Object.keys(partial).sort(), ['id', 'name'])
+            })
+        })
+
+        test('fromRoute() finds the row a route parameter names, and anything else is a 404', async () => {
+            await unit(async () => {
+                const ada = await author()
+                const hello = await article(ada.id)
+                await Article.query().where('id', hello.id).update({ status: 'published' })
+                const draft = await article(ada.id, { title: 'Draft', slug: 'draft' })
+                const found = await Article.fromRoute(routed({ article: String(hello.id) }), 'article')
+                assert.ok(found instanceof Article)
+                assert.equal(found.id, hello.id)
+                assert.equal((await Article.fromRoute(routed({ article: 'draft' }), 'article', 'slug')).id, draft.id)
+                assert.equal(
+                    (
+                        await Article.query()
+                            .scope(published)
+                            .fromRoute(routed({ article: 'hello' }), 'article', 'slug')
+                    ).id,
+                    hello.id,
+                )
+                await assert.rejects(
+                    Article.query()
+                        .scope(published)
+                        .fromRoute(routed({ article: 'draft' }), 'article', 'slug'),
+                    {
+                        code: 'E_MODEL_NOT_FOUND',
+                        status: 404,
+                        message: 'No Article has slug "draft".',
+                    },
+                )
+                await assert.rejects(Article.fromRoute(routed({ article: '987654' }), 'article'), {
+                    status: 404,
+                    message: 'No Article has the key 987654.',
+                })
+                for (const value of ['abc', '1.5', '99999999999999999999', ''])
+                    await assert.rejects(Article.fromRoute(routed({ article: value }), 'article'), { status: 404 }, value)
+                // A UUID key, malformed or not.
+                const gold = await Badge.create({ label: 'gold' })
+                assert.equal((await Badge.fromRoute(routed({ badge: gold.uuid }), 'badge')).label, 'gold')
+                await assert.rejects(Badge.fromRoute(routed({ badge: 'not-a-uuid' }), 'badge'), { status: 404 })
+                // routeKey changes the default column.
+                assert.equal((await LabelledBadge.fromRoute(routed({ badge: 'gold' }), 'badge')).uuid, gold.uuid)
+                await assert.rejects(LabelledBadge.fromRoute(routed({ badge: gold.uuid }), 'badge'), {
+                    message: `No LabelledBadge has label "${gold.uuid}".`,
+                })
+            })
+        })
+
+        test('fromRoute() names the mistakes', async () => {
+            await unit(async () => {
+                await assert.rejects(Article.fromRoute(routed({ post: '1', comment: '2' }), 'article' as never), {
+                    code: 'E_INVALID_MODEL_VALUE',
+                    message: 'Article.fromRoute(): the request has no route parameter "article". Its parameters are: post, comment.',
+                })
+                await assert.rejects(Article.fromRoute(routed({}), 'article' as never), {
+                    message: 'Article.fromRoute(): the request has no route parameter "article". Its route has none.',
+                })
+                await assert.rejects(Article.fromRoute(null as never, 'article' as never), {
+                    message:
+                        "Article.fromRoute() takes the request first, then the parameter's name: Article.fromRoute(request, 'article').",
+                })
+                await assert.rejects(Article.fromRoute(routed({ article: '1' }), 'article', 'nope' as never), UnknownModelColumnError)
+                await assert.rejects(Article.fromRoute(routed({ article: '1' }), 'article', 'publishedAt'), {
+                    message: 'Article.fromRoute() finds a row by a key or a text column, and publishedAt is a timestamp column.',
+                })
+                await assert.rejects(Author.fromRoute(routed({ author: 'x' }), 'author', 'password'), {
+                    message: 'Author.fromRoute() finds a row by a key or a text column, and password is hidden.',
+                })
             })
         })
 

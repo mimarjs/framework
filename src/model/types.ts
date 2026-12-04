@@ -379,6 +379,12 @@ export interface Query<M extends AnyModel, R = InstanceType<M>> extends Subquery
     /** The row with the key; ModelNotFoundError (404) when there is none. */
     findOrFail(id: number | string | bigint): Promise<R>
     findMany(ids: readonly (number | string | bigint)[]): Promise<R[]>
+    /**
+     * The row a route parameter names, among this query's rows: by the model's route key, or by `column`.
+     * ModelNotFoundError (404) when there is none: `user.related('posts').fromRoute(request, 'post')` for another
+     * user's post.
+     */
+    fromRoute<P extends object>(request: { readonly params: P }, name: Extract<keyof P, string>, column?: ColumnName<M>): Promise<R>
     value<K extends ColumnName<M>>(column: K): Promise<ValueOf<M, K> | null>
     pluck<K extends ColumnName<M>>(column: K): Promise<ValueOf<M, K>[]>
     count(column?: ColumnName<M>): Promise<number>
@@ -468,6 +474,8 @@ export interface ModelStatics<T extends string, C extends Columns> {
     readonly columns: C
     /** The primary key's property. Default `id`. */
     primaryKey: string
+    /** The column `route()` and `fromRoute()` use: `static override routeKey = 'slug'`. Default: the primary key. */
+    routeKey: string | undefined
     /** Functions run around the model's own writes. Annotate them: `static override hooks: ModelHooks<typeof Post> = {…}`. */
     // biome-ignore lint/suspicious/noExplicitAny: each model narrows it to its own class
     hooks: ModelHooks<any>
@@ -480,6 +488,16 @@ export interface ModelStatics<T extends string, C extends Columns> {
     /** The row with the key; ModelNotFoundError (404) when there is none. */
     findOrFail<M extends AnyModel>(this: M, id: number | string | bigint): Promise<InstanceType<M>>
     findMany<M extends AnyModel>(this: M, ids: readonly (number | string | bigint)[]): Promise<InstanceType<M>[]>
+    /**
+     * The row a route parameter names: `Post.fromRoute(request, 'post')`, by the route key, or `(request, 'post', 'slug')`.
+     * ModelNotFoundError (404) when there is none, or when the parameter cannot be a value of the column.
+     */
+    fromRoute<M extends AnyModel, P extends object>(
+        this: M,
+        request: { readonly params: P },
+        name: Extract<keyof P, string>,
+        column?: ColumnName<M>,
+    ): Promise<InstanceType<M>>
     /** Every row. For small tables only. */
     all<M extends AnyModel>(this: M): Promise<InstanceType<M>[]>
     /** Loads relationships onto rows already read, one query per relationship: `Post.loadMany(posts, 'user')`. */

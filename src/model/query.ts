@@ -36,7 +36,7 @@ import {
     UnknownModelColumnError,
 } from './errors.ts'
 import type { RelationKeys } from './keys.ts'
-import { type ColumnMeta, type ModelMeta, readModelValue } from './meta.ts'
+import { type ColumnMeta, type ModelMeta, readModelValue, setColumn } from './meta.ts'
 import type { Relation } from './relations.ts'
 
 /** A relationship of a model, with the related model and the keys resolved. */
@@ -101,6 +101,8 @@ export interface Computed {
 export interface QueryModel {
     readonly table: string
     readonly primaryKey: string
+    /** The column `fromRoute()` and `route()` use: the model's `routeKey`, or its primary key. */
+    readonly routeKey: string
     readonly prototype: object
     /** `Post`, for messages. */
     readonly displayName: string
@@ -205,7 +207,7 @@ export function hydrateRow(model: QueryModel, row: Row, whole: boolean, connecti
     for (const [key, value] of Object.entries(row)) {
         const column = model.meta.byName.get(key)
         if (column === undefined) target[key] = value
-        else target[column.property] = readModelValue(model.displayName, column, value)
+        else setColumn(target, column, readModelValue(model.displayName, column, value))
     }
     if (!whole) return target
     if (connection !== undefined) Object.defineProperty(target, connectionKey, { value: connection })
@@ -526,6 +528,35 @@ export function parseLoads(model: QueryModel, helper: string, args: readonly unk
 }
 
 /** The runtime query of a model. */
+/**
+ * A route parameter as a value of the column it names, or undefined when it cannot be one: `abc` for an integer key,
+ * a malformed UUID. Those are "not found", never a database error.
+ */
+function routeValue(column: ColumnMeta, text: string): unknown {
+    switch (column.options.kind) {
+        case 'id':
+        case 'foreignId':
+        case 'integer':
+        case 'bigint': {
+            if (!/^-?\d+$/.test(text)) return undefined
+            if (column.options.asBigInt) return BigInt(text)
+            const value = Number(text)
+            return Number.isSafeInteger(value) ? value : undefined
+        }
+        case 'uuid':
+            return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) ? text : undefined
+        case 'ulid':
+            return /^[0-9A-HJKMNP-TV-Z]{26}$/i.test(text) ? text : undefined
+        case 'enum':
+            return column.options.values?.includes(text) ? text : undefined
+        default:
+            return text
+    }
+}
+
+/** The column kinds a route parameter can name a row by. */
+const routeKinds: readonly string[] = ['id', 'foreignId', 'integer', 'bigint', 'uuid', 'ulid', 'string', 'text', 'enum']
+
 export class ModelQuery extends QueryBuilder<object> {
     readonly #source: ModelSource
     readonly #model: QueryModel
@@ -814,6 +845,53 @@ export class ModelQuery extends QueryBuilder<object> {
             )
         }
         return super.cursor()
+    }
+
+    /**
+     * The row a route parameter names, among the rows of this query: `Post.query().scope(published).fromRoute(request,
+     * 'post')`, or `user.related('posts').fromRoute(request, 'post')`, which is a 404 for another user's post.
+     */
+    async fromRoute(request: unknown, name: unknown, column?: unknown): Promise<object> {
+        const model = this.#model
+        const helper = `${model.displayName}.fromRoute()`
+        const params = (request as { params?: unknown } | null | undefined)?.params
+        if (params === null || typeof params !== 'object') {
+            throw new InvalidModelValueError(
+                `${helper} takes the request first, then the parameter's name: ${model.displayName}.fromRoute(request, '${camel(model.displayName)}').`,
+            )
+        }
+        const values = params as Readonly<Record<string, unknown>>
+        if (typeof name !== 'string' || typeof values[name] !== 'string') {
+            const names = Object.keys(values)
+            throw new InvalidModelValueError(
+                `${helper}: the request has no route parameter ${typeof name === 'string' ? `"${name}"` : 'by that name'}. ${names.length === 0 ? 'Its route has none.' : `Its parameters are: ${names.join(', ')}.`}`,
+            )
+        }
+        const property = column ?? model.routeKey
+        const meta = typeof property === 'string' ? model.meta.byProperty.get(property) : undefined
+        if (meta === undefined) {
+            throw new UnknownModelColumnError(
+                model.displayName,
+                String(property),
+                model.meta.columns.map((each) => each.property),
+            )
+        }
+        if (!routeKinds.includes(meta.options.kind) || meta.options.hidden) {
+            throw new InvalidModelValueError(
+                `${helper} finds a row by a key or a text column, and ${meta.property} is ${meta.options.hidden ? 'hidden' : `a ${meta.options.kind} column`}.`,
+            )
+        }
+        const text = values[name] as string
+        const value = routeValue(meta, text)
+        const row = value === undefined ? null : await this.where(meta.property, value).first()
+        if (row === null) {
+            throw new ModelNotFoundError(
+                model.displayName,
+                [value ?? text],
+                meta.property === model.primaryKey ? undefined : `No ${model.displayName} has ${meta.property} "${text}".`,
+            )
+        }
+        return row
     }
 
     // ── pages ────────────────────────────────────────────────────────────────────────────────────────────────────
