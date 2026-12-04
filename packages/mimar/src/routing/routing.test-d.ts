@@ -32,6 +32,9 @@ router.resource('/posts', { index: posts.index, show: posts.show })
 router.resource('/articles', { show: posts.show }, { parameter: 'post' })
 // @ts-expect-error — the resource parameter of /articles is {article}, the handler wants {post}
 router.resource('/articles', { show: posts.show })
+router.resource('/blog-posts', { show: (_request: HttpRequest<{ blog_post: string }>) => json({}) })
+// @ts-expect-error — the parameter of /blog-posts is {blog_post}, in snake case
+router.resource('/blog-posts', { show: (_request: HttpRequest<{ 'blog-post': string }>) => json({}) })
 
 route(posts.index)
 route(posts.index, {}, { page: 2 })

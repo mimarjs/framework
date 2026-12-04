@@ -1,7 +1,9 @@
 // Responses. Every response is immutable: each modifier returns a new one.
 import { MimarError } from '../errors/index.ts'
 import { currentScope } from '../scope/index.ts'
-import { requestSlot } from './request.ts'
+import type { JsonValue } from '../support/index.ts'
+import type { CookieOptions, ResponseCookie } from './cookies.ts'
+import { requestSlot, sessionBridgeSlot } from './request.ts'
 
 export type ResponseBody =
     | { readonly kind: 'empty' }
@@ -15,23 +17,86 @@ export type ResponseBody =
     | { readonly kind: 'file'; readonly path: string; readonly downloadName: string | null }
     | { readonly kind: 'web'; readonly response: Response }
 
+/** What a response asks the session to remember for the next request. Applied by startSession(). */
+export type SessionIntent =
+    | { readonly kind: 'flash'; readonly key: string; readonly value: JsonValue }
+    | { readonly kind: 'errors'; readonly errors: Readonly<Record<string, readonly string[]>>; readonly bag: string }
+    | { readonly kind: 'input'; readonly except: readonly string[] }
+
+interface Extras {
+    readonly cookies: readonly ResponseCookie[]
+    readonly session: readonly SessionIntent[]
+}
+
 export class HttpResponse {
     readonly statusCode: number
     readonly headers: Readonly<Record<string, string>>
     readonly body: ResponseBody
+    /** Cookies to set (and to clear, with a past expiry). */
+    readonly cookies: readonly ResponseCookie[]
+    /** What to flash to the session for the next request. */
+    readonly session: readonly SessionIntent[]
 
-    constructor(statusCode: number, body: ResponseBody, headers: Readonly<Record<string, string>> = {}) {
+    constructor(statusCode: number, body: ResponseBody, headers: Readonly<Record<string, string>> = {}, extras: Partial<Extras> = {}) {
         if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 599) {
             throw new MimarError('E_INVALID_STATUS', `${statusCode} is not an HTTP status. Use a whole number from 100 to 599.`)
         }
         this.statusCode = statusCode
         this.body = body
         this.headers = Object.freeze(Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value])))
+        this.cookies = Object.freeze([...(extras.cookies ?? [])])
+        this.session = Object.freeze([...(extras.session ?? [])])
+    }
+
+    #copy(change: {
+        statusCode?: number
+        body?: ResponseBody
+        headers?: Readonly<Record<string, string>>
+        cookies?: readonly ResponseCookie[]
+        session?: readonly SessionIntent[]
+    }): HttpResponse {
+        return new HttpResponse(change.statusCode ?? this.statusCode, change.body ?? this.body, change.headers ?? this.headers, {
+            cookies: change.cookies ?? this.cookies,
+            session: change.session ?? this.session,
+        })
+    }
+
+    /** A copy that sets a cookie. Encrypted by encryptCookies() unless `raw` is set. */
+    cookie(name: string, value: string, options: CookieOptions = {}): HttpResponse {
+        return this.#copy({ cookies: [...this.cookies.filter((cookie) => cookie.name !== name), { name, value, options }] })
+    }
+
+    /** A copy that clears a cookie. */
+    withoutCookie(name: string, options: Pick<CookieOptions, 'path' | 'domain'> = {}): HttpResponse {
+        return this.#copy({
+            cookies: [
+                ...this.cookies.filter((cookie) => cookie.name !== name),
+                { name, value: '', options: { ...options, maxAge: 0, raw: true } },
+            ],
+        })
+    }
+
+    /** Flashes a value to the session for the next request: `redirect('/').with('status', 'Saved.')`. */
+    with(key: string, value: JsonValue): HttpResponse {
+        return this.#copy({ session: [...this.session, { kind: 'flash', key, value }] })
+    }
+
+    /** Flashes validation errors for the next request (the form shows them). */
+    withErrors(errors: Readonly<Record<string, string | readonly string[]>>, bag = 'default'): HttpResponse {
+        const normalized = Object.fromEntries(
+            Object.entries(errors).map(([field, list]) => [field, typeof list === 'string' ? [list] : [...list]]),
+        )
+        return this.#copy({ session: [...this.session, { kind: 'errors', errors: normalized, bag }] })
+    }
+
+    /** Flashes the request's input for the next request (the form refills itself). Password fields are never flashed. */
+    withInput(except: readonly string[] = []): HttpResponse {
+        return this.#copy({ session: [...this.session, { kind: 'input', except }] })
     }
 
     /** A copy with another status. */
     status(code: number): HttpResponse {
-        return new HttpResponse(code, this.body, this.headers)
+        return this.#copy({ statusCode: code })
     }
 
     /** A copy with a header set (names are case-insensitive). */
@@ -42,7 +107,7 @@ export class HttpResponse {
                 `The header "${name.replace(/[\r\n]/g, '')}" contains a line break, which would let a client split the response.`,
             )
         }
-        return new HttpResponse(this.statusCode, this.body, { ...this.headers, [name.toLowerCase()]: value })
+        return this.#copy({ headers: { ...this.headers, [name.toLowerCase()]: value } })
     }
 
     /** A copy with several headers set, in one step. */
@@ -57,13 +122,13 @@ export class HttpResponse {
             }
             merged[name.toLowerCase()] = value
         }
-        return new HttpResponse(this.statusCode, this.body, merged)
+        return this.#copy({ headers: merged })
     }
 
     /** A copy without a header. */
     withoutHeader(name: string): HttpResponse {
         const { [name.toLowerCase()]: _removed, ...rest } = this.headers
-        return new HttpResponse(this.statusCode, this.body, rest)
+        return this.#copy({ headers: rest })
     }
 
     /** For a redirect: a copy with query parameters added to the target. */
@@ -102,6 +167,11 @@ export function text(body: string, status = 200): HttpResponse {
     return new HttpResponse(status, { kind: 'text', text: body }, { 'content-type': 'text/plain; charset=utf-8' })
 }
 
+/** Renders a view (a function returning markup) as an HTML response: `view(posts.index, posts)`. */
+export function view<A extends unknown[]>(render: (...args: A) => { toString(): string }, ...args: A): HttpResponse {
+    return html(render(...args))
+}
+
 /** An HTML response. Build the markup with the `html` view helper, which escapes values. */
 export function html(body: string | { toString(): string }, status = 200): HttpResponse {
     return new HttpResponse(status, { kind: 'text', text: String(body) }, { 'content-type': 'text/html; charset=utf-8' })
@@ -138,6 +208,22 @@ export const redirect: {
     },
     { away: (to: string, status = 302) => redirectTo(to, status) },
 )
+
+/**
+ * A redirect to the previous page: the Referer when it is on this site, else the last page the session remembers, else
+ * `fallback`, else `/`.
+ */
+export function back(fallback = '/'): HttpResponse {
+    const request = requestSlot.get()
+    const referer = request?.header('referer')
+    if (request !== undefined && referer && URL.canParse(referer)) {
+        const target = new URL(referer)
+        if (target.host === request.url.host) return redirect(`${target.pathname}${target.search}`)
+    }
+    const previous = sessionBridgeSlot.get()?.previousUrl()
+    if (previous) return redirect(previous)
+    return redirect(fallback)
+}
 
 /** A response written piece by piece. The write function waits when the client is slow. */
 export function stream(

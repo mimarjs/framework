@@ -26,6 +26,8 @@ export interface HealthCheck {
 export interface ErrorHandling {
     /** The application's renderers (`exceptions.render`); null when none applies. */
     render(error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null>;
+    /** The HTML page for an error status: the application's error pages, or the debug page. Null for the built-in page. */
+    page?(status: number, message: string, error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null>;
     /** Records an error (log and report hooks); the kernel calls it for 5xx and status-less errors. */
     report(error: unknown, context: Record<string, unknown>): void;
     debug: boolean;

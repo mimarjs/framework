@@ -45,6 +45,7 @@ function resolved(definition: RouteDefinition): ResolvedRoute {
         timeout: definition.timeout,
         kind: definition.kind,
         source: definition.source,
+        meta: Object.freeze({ ...definition.meta }),
     })
 }
 

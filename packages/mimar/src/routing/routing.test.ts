@@ -117,6 +117,13 @@ describe('matching', () => {
                 'GET /posts/{post}/edit',
             ],
         )
+        const words = compile((route) => route.resource('/blog-posts', { show: posts.show }, { parameter: 'post' }))
+        assert.deepEqual(words.problems(), [])
+        const snake = compile((route) => route.resource('/blog-posts', { destroy: () => json({}) }))
+        assert.deepEqual(
+            snake.list().map((row) => row.path),
+            ['/blog-posts/{blog_post}'],
+        )
     })
 
     test('groups add prefixes, middleware, constraints and limits', () => {

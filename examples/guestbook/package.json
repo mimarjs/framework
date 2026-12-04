@@ -1,0 +1,24 @@
+{
+    "name": "app",
+    "private": true,
+    "type": "module",
+    "description": "A server-rendered guestbook built with Mimar, without a database: forms, validation, sessions, uploads and CSRF protection.",
+    "engines": {
+        "node": ">=26.14.0"
+    },
+    "exports": {
+        "./bootstrap/*": "./bootstrap/*.ts",
+        "./routes/*": "./routes/*.ts",
+        "./tests/*": "./tests/*.ts",
+        "./resources/*": "./resources/*",
+        "./*": "./app/*.ts"
+    },
+    "scripts": {
+        "start": "node --conditions=mimar-source main.ts",
+        "test": "node --conditions=mimar-source --test \"tests/**/*.test.ts\"",
+        "typecheck": "tsc --noEmit -p tsconfig.json"
+    },
+    "dependencies": {
+        "mimar": "workspace:*"
+    }
+}

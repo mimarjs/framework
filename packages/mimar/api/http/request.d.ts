@@ -1,5 +1,6 @@
 import type { IncomingMessage } from 'node:http';
-import { type Handler, type Method, type ResolvedRoute } from './types.ts';
+import type { Output, Shape } from '../validation/index.ts';
+import { type Handler, type Method, type ResolvedRoute, type Validates } from './types.ts';
 /** A body that has not been read yet: the Node request, or a web stream, or bytes in tests. */
 export type BodySource = AsyncIterable<Uint8Array> | null;
 export interface RequestInit {
@@ -16,7 +17,6 @@ export interface RequestInit {
 export declare function parseJsonBody(text: string, depth: number): unknown;
 export declare class HttpRequest<Params = {}> {
     #private;
-    readonly method: Method;
     /** The URL as the client asked for it; scheme and host come from trusted proxies' headers when there are any. */
     readonly url: URL;
     readonly path: string;
@@ -28,8 +28,17 @@ export declare class HttpRequest<Params = {}> {
     /** The Node request, when there is one (not for `app.fetch` or in-process tests). */
     readonly raw: IncomingMessage | null;
     constructor(init: RequestInit);
+    get method(): Method;
+    /** spoofMethod() turns a form's POST into the PUT, PATCH or DELETE its `_method` field asks for, before routing. */
+    static overrideMethod(request: HttpRequest<unknown>, method: 'PUT' | 'PATCH' | 'DELETE'): void;
     /** The kernel attaches the matched route and its parameters. */
     static attachRoute(request: HttpRequest<unknown>, route: ResolvedRoute, params: Readonly<Record<string, string>>): void;
+    /** A cookie as the client sent it, before encryptCookies() decrypted anything: for code that protects its own cookie. */
+    static rawCookie(request: HttpRequest<unknown>, name: string): string | null;
+    /** The cookies as the client sent them, for encryptCookies(). */
+    static rawCookies(request: HttpRequest<unknown>): ReadonlyMap<string, string>;
+    /** Replaces the cookies `cookie()` reads: encryptCookies() puts the decrypted values here. */
+    static replaceCookies(request: HttpRequest<unknown>, cookies: ReadonlyMap<string, string>): void;
     /** The callbacks registered with `onFinish`, for the kernel to run after the response. */
     static finishCallbacks(request: HttpRequest<unknown>): readonly (() => void | Promise<void>)[];
     get params(): Params;
@@ -58,6 +67,21 @@ export declare class HttpRequest<Params = {}> {
     routeIs(...handlers: Handler<any>[]): boolean;
     /** Runs `callback` after the response has been sent. */
     onFinish(callback: () => void | Promise<void>): void;
+    /**
+     * The validated body: `const form = await request.validate(StorePost)`. Only an input that declared who may send it
+     * (`.authorize(...)`) is accepted. Throws ValidationError (422, or back to the form) when the rules fail.
+     */
+    validate<T>(input: Validates<T>): Promise<T>;
+    /** The validated query string: `await request.query({ page: v.number().integer().min(1) })`. */
+    query<S extends Shape>(shape: S): Promise<Output<S>>;
+    /**
+     * The parsed body, for the validation layer: JSON as sent, forms with bracket notation into objects and lists. Not a
+     * free-form input bag for handlers; they validate.
+     */
+    static parsedBody(request: HttpRequest<unknown>): Promise<{
+        data: unknown;
+        source: 'form' | 'json';
+    }>;
     /** The raw body, read once, within the route's size limit. */
     bytes(): Promise<Uint8Array>;
     text(): Promise<string>;
@@ -68,5 +92,14 @@ export declare class HttpRequest<Params = {}> {
 }
 /** The current request, for helpers that need it (`url.current()`, `redirectRoute`). */
 export declare const requestSlot: import("../scope/scope.ts").ScopeSlot<HttpRequest<unknown>>;
+/**
+ * What the HTTP layer needs from the session: `back()` reads the last page viewed and `csrf()` the token. Set by
+ * startSession(), so this module never imports the session.
+ */
+export interface SessionBridge {
+    previousUrl(): string | null;
+    token(): string;
+}
+export declare const sessionBridgeSlot: import("../scope/scope.ts").ScopeSlot<SessionBridge>;
 /** The request of the current scope, or an error naming `helper` when there is none (a command, a job). */
 export declare function currentRequest(helper: string): HttpRequest<unknown>;

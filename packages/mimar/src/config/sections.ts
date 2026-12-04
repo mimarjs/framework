@@ -1,6 +1,7 @@
 // The framework's configuration sections and how each is read from the environment. Every setting has a default and
 // a variable, and the defaults boot with no infrastructure. Later subsystems add their sections here.
 import type { Env, EnvProblem } from '../env/index.ts'
+import { slug } from '../str/index.ts'
 
 export type Environment = 'local' | 'testing' | 'staging' | 'production' | (string & {})
 export type LogLevel = 'debug' | 'info' | 'notice' | 'warning' | 'error' | 'critical'
@@ -46,12 +47,30 @@ export interface HashConfig {
     cost: HashCost
 }
 
+export interface SessionConfig {
+    /** `cookie` (the default: no storage needed), `file`, `memory`, or a driver registered with `app.session().extend()`. */
+    driver: string
+    /** How long an idle session lives. */
+    lifetime: Temporal.Duration
+    /** End the session when the browser closes, whatever the lifetime. */
+    expireOnClose: boolean
+    /** The cookie's name. */
+    cookie: string
+    domain: string | null
+    path: string
+    secure: boolean
+    sameSite: 'lax' | 'strict' | 'none'
+    /** Where the `file` driver keeps sessions, relative to the application root. */
+    files: string
+}
+
 /** The framework's configuration. Each subsystem's section is specified with that subsystem. */
 export interface Config {
     app: AppConfig
     server: ServerConfig
     log: LogConfig
     hash: HashConfig
+    session: SessionConfig
 }
 
 /** A problem with the configuration that is not a single variable's value. */
@@ -97,14 +116,16 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         if (env.has(variable)) channelLevels[channel] = env.enum(variable, logLevels, level)
     }
 
+    const name = env.string('APP_NAME', 'Mimar')
+    const url = env.string('APP_URL', 'http://localhost:8000')
     const config: Config = {
         app: {
-            name: env.string('APP_NAME', 'Mimar'),
+            name,
             environment,
             key: env.string('APP_KEY', ''),
             previousKeys: [...env.list('APP_PREVIOUS_KEYS')],
             debug,
-            url: env.string('APP_URL', 'http://localhost:8000'),
+            url,
             timeZone,
             locale: env.string('APP_LOCALE', 'en'),
         },
@@ -127,6 +148,24 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         hash: {
             cost: env.enum('HASH_COST', ['low', 'standard', 'high'], 'standard'),
         },
+        session: {
+            driver: env.string('SESSION_DRIVER', 'cookie'),
+            lifetime: env.duration('SESSION_LIFETIME', '120 minutes'),
+            expireOnClose: env.boolean('SESSION_EXPIRE_ON_CLOSE', false),
+            cookie: env.string('SESSION_COOKIE', `${slug(name) || 'mimar'}-session`),
+            domain: env.string('SESSION_DOMAIN') ?? null,
+            path: env.string('SESSION_PATH', '/'),
+            secure: env.boolean('SESSION_SECURE_COOKIE', url.startsWith('https:')),
+            sameSite: env.enum('SESSION_SAME_SITE', ['lax', 'strict', 'none'], 'lax'),
+            files: 'storage/framework/sessions',
+        },
+    }
+    if (config.session.sameSite === 'none' && !config.session.secure) {
+        problems.push({
+            key: 'SESSION_SAME_SITE',
+            message:
+                'SESSION_SAME_SITE is none, which browsers accept only on secure cookies. Set SESSION_SECURE_COOKIE=true (and serve the site over https), or use lax.',
+        })
     }
     if (config.hash.cost === 'low' && environment === 'production') {
         problems.push({

@@ -95,4 +95,6 @@ export declare function currentApplication(helper?: string): ScopeApplication;
  * one it is written to standard error, so nothing is ever swallowed.
  */
 export declare function report(error: unknown, context?: Record<string, unknown>): void;
+/** The signed-in user of the current unit of work, set by the auth layer. `authenticated` and `auth.user()` read it. */
+export declare const userSlot: ScopeSlot<unknown>;
 export {};

@@ -5,6 +5,7 @@ import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { HttpError } from '../errors/index.ts'
+import { serializeCookie } from './cookies.ts'
 import { HttpResponse } from './response.ts'
 import { toWire } from './wire.ts'
 
@@ -44,7 +45,10 @@ export function contentTypeOf(path: string): string {
 export function prepare(response: HttpResponse): HttpResponse {
     if (response.body.kind === 'json') {
         const text = JSON.stringify(toWire(response.body.value)) ?? 'null'
-        return new HttpResponse(response.statusCode, { kind: 'text', text }, response.headers)
+        return new HttpResponse(response.statusCode, { kind: 'text', text }, response.headers, {
+            cookies: response.cookies,
+            session: response.session,
+        })
     }
     if (response.body.kind === 'file') {
         let size: number
@@ -77,9 +81,16 @@ function bodyBytes(response: HttpResponse): Uint8Array | null {
 }
 
 /** Writes a prepared response to a Node response. `head` sends headers only. */
-export async function writeToNode(response: HttpResponse, target: ServerResponse, head: boolean, signal: AbortSignal): Promise<void> {
+export async function writeToNode(
+    response: HttpResponse,
+    target: ServerResponse,
+    head: boolean,
+    signal: AbortSignal,
+    secure = false,
+): Promise<void> {
     const bytes = bodyBytes(response)
-    const headers: Record<string, string> = { ...response.headers }
+    const headers: Record<string, string | string[]> = { ...response.headers }
+    if (response.cookies.length > 0) headers['set-cookie'] = response.cookies.map((cookie) => serializeCookie(cookie, secure))
     if (bytes !== null && response.statusCode !== 204 && response.statusCode !== 304) headers['content-length'] = String(bytes.byteLength)
     target.writeHead(response.statusCode, headers)
     if (head || response.statusCode === 204 || response.statusCode === 304) {
@@ -116,8 +127,9 @@ export async function writeToNode(response: HttpResponse, target: ServerResponse
 }
 
 /** Converts a prepared response to a web-standard Response (for `app.fetch` and in-process tests). */
-export function toWebResponse(response: HttpResponse, head: boolean, signal: AbortSignal): Response {
+export function toWebResponse(response: HttpResponse, head: boolean, signal: AbortSignal, secure = false): Response {
     const headers = new Headers(response.headers)
+    for (const cookie of response.cookies) headers.append('set-cookie', serializeCookie(cookie, secure))
     const empty = head || response.statusCode === 204 || response.statusCode === 304
     const bytes = bodyBytes(response)
     if (bytes !== null) {

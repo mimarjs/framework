@@ -21,9 +21,19 @@ export {
     trustHosts,
     validateSignature,
 } from './middleware.ts'
-export { renderError, type RenderOptions, statusOf } from './render.ts'
-export { type BodySource, currentRequest, HttpRequest, parseJsonBody, type RequestInit, requestSlot } from './request.ts'
+export { renderError, type RenderOptions, renderOwn, statusOf, statusText } from './render.ts'
 export {
+    type BodySource,
+    currentRequest,
+    HttpRequest,
+    parseJsonBody,
+    type RequestInit,
+    requestSlot,
+    type SessionBridge,
+    sessionBridgeSlot,
+} from './request.ts'
+export {
+    back,
     created,
     download,
     events,
@@ -36,9 +46,11 @@ export {
     type ResponseBody,
     redirect,
     type ServerEvent,
+    type SessionIntent,
     stream,
     streamJson,
     text,
+    view,
 } from './response.ts'
 export { HttpServer, type ServerOptions } from './server.ts'
 export { signUrl, verifySignedUrl } from './signature.ts'
@@ -53,6 +65,25 @@ export {
     type Next,
     type ResolvedRoute,
     type RouteMatcher,
+    type Validates,
+    validateWith,
 } from './types.ts'
 export { toWire, toWireSymbol, type WireSerializable } from './wire.ts'
 export { contentTypeOf, prepare, toWebResponse } from './write.ts'
+export { type CookieOptions, decryptCookie, encryptCookie, encryptCookies, type ResponseCookie, serializeCookie } from './cookies.ts'
+export { type CsrfOptions, csrf, TokenMismatchError } from './csrf.ts'
+export { buildForm, parseForm } from './form.ts'
+export { type MaintenanceState, maintenance, readMaintenance, spoofMethod } from './maintenance.ts'
+export {
+    type Attempt,
+    type BucketState,
+    type Limit,
+    MemoryRateLimitStore,
+    RateLimiter,
+    type RateLimitStore,
+    rateLimit,
+    ThrottleError,
+    type ThrottleOptions,
+    throttle,
+} from './throttle.ts'
+export { imageSize, sniff, UploadedFile } from './uploads.ts'

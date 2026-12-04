@@ -9,6 +9,7 @@
         "includes": [
             "**",
             "!reference",
+            "!.changeset",
             "!**/dist",
             "!**/api/**/*.d.ts",
             "!**/*.generated.ts",

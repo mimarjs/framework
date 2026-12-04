@@ -17,6 +17,7 @@ export function checkExports(root: string): string[] {
     const expected = new Map<string, string>([['.', '']])
     for (const [name, module] of Object.entries(config.modules)) {
         if (module.subpath) expected.set(module.subpath, `${name}/`)
+        for (const [subpath, folder] of Object.entries(module.nested ?? {})) expected.set(subpath, `${name}/${folder}/`)
     }
 
     for (const [subpath, target] of Object.entries(exportsMap)) {

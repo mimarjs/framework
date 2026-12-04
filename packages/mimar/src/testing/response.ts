@@ -24,21 +24,80 @@ function contains(actual: unknown, expected: unknown): boolean {
     return isDeepStrictEqual(actual, expected)
 }
 
+/** A cookie the response set, as the browser receives it. */
+export interface SetCookie {
+    readonly name: string
+    readonly value: string
+    readonly expired: boolean
+    readonly attributes: Readonly<Record<string, string | true>>
+}
+
+export function parseSetCookie(header: string): SetCookie {
+    const [pair = '', ...parts] = header.split(';')
+    const index = pair.indexOf('=')
+    const name = pair.slice(0, index).trim()
+    let value = pair.slice(index + 1).trim()
+    try {
+        value = decodeURIComponent(value)
+    } catch {}
+    const attributes: Record<string, string | true> = {}
+    for (const part of parts) {
+        const equals = part.indexOf('=')
+        if (equals === -1) attributes[part.trim().toLowerCase()] = true
+        else attributes[part.slice(0, equals).trim().toLowerCase()] = part.slice(equals + 1).trim()
+    }
+    const maxAge = attributes['max-age']
+    return { name, value, expired: typeof maxAge === 'string' && Number(maxAge) <= 0, attributes }
+}
+
+/** What the test client knows besides the response itself: the session after the request, and how to read cookies. */
+export interface ResponseContext {
+    /** The session's values after the request, or null when there is none. */
+    readonly session: Readonly<Record<string, unknown>> | null
+    /** Decrypts a cookie set through encryptCookies(); null when the value is not encrypted. */
+    readonly decryptCookie: (name: string, value: string) => string | null
+}
+
 export class TestResponse {
     readonly status: number
     readonly headers: Headers
     readonly text: string
     readonly #request: string
+    readonly #context: ResponseContext
 
-    constructor(request: string, status: number, headers: Headers, text: string) {
+    constructor(
+        request: string,
+        status: number,
+        headers: Headers,
+        text: string,
+        context: ResponseContext = { session: null, decryptCookie: () => null },
+    ) {
         this.#request = request
         this.status = status
         this.headers = headers
         this.text = text
+        this.#context = context
     }
 
-    static async from(request: string, response: Response): Promise<TestResponse> {
-        return new TestResponse(request, response.status, response.headers, await response.text())
+    static async from(request: string, response: Response, context?: ResponseContext): Promise<TestResponse> {
+        return new TestResponse(request, response.status, response.headers, await response.text(), context)
+    }
+
+    /** The cookies the response set. */
+    cookies(): SetCookie[] {
+        return this.headers.getSetCookie().map(parseSetCookie)
+    }
+
+    /** A cookie's value as the application set it (decrypted), or null when the response did not set it. */
+    cookie(name: string): string | null {
+        const cookie = this.cookies().find((item) => item.name === name)
+        if (cookie === undefined) return null
+        return this.#context.decryptCookie(name, cookie.value) ?? cookie.value
+    }
+
+    /** The session's values after the request. */
+    session(): Readonly<Record<string, unknown>> {
+        return this.#context.session ?? {}
     }
 
     /** The body parsed as JSON. */
@@ -99,6 +158,10 @@ export class TestResponse {
         return this.assertStatus(422)
     }
 
+    assertTooManyRequests(): this {
+        return this.assertStatus(429)
+    }
+
     assertServerError(): this {
         if (this.status < 500) assert.fail(`${this.#request} answered ${this.status}, not a 5xx status.${this.#body()}`)
         return this
@@ -128,6 +191,102 @@ export class TestResponse {
 
     assertHeaderMissing(name: string): this {
         if (this.headers.has(name)) assert.fail(`${this.#request} answered with the header ${name}: ${this.headers.get(name)}.`)
+        return this
+    }
+
+    /** The response set the cookie (to `value`, compared after decryption). */
+    assertCookie(name: string, value?: string): this {
+        const cookie = this.cookies().find((item) => item.name === name)
+        if (cookie === undefined || cookie.expired) {
+            const names = this.cookies().map((item) => item.name)
+            assert.fail(`${this.#request} did not set the cookie ${name}.${names.length > 0 ? ` It set: ${names.join(', ')}.` : ''}`)
+        }
+        const actual = this.cookie(name)
+        if (value !== undefined && actual !== value) assert.fail(`The cookie ${name} is "${actual}", not "${value}".`)
+        return this
+    }
+
+    assertCookieMissing(name: string): this {
+        const cookie = this.cookies().find((item) => item.name === name)
+        if (cookie !== undefined && !cookie.expired) assert.fail(`${this.#request} set the cookie ${name}.`)
+        return this
+    }
+
+    /** The response cleared the cookie. */
+    assertCookieExpired(name: string): this {
+        const cookie = this.cookies().find((item) => item.name === name)
+        if (cookie === undefined || !cookie.expired) assert.fail(`${this.#request} did not clear the cookie ${name}.`)
+        return this
+    }
+
+    /** The session holds `key` (equal to `value`) after the request. */
+    assertSessionHas(key: string, value?: unknown): this {
+        const session = this.session()
+        if (session[key] === undefined || session[key] === null) {
+            const keys = Object.keys(session).filter((item) => !item.startsWith('_'))
+            assert.fail(`The session has no "${key}" after ${this.#request}.${keys.length > 0 ? ` It has: ${keys.join(', ')}.` : ''}`)
+        }
+        if (value !== undefined && !isDeepStrictEqual(session[key], value))
+            assert.fail(`The session's "${key}" is ${JSON.stringify(session[key])}, not ${JSON.stringify(value)}.`)
+        return this
+    }
+
+    assertSessionMissing(key: string): this {
+        const value = this.session()[key]
+        if (value !== undefined && value !== null)
+            assert.fail(`The session has "${key}" (${JSON.stringify(value)}) after ${this.#request}.`)
+        return this
+    }
+
+    /** The request flashed `key` (equal to `value`) for the next request. */
+    assertFlash(key: string, value?: unknown): this {
+        const flashed = (this.session()._flash as { old?: string[] } | undefined)?.old ?? []
+        if (!flashed.includes(key))
+            assert.fail(`${this.#request} did not flash "${key}".${flashed.length > 0 ? ` It flashed: ${flashed.join(', ')}.` : ''}`)
+        return this.assertSessionHas(key, value)
+    }
+
+    #validationErrors(bag: string): Record<string, readonly string[]> | null {
+        if (this.status === 422 && (this.headers.get('content-type') ?? '').includes('json')) {
+            return (this.json<{ errors?: Record<string, string[]> }>().errors ?? {}) as Record<string, readonly string[]>
+        }
+        const bags = this.session()._errors as Record<string, Record<string, string[]>> | undefined
+        if (this.status >= 300 && this.status < 400) return bags?.[bag] ?? {}
+        return null
+    }
+
+    /**
+     * The request failed validation on these fields: a list of fields, or fields with (part of) their message. Works for
+     * JSON 422 answers and for redirects back to a form alike.
+     */
+    assertInvalid(fields: string | readonly string[] | Readonly<Record<string, string>>, bag = 'default'): this {
+        const errors = this.#validationErrors(bag)
+        if (errors === null) assert.fail(`${this.#request} did not fail validation: it answered ${this.status}.${this.#body()}`)
+        const expected: [string, string | null][] =
+            typeof fields === 'string'
+                ? [[fields, null]]
+                : Array.isArray(fields)
+                  ? (fields as readonly string[]).map((field) => [field, null])
+                  : Object.entries(fields)
+        for (const [field, message] of expected) {
+            const messages = errors[field]
+            if (messages === undefined || messages.length === 0) {
+                const failed = Object.keys(errors)
+                assert.fail(
+                    `${this.#request} has no validation error for "${field}".${failed.length > 0 ? ` The failing fields are: ${failed.join(', ')}.` : ''}`,
+                )
+            }
+            if (message !== null && !messages.some((item) => item.includes(message)))
+                assert.fail(`The validation errors for "${field}" are ${JSON.stringify(messages)}, and none contains "${message}".`)
+        }
+        return this
+    }
+
+    /** The request passed validation (on `fields`, or on every field). */
+    assertValid(fields?: readonly string[], bag = 'default'): this {
+        const errors = this.#validationErrors(bag) ?? {}
+        const failing = Object.keys(errors).filter((field) => fields === undefined || fields.includes(field))
+        if (failing.length > 0) assert.fail(`${this.#request} failed validation on ${failing.join(', ')}: ${JSON.stringify(errors)}`)
         return this
     }
 

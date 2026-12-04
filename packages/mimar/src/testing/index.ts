@@ -1,5 +1,6 @@
 export { LogFake } from '../log/index.ts'
 export { TestClock } from '../time/index.ts'
+export { fakeFile } from './files.ts'
 export { TestResponse } from './response.ts'
 export {
     CommandResult,

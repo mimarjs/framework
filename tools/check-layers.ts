@@ -24,10 +24,81 @@ const importPatterns = [
     /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g, // import('…')
 ]
 
+/**
+ * Marks which characters of `source` are code: not inside a comment, a string, a regular expression or the text of a
+ * template literal. Template text such as a generator's stub holds `import … from '…'` lines that are not imports.
+ */
+function codePositions(source: string): Uint8Array {
+    const code = new Uint8Array(source.length)
+    const templates: number[] = [] // the brace depth at each open `${`
+    let depth = 0
+    let last = '' // the last code character that is not a space, to tell a regular expression from a division
+    let index = 0
+    const templateText = () => {
+        while (index < source.length) {
+            if (source[index] === '\\') index += 2
+            else if (source[index] === '`') {
+                index++
+                return
+            } else if (source[index] === '$' && source[index + 1] === '{') {
+                templates.push(++depth)
+                index += 2
+                return
+            } else index++
+        }
+    }
+    while (index < source.length) {
+        const character = source[index]!
+        const next = source[index + 1]
+        if (character === '/' && next === '/') {
+            while (index < source.length && source[index] !== '\n') index++
+        } else if (character === '/' && next === '*') {
+            const end = source.indexOf('*/', index + 2)
+            index = end < 0 ? source.length : end + 2
+        } else if (character === "'" || character === '"') {
+            index++
+            while (index < source.length && source[index] !== character && source[index] !== '\n') index += source[index] === '\\' ? 2 : 1
+            index++
+            last = character
+        } else if (character === '/' && (last === '' || '(,=:[!&|?{};+-*%<>~^'.includes(last))) {
+            let inClass = false
+            index++
+            while (index < source.length && source[index] !== '\n' && (inClass || source[index] !== '/')) {
+                if (source[index] === '\\') index++
+                else if (source[index] === '[') inClass = true
+                else if (source[index] === ']') inClass = false
+                index++
+            }
+            index++
+            last = '/'
+        } else if (character === '`') {
+            index++
+            templateText()
+            last = '`'
+        } else if (character === '}' && templates.at(-1) === depth) {
+            templates.pop()
+            depth--
+            index++
+            templateText()
+            last = '`'
+        } else {
+            if (character === '{') depth++
+            if (character === '}') depth--
+            code[index] = 1
+            if (!/\s/.test(character)) last = character
+            index++
+        }
+    }
+    return code
+}
+
 export function findImports(source: string): Import[] {
+    const code = codePositions(source)
     const found: Import[] = []
     for (const pattern of importPatterns) {
         for (const match of source.matchAll(pattern)) {
+            const keyword = match.index + match[0].search(/from|import/)
+            if (code[keyword] !== 1) continue
             const specifier = match[1]!
             const line = source.slice(0, match.index).split('\n').length
             found.push({ specifier, line })
@@ -69,7 +140,8 @@ export function checkLayers(root: string): string[] {
             continue
         }
 
-        if (file.endsWith('/index.ts') && file.split('/').length === 2) {
+        const nestedIndex = own !== null && Object.values(ownConfig?.nested ?? {}).some((folder) => file === `${own}/${folder}/index.ts`)
+        if (file.endsWith('/index.ts') && (file.split('/').length === 2 || nestedIndex)) {
             const statements = withoutComments(source)
                 .split(/;|\n(?=\s*export\b)/)
                 .map((statement) => statement.trim())

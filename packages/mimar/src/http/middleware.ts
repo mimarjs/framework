@@ -127,15 +127,26 @@ export class MiddlewareConfig {
     }
 }
 
-/** Composes middleware around a final step. Built once per route, not per request. */
+/**
+ * Composes middleware around a final step. Built once per route, not per request. With `rescue`, an error thrown by a
+ * middleware becomes a response right there, so the middleware around it (the session, cookies) still sees a response:
+ * `next` never throws.
+ */
 export function compose(
     stack: readonly Middleware[],
     last: (request: HttpRequest) => Promise<HttpResponse>,
+    rescue?: (error: unknown, request: HttpRequest) => Promise<HttpResponse>,
 ): (request: HttpRequest) => Promise<HttpResponse> {
-    return stack.reduceRight<(request: HttpRequest) => Promise<HttpResponse>>(
-        (next, middleware) => (request) => middleware(request, next),
-        last,
-    )
+    return stack.reduceRight<(request: HttpRequest) => Promise<HttpResponse>>((next, middleware) => {
+        if (rescue === undefined) return (request) => middleware(request, next)
+        return async (request) => {
+            try {
+                return await middleware(request, next)
+            } catch (error) {
+                return rescue(error, request)
+            }
+        }
+    }, last)
 }
 
 /** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */

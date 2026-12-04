@@ -168,7 +168,10 @@
         },
         "testing": {
             "layer": 6,
-            "subpath": "./testing"
+            "subpath": "./testing",
+            "nested": {
+                "./testing/conformance": "conformance"
+            }
         }
     },
     "sameLayer": [
@@ -271,6 +274,36 @@
             "from": "console",
             "to": "log",
             "why": "each command's log lines carry the command name"
+        },
+        {
+            "from": "validation",
+            "to": "http",
+            "why": "authorizers receive the request, and validation errors render responses"
+        },
+        {
+            "from": "session",
+            "to": "http",
+            "why": "the session is middleware: it reads the request and sets its cookie on the response"
+        },
+        {
+            "from": "view",
+            "to": "http",
+            "why": "views read the current request (head metadata) and render responses"
+        },
+        {
+            "from": "view",
+            "to": "session",
+            "why": "form helpers read the CSRF token, old input and errors from the session"
+        },
+        {
+            "from": "routing",
+            "to": "view",
+            "why": "a route can carry head metadata (the type only)"
+        },
+        {
+            "from": "http",
+            "to": "validation",
+            "why": "request.query() hands the query string to validation (types and one lazy import; request.validate() uses a protocol instead)"
         }
     ],
     "forbidden": [

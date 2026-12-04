@@ -104,6 +104,24 @@ describe('check-layers', () => {
         )
         assert.equal(imports[1]!.line, 4)
     })
+
+    test('ignores import text in strings, template literals, comments and regular expressions', () => {
+        const open = '$' + '{' // a template placeholder, written into the source under test
+        const source = [
+            "import a from 'a'",
+            `const stub = \`import { x } from 'mimar/http'\n${open}\`nested from 'n'\`}import('t')\``,
+            `const quoted = "import { y } from 'mimar/view'"`,
+            "// import z from 'z'",
+            "/* export * from 'w' */",
+            "const pattern = /from 'r'/",
+            "const half = 1 / 2; import('b')",
+            `const done = \`${open}'s'}\` ; export { c } from 'c'`,
+        ].join('\n')
+        assert.deepEqual(
+            findImports(source).map((found) => found.specifier),
+            ['a', 'b', 'c'],
+        )
+    })
 })
 
 describe('check-exports', () => {

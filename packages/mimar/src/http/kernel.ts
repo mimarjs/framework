@@ -12,13 +12,13 @@ import { existsSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { BlockList, isIP } from 'node:net'
 import { join, normalize, sep } from 'node:path'
-import { HttpError } from '../errors/index.ts'
+import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, parseJsonBody, requestSlot } from './request.ts'
-import { renderError } from './render.ts'
+import { renderError, renderOwn } from './render.ts'
 import { file, fromWebResponse, HttpResponse } from './response.ts'
 import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
@@ -46,6 +46,8 @@ export interface HealthCheck {
 export interface ErrorHandling {
     /** The application's renderers (`exceptions.render`); null when none applies. */
     render(error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null>
+    /** The HTML page for an error status: the application's error pages, or the debug page. Null for the built-in page. */
+    page?(status: number, message: string, error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null>
     /** Records an error (log and report hooks); the kernel calls it for 5xx and status-less errors. */
     report(error: unknown, context: Record<string, unknown>): void
     debug: boolean
@@ -103,7 +105,11 @@ export class HttpKernel {
     constructor(options: KernelOptions) {
         this.#options = options
         this.#proxies = proxyList(options.trustedProxies)
-        this.#global = compose(options.middleware.global, (request) => this.#route(request))
+        this.#global = compose(
+            options.middleware.global,
+            (request) => this.#route(request),
+            (error, request) => this.#error(error, request),
+        )
     }
 
     /** How many requests are being handled now. */
@@ -141,7 +147,7 @@ export class HttpKernel {
                 raw: incoming,
                 signal: client.signal,
             },
-            (response, head, signal) => writeToNode(response, outgoing, head, signal),
+            (response, head, signal, secure) => writeToNode(response, outgoing, head, signal, secure),
         ).catch((error: unknown) => {
             this.#options.errors.report(error, { during: 'writing the response' })
             if (!outgoing.headersSent) outgoing.writeHead(500).end()
@@ -167,8 +173,8 @@ export class HttpKernel {
                 raw: null,
                 signal: request.signal,
             },
-            async (response, head, signal) => {
-                result = toWebResponse(response, head, signal)
+            async (response, head, signal, secure) => {
+                result = toWebResponse(response, head, signal, secure)
             },
         )
         this.#track(work)
@@ -183,7 +189,7 @@ export class HttpKernel {
 
     async #run(
         incoming: IncomingRequest,
-        send: (response: HttpResponse, head: boolean, signal: AbortSignal) => Promise<void>,
+        send: (response: HttpResponse, head: boolean, signal: AbortSignal, secure: boolean) => Promise<void>,
     ): Promise<void> {
         const started = performance.now()
         const { app } = this.#options
@@ -209,6 +215,14 @@ export class HttpKernel {
                     ? httpRequestChannel.tracePromise(() => this.#respond(current), { request: current })
                     : this.#respond(current),
             )
+            if (response.session.length > 0) {
+                app.report(
+                    new MimarError(
+                        'E_SESSION_NOT_STARTED',
+                        `The response to ${current.method} ${current.path} flashes to the session (with(), withErrors() or withInput()), but the route has no session. Move the route to routes/web.ts, or add startSession() to its middleware.`,
+                    ),
+                )
+            }
             response = await handle.run(async () => {
                 try {
                     return prepare(response)
@@ -216,12 +230,12 @@ export class HttpKernel {
                     return this.#error(error, current)
                 }
             })
-            await handle.run(() => send(response, current.method === 'HEAD', handle!.scope.signal))
+            await handle.run(() => send(response, current.method === 'HEAD', handle!.scope.signal, current.isSecure()))
         } catch (error) {
             // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
             if (request === null) {
                 response = await renderError(error, null, { debug: false, json: false })
-                await send(prepare(response), false, new AbortController().signal)
+                await send(prepare(response), false, new AbortController().signal, false)
                 return
             }
             throw error
@@ -357,13 +371,18 @@ export class HttpKernel {
         const { middleware } = this.#options
         const group = route.group === 'web' ? middleware.web : route.group === 'api' ? middleware.api : []
         const stack = [...group, ...route.middleware].filter((item) => !route.without.some((target) => isMiddleware(item, target)))
-        pipeline = compose(stack, async (request) => {
-            try {
-                return await this.#handler(route, request)
-            } catch (error) {
-                return this.#error(error, request)
-            }
-        })
+        const rescue = (error: unknown, request: HttpRequest) => this.#error(error, request)
+        pipeline = compose(
+            stack,
+            async (request) => {
+                try {
+                    return await this.#handler(route, request)
+                } catch (error) {
+                    return rescue(error, request)
+                }
+            },
+            rescue,
+        )
         this.#pipelines.set(route, pipeline)
         return pipeline
     }
@@ -422,13 +441,31 @@ export class HttpKernel {
         const { errors } = this.#options
         const status = (error as { status?: unknown } | null)?.status
         if (typeof status !== 'number' || status >= 500) errors.report(error, {})
+        // 1. the error's own render(), 2. the application's renderers, 3. its status, 4. a 500
+        try {
+            const own = await renderOwn(error, request)
+            if (own !== null) return own
+        } catch (failure) {
+            errors.report(failure, { during: 'the render() method of the error' })
+        }
         try {
             const custom = await errors.render(error, request)
             if (custom !== null) return custom
-        } catch (renderError) {
-            errors.report(renderError, { during: 'an exceptions.render callback' })
+        } catch (failure) {
+            errors.report(failure, { during: 'an exceptions.render callback' })
         }
-        return renderError(error, request, { debug: errors.debug, json: request.route?.group === 'api' })
+        return renderError(error, request, {
+            debug: errors.debug,
+            json: request.route?.group === 'api',
+            page: async (code, message) => {
+                try {
+                    return (await errors.page?.(code, message, error, request)) ?? null
+                } catch (failure) {
+                    errors.report(failure, { during: `rendering the ${code} error page` })
+                    return null
+                }
+            },
+        })
     }
 
     async #health(checks: readonly HealthCheck[]): Promise<HttpResponse> {

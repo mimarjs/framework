@@ -1,0 +1,45 @@
+import type { Readable } from 'node:stream';
+/** The type of a file from its first bytes: `{ type, extension }`, or plain text, or binary data. */
+export declare function sniff(bytes: Uint8Array): {
+    type: string;
+    extension: string;
+};
+/** Width and height of a PNG, GIF, JPEG or WebP image, read from its header. */
+export declare function imageSize(bytes: Uint8Array): {
+    width: number;
+    height: number;
+} | null;
+/** A file from a multipart request, already on disk in a temporary folder that is removed after the response. */
+export declare class UploadedFile {
+    #private;
+    /** The client's name for the file. Untrusted: shown to people, never used for a path. */
+    readonly name: string;
+    readonly size: number;
+    /** The type detected from the file's bytes. */
+    readonly mimeType: string;
+    /** The extension for the detected type. */
+    readonly extension: string;
+    /** The type the client claimed. Untrusted. */
+    readonly clientMimeType: string;
+    /** Where the temporary copy is. It is removed after the response. */
+    readonly path: string;
+    constructor(init: {
+        name: string;
+        size: number;
+        clientMimeType: string;
+        path: string;
+        head: Uint8Array;
+    });
+    /** Whether the detected type is an image. */
+    isImage(): boolean;
+    /** Width and height, for images whose header can be read. */
+    dimensions(): {
+        width: number;
+        height: number;
+    } | null;
+    stream(): Readable;
+    bytes(): Promise<Uint8Array>;
+    toJSON(): Record<string, unknown>;
+    /** Reads the first bytes of a file on disk (for files that did not come through a request, such as `fakeFile`). */
+    static headOf(path: string): Promise<Uint8Array>;
+}

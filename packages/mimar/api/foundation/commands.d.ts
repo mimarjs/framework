@@ -1,6 +1,27 @@
 /** Where this copy of the framework keeps its guides. */
 export declare function docsDirectory(): string;
 export declare const builtInCommands: readonly (import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string>;
+}, {
+    readonly resource: import("../console/command.ts").Flag<boolean>;
+    readonly api: import("../console/command.ts").Flag<boolean>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string>;
+}, {
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string>;
+}, {
+    readonly command: import("../console/command.ts").Flag<string | undefined>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string>;
+}, {
+    readonly unit: import("../console/command.ts").Flag<boolean>;
+    readonly feature: import("../console/command.ts").Flag<boolean>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly command: import("../console/command.ts").Arg<string | undefined>;
 }, {}> | import("../console/command.ts").CommandDefinition<{
     readonly expression: import("../console/command.ts").Arg<string>;
@@ -21,4 +42,8 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly show: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly secret: import("../console/command.ts").Flag<string | undefined>;
+    readonly withSecret: import("../console/command.ts").Flag<boolean>;
+    readonly retry: import("../console/command.ts").Flag<number | undefined>;
 }> | import("../console/command.ts").CommandDefinition<{}, {}>)[];

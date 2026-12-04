@@ -3,6 +3,7 @@ import type { EnvValues } from '../env/index.ts';
 import { type Application, CommandResult, type Registrar } from '../foundation/index.ts';
 import type { DurationInput, Frozen, Key } from '../support/index.ts';
 import type { Config } from '../config/index.ts';
+import { type SessionData } from '../session/index.ts';
 import { TestClock } from '../time/index.ts';
 import { TestResponse } from './response.ts';
 export interface RequestOptions {
@@ -12,6 +13,8 @@ export interface RequestOptions {
     json?: unknown;
     /** A browser-style form body (application/x-www-form-urlencoded). */
     form?: Readonly<Record<string, string | number | boolean | readonly (string | number)[]>>;
+    /** A multipart body, for uploads: strings and files (see `fakeFile`). */
+    multipart?: Readonly<Record<string, string | number | boolean | Blob | readonly (string | Blob)[]>>;
     /** A raw body. */
     body?: string | Uint8Array;
 }
@@ -19,6 +22,17 @@ interface ClientState {
     readonly headers: Readonly<Record<string, string>>;
     readonly followRedirects: boolean;
     readonly ip: string;
+    /** The cookies the browser holds, as sent on the wire. Shared by every client derived from one test application. */
+    readonly jar: Map<string, string>;
+    /** Cookies this client adds to every request: [name, value, encrypted]. */
+    readonly cookies: readonly (readonly [string, string, boolean])[];
+    /** Values to put in the session before the next request (once). */
+    readonly seed: {
+        readonly data: SessionData;
+        done: boolean;
+    } | null;
+    /** Whether requests leave out the same-origin marker, so CSRF protection applies. */
+    readonly csrf: boolean;
 }
 /** The application a test works with. Requests go through the whole kernel in-process. */
 export declare class TestApplication {
@@ -33,6 +47,23 @@ export declare class TestApplication {
     /** A client whose requests come from `url` (sets Referer). */
     from(url: string): TestApplication;
     followingRedirects(): TestApplication;
+    /** A client whose requests come from this IP address. */
+    withIp(ip: string): TestApplication;
+    /** A client that sends this cookie, encrypted as encryptCookies() expects. */
+    withCookie(name: string, value: string): TestApplication;
+    /** A client that sends this cookie as it is. */
+    withUnencryptedCookie(name: string, value: string): TestApplication;
+    /** Puts these values in the session before the next request. */
+    withSession(data: SessionData): TestApplication;
+    /**
+     * A client whose requests are not marked same-origin, so CSRF protection applies: send `_token` or the X-CSRF-TOKEN
+     * header with `await app.csrfToken()`.
+     */
+    withCsrf(): TestApplication;
+    /** The session's CSRF token (a session is started when there is none yet). */
+    csrfToken(): Promise<string>;
+    /** The session's values as the browser's cookie stands now. */
+    session(): Promise<SessionData>;
     get(path: string, options?: RequestOptions): Promise<TestResponse>;
     post(path: string, options?: RequestOptions): Promise<TestResponse>;
     put(path: string, options?: RequestOptions): Promise<TestResponse>;

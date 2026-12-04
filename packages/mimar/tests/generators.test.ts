@@ -1,0 +1,253 @@
+// The make:* generators: each writes its file, refuses to replace one, normalizes the name and prints the next step.
+// The last test generates every kind of file into a new application, adds the printed lines to its route files and
+// bootstrap, and checks the result with tsc and Biome, then serves it.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after, describe, test } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { Application } from 'mimar'
+import { createTestApp, type TestApplication } from 'mimar/testing'
+
+const framework = join(import.meta.dirname, '..')
+const repository = join(framework, '..', '..')
+const roots: string[] = []
+
+after(() => {
+    for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
+
+/** A new application folder: the files of the starter that the generated code imports, and nothing else. */
+function skeleton(): string {
+    const root = mkdtempSync(join(tmpdir(), 'mimar-generators-'))
+    roots.push(root)
+    const files: Record<string, string> = {
+        'package.json': JSON.stringify(
+            {
+                name: 'app',
+                private: true,
+                type: 'module',
+                exports: {
+                    './bootstrap/*': './bootstrap/*.ts',
+                    './routes/*': './routes/*.ts',
+                    './tests/*': './tests/*.ts',
+                    './*': './app/*.ts',
+                },
+            },
+            null,
+            4,
+        ),
+        'tsconfig.json': readFileSync(join(repository, 'examples', 'hello', 'tsconfig.json'), 'utf8'),
+        'tests/setup.ts':
+            "import { defineTests } from 'mimar/testing'\nimport { app } from 'app/bootstrap/app'\n\nexport const test = defineTests(app)\n",
+        'app/providers/app-service-provider.ts':
+            "import { defineProvider } from 'mimar'\n\nexport const AppServiceProvider = defineProvider({ name: 'app' })\n",
+    }
+    for (const [file, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, file)), { recursive: true })
+        writeFileSync(join(root, file), text)
+    }
+    mkdirSync(join(root, 'node_modules'))
+    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'dir')
+    symlinkSync(join(repository, 'node_modules', '@types'), join(root, 'node_modules', '@types'), 'dir')
+    return root
+}
+
+async function generatorApp(root: string): Promise<TestApplication> {
+    return createTestApp(Application.configure({ basePath: root }).create(), { env: { LOG_CHANNEL: 'null' } })
+}
+
+/** The indented lines a generator printed: what to copy into another file. */
+function linesToAdd(output: string): string[] {
+    return output
+        .split('\n')
+        .filter((line) => line.startsWith('    '))
+        .map((line) => line.slice(4))
+}
+
+describe('make:*', () => {
+    test('make:handler writes a resource and prints the lines for routes/web.ts', async () => {
+        const root = skeleton()
+        const instance = await generatorApp(root)
+        const result = await instance.command('make:handler photos --resource')
+        result.assertSuccessful()
+        assert.equal(
+            result.output,
+            [
+                'Created app/http/handlers/photos.ts',
+                'Add this to routes/web.ts:',
+                '',
+                "    import * as photos from 'app/http/handlers/photos'",
+                "    route.resource('/photos', photos)",
+                '',
+            ].join('\n'),
+        )
+        const file = readFileSync(join(root, 'app/http/handlers/photos.ts'), 'utf8')
+        assert.match(file, /^export function index\(_request: HttpRequest\) \{\n {4}return view\(\(\) => html`<h1>Photos<\/h1>`\)\n\}$/m)
+        assert.match(
+            file,
+            /^export function update\(request: HttpRequest<\{ photo: string \}>\) \{\n {4}return redirectRoute\(show, \{ photo: request\.param\('photo'\) \}\)/m,
+        )
+        for (const action of ['index', 'create', 'store', 'show', 'edit', 'update', 'destroy'])
+            assert.match(file, new RegExp(`export function ${action}\\(`))
+        await instance.app.close()
+    })
+
+    test('never replaces a file, unless --force', async () => {
+        const root = skeleton()
+        const instance = await generatorApp(root)
+        ;(await instance.command('make:handler photos')).assertSuccessful()
+        writeFileSync(join(root, 'app/http/handlers/photos.ts'), '// mine\n')
+        ;(await instance.command('make:handler photos --resource'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('app/http/handlers/photos.ts already exists. Pass --force to replace it.')
+        assert.equal(readFileSync(join(root, 'app/http/handlers/photos.ts'), 'utf8'), '// mine\n')
+        ;(await instance.command('make:handler photos --force')).assertSuccessful()
+        assert.notEqual(readFileSync(join(root, 'app/http/handlers/photos.ts'), 'utf8'), '// mine\n')
+        await instance.app.close()
+    })
+
+    test('names are normalized, whatever case they are typed in', async () => {
+        const root = skeleton()
+        const instance = await generatorApp(root)
+        ;(await instance.command('make:handler BlogPosts --resource'))
+            .assertOutputContains('Created app/http/handlers/blog-posts.ts')
+            .assertOutputContains("import * as blogPosts from 'app/http/handlers/blog-posts'")
+            .assertOutputContains("route.resource('/blog-posts', blogPosts)")
+        assert.match(readFileSync(join(root, 'app/http/handlers/blog-posts.ts'), 'utf8'), /HttpRequest<\{ blog_post: string \}>/)
+        ;(await instance.command('make:handler posts.comments --resource'))
+            .assertOutputContains('Created app/http/handlers/post-comments.ts')
+            .assertOutputContains("route.resource('/posts/{post}/comments', postComments)")
+        ;(await instance.command('make:handler Admin/Users'))
+            .assertOutputContains('Created app/http/handlers/admin/users.ts')
+            .assertOutputContains("route.get('/admin/users', users.index)")
+        ;(await instance.command('make:middleware EnsureTeamMember'))
+            .assertOutputContains('Created app/http/middleware/ensure-team-member.ts')
+            .assertOutputContains('.middleware(ensureTeamMember())')
+        ;(await instance.command('make:command SendEmails'))
+            .assertOutputContains('Created app/console/commands/send-emails.ts')
+            .assertOutputContains('Run it: mimar app:send-emails')
+        ;(await instance.command('make:provider BillingServiceProvider'))
+            .assertOutputContains('Created app/providers/billing-service-provider.ts')
+            .assertOutputContains('.withProviders([AppServiceProvider, BillingServiceProvider])')
+        ;(await instance.command('make:test PostsTest')).assertOutputContains('Created tests/feature/posts.test.ts')
+        ;(await instance.command('make:test money.test.ts --unit')).assertOutputContains('Created tests/unit/money.test.ts')
+        await instance.app.close()
+    })
+
+    test('a name that cannot be a file or an export is refused, saying why', async () => {
+        const instance = await generatorApp(skeleton())
+        ;(await instance.command('make:handler 1photos'))
+            .assertExitCode(1)
+            .assertErrorOutputContains(
+                '"1photos" is not a name a file can have here. Use letters, digits, - and _, starting with a letter, and / for a sub-folder: make:handler photos, make:handler posts.comments.',
+            )
+        ;(await instance.command('make:handler ../escape'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('is not a name a file can have here')
+        ;(await instance.command('make:handler delete'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('The name gives the export "delete", which is a reserved word. Choose another name.')
+        ;(await instance.command('make:middleware define-middleware'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('The name gives the export "defineMiddleware", which the file itself imports. Choose another name.')
+        ;(await instance.command('make:command send --command=Send'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('"Send" is not a command name. Use lowercase words with dashes, grouped with colons: emails:send.')
+        ;(await instance.command('make:provider provider'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('Name the provider after what it provides')
+        ;(await instance.command('make:test posts --unit --feature'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('A test is --unit or --feature, not both.')
+        await instance.app.close()
+    })
+
+    test('the generated files pass tsc and Biome once the printed lines are added, and the application runs them', async () => {
+        const root = skeleton()
+        const instance = await generatorApp(root)
+        const web: string[] = []
+        const api: string[] = []
+        const run = async (line: string) => {
+            const result = await instance.command(line)
+            result.assertSuccessful()
+            return linesToAdd(result.output)
+        }
+        web.push(...(await run('make:handler photos --resource')))
+        web.push(...(await run('make:handler blog-posts --resource')))
+        web.push(...(await run('make:handler posts.comments --resource')))
+        web.push(...(await run('make:handler admin/users')))
+        api.push(...(await run('make:handler videos --resource --api')))
+        api.push(...(await run('make:handler status --api')))
+        const [middlewareImport, middlewareUse] = await run('make:middleware ensure-team-member')
+        const [providerImport, providerUse] = await run('make:provider billing')
+        await run('make:command send-emails')
+        await run('make:test posts')
+        await run('make:test money --unit')
+        await instance.app.close()
+
+        const routeFile = (lines: string[], extra: string[] = []) => {
+            const imports = [...lines.filter((line) => line.startsWith('import')), ...extra]
+            const routes = lines.filter((line) => line.startsWith('route.'))
+            return `import type { Router } from 'mimar/routing'\n${imports.join('\n')}\n\nexport default (route: Router) => {\n${routes.map((line) => `    ${line}`).join('\n')}\n}\n`
+        }
+        const users = web.indexOf("route.get('/admin/users', users.index)")
+        assert.ok(users >= 0 && middlewareUse !== undefined)
+        web[users] = `${web[users]}${middlewareUse}`
+        mkdirSync(join(root, 'routes'))
+        writeFileSync(join(root, 'routes/web.ts'), routeFile(web, [middlewareImport!]))
+        writeFileSync(join(root, 'routes/api.ts'), routeFile(api))
+        mkdirSync(join(root, 'bootstrap'))
+        writeFileSync(
+            join(root, 'bootstrap/app.ts'),
+            [
+                "import { Application } from 'mimar'",
+                "import { AppServiceProvider } from 'app/providers/app-service-provider'",
+                providerImport,
+                "import api from 'app/routes/api'",
+                "import web from 'app/routes/web'",
+                '',
+                `export const app = Application.configure({ basePath: \`\${import.meta.dirname}/..\` })`,
+                '    .withRouting((routing) => {',
+                '        routing.web(web).api(api)',
+                '    })',
+                `    ${providerUse}`,
+                '    .create()',
+                '',
+            ].join('\n'),
+        )
+
+        const tsc = spawnSync(join(repository, 'node_modules', '.bin', 'tsc'), ['--noEmit', '-p', join(root, 'tsconfig.json')], {
+            encoding: 'utf8',
+        })
+        assert.equal(tsc.status, 0, `tsc found errors in the generated application:\n${tsc.stdout}${tsc.stderr}`)
+        const generated = ['app/http', 'app/console', 'app/providers/billing-service-provider.ts', 'tests/feature', 'tests/unit'].map(
+            (path) => join(root, path),
+        )
+        const biome = spawnSync(
+            join(repository, 'node_modules', '.bin', 'biome'),
+            ['check', `--config-path=${repository}`, '--error-on-warnings', '--colors=off', ...generated],
+            { encoding: 'utf8' },
+        )
+        assert.equal(biome.status, 0, `Biome would change the generated files:\n${biome.stdout}${biome.stderr}`)
+
+        const { app } = (await import(pathToFileURL(join(root, 'bootstrap', 'app.ts')).href)) as { app: Application }
+        const served = await createTestApp(app, { env: { LOG_CHANNEL: 'null' } })
+        ;(await served.get('/photos')).assertOk().assertSee('<h1>Photos</h1>')
+        ;(await served.get('/photos/7')).assertOk().assertSee('<h1>Photo 7</h1>')
+        ;(await served.post('/photos')).assertRedirect('/photos')
+        ;(await served.put('/photos/7')).assertRedirect('/photos/7')
+        ;(await served.get('/blog-posts/3/edit')).assertOk().assertSee('<h1>Edit blog post 3</h1>')
+        ;(await served.delete('/posts/1/comments/2')).assertRedirect('/posts/1/comments')
+        ;(await served.get('/admin/users')).assertOk().assertSee('<h1>Users</h1>')
+        ;(await served.post('/api/videos')).assertCreated()
+        ;(await served.get('/api/videos/5')).assertOk().assertExactJson({ data: { id: '5' } })
+        ;(await served.delete('/api/videos/5')).assertNoContent()
+        ;(await served.get('/api/status')).assertOk().assertExactJson({})
+        ;(await served.command('app:send-emails')).assertSuccessful().assertOutputContains('Done.')
+        assert.ok(app.providers.some((provider) => provider.name === 'billing'))
+        await served.app.close()
+    })
+})

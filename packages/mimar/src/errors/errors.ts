@@ -30,14 +30,15 @@ export class MimarError extends Error {
 export class HttpError extends MimarError {
     readonly headers: Readonly<Record<string, string>>
 
-    constructor(status: number, message?: string, headers: Record<string, string> = {}) {
+    /** `code` defaults to `E_HTTP_<status>`; subclasses name their own (`E_TOKEN_MISMATCH`). */
+    constructor(status: number, message?: string, headers: Record<string, string> = {}, code?: string) {
         if (!Number.isInteger(status) || status < 400 || status > 599) {
             throw new MimarError(
                 'E_INVALID_STATUS',
                 `abort() takes an error status from 400 to 599, not ${status}. Use a redirect or a response for other statuses.`,
             )
         }
-        super(`E_HTTP_${status}`, message ?? STATUS_CODES[status] ?? 'Error', { status })
+        super(code ?? `E_HTTP_${status}`, message ?? STATUS_CODES[status] ?? 'Error', { status })
         this.headers = Object.freeze({ ...headers })
     }
 }

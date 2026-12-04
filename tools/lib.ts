@@ -4,7 +4,8 @@ import { join, relative, resolve, sep } from 'node:path'
 
 export interface LayerConfig {
     layers: string[]
-    modules: Record<string, { layer: number; subpath?: string }>
+    /** `nested`: extra public subpaths inside a module (an optional part that should not load with its parent), subpath → folder. */
+    modules: Record<string, { layer: number; subpath?: string; nested?: Record<string, string> }>
     sameLayer: { from: string; to: string; why: string }[]
     forbidden: { from: string; to: string; why: string }[]
     foundationImporters: string[]

@@ -38,6 +38,8 @@ export interface ResolvedRoute {
     readonly kind: 'handler' | 'mount' | 'node';
     /** Where it was registered, for messages: `routes/web.ts` or `app/http/handlers/posts.ts show`. */
     readonly source: string;
+    /** Data other modules attach to the route: `head` (the view module's head metadata). */
+    readonly meta: Readonly<Record<string, unknown>>;
 }
 export type MatchResult = {
     readonly kind: 'found';
@@ -54,4 +56,10 @@ export interface RouteMatcher {
     match(method: Method, path: string, host: string): MatchResult;
     /** The fallback route, if one was registered. */
     fallback(): ResolvedRoute | null;
+}
+/** How `request.validate(input)` reaches the validation layer without the HTTP layer depending on it. */
+export declare const validateWith: unique symbol;
+/** Something `request.validate()` accepts: an input that says who may send it. */
+export interface Validates<T> {
+    [validateWith](request: HttpRequest<unknown>): Promise<T>;
 }

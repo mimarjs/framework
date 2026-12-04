@@ -1,0 +1,63 @@
+// The files `make:middleware`, `make:command`, `make:provider` and `make:test` write.
+
+export function middlewareStub(stub: { readonly name: string }): string {
+    return `import { defineMiddleware } from 'mimar/http'
+
+export const ${stub.name} = defineMiddleware(
+    () => async (request, next) => {
+        // Before the handler. Return a response here to stop the request.
+        const response = await next(request)
+        // After the handler. Change the response, or return another one.
+        return response
+    },
+    '${stub.name}',
+)
+`
+}
+
+export function commandStub(stub: { readonly name: string; readonly command: string; readonly description: string }): string {
+    return `import { defineCommand } from 'mimar/console'
+
+export const ${stub.name} = defineCommand({
+    name: '${stub.command}',
+    description: '${stub.description}',
+    run({ io }) {
+        io.success('Done.')
+    },
+})
+`
+}
+
+export function providerStub(stub: { readonly name: string; readonly provider: string }): string {
+    return `import { defineProvider } from 'mimar'
+
+export const ${stub.name} = defineProvider({
+    name: '${stub.provider}',
+
+    /** Bind services here: app.singleton(Service, () => new Service()). Nothing can be resolved yet. */
+    register(_app) {},
+
+    /** Runs after every provider has registered: resolve services, run startup checks. */
+    boot(_app) {},
+})
+`
+}
+
+export function testStub(stub: { readonly kind: 'feature' | 'unit' }): string {
+    if (stub.kind === 'unit') {
+        return `import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+test('an example', () => {
+    assert.equal(1 + 1, 2)
+})
+`
+    }
+    return `import { test } from 'app/tests/setup'
+
+test('the home page answers', async (app) => {
+    const response = await app.get('/')
+    response.assertOk()
+})
+`
+}

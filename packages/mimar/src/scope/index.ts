@@ -17,5 +17,6 @@ export {
     type ScopeKind,
     type ScopeSlot,
     scopeSlot,
+    userSlot,
     withChildScope,
 } from './scope.ts'

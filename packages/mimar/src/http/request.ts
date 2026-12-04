@@ -4,8 +4,10 @@ import type { IncomingMessage } from 'node:http'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { scopeSlot } from '../scope/index.ts'
 import { parseSizeBytes } from '../support/index.ts'
+import type { Output, Shape } from '../validation/index.ts'
+import { parseForm } from './form.ts'
 import { verifySignedUrl } from './signature.ts'
-import { defaultLimits, type Handler, type Limits, type Method, type ResolvedRoute } from './types.ts'
+import { defaultLimits, type Handler, type Limits, type Method, type ResolvedRoute, type Validates, validateWith } from './types.ts'
 
 /** A body that has not been read yet: the Node request, or a web stream, or bytes in tests. */
 export type BodySource = AsyncIterable<Uint8Array> | null
@@ -84,7 +86,7 @@ export function parseJsonBody(text: string, depth: number): unknown {
 }
 
 export class HttpRequest<Params = {}> {
-    readonly method: Method
+    #method: Method
     /** The URL as the client asked for it; scheme and host come from trusted proxies' headers when there are any. */
     readonly url: URL
     readonly path: string
@@ -102,10 +104,11 @@ export class HttpRequest<Params = {}> {
     #body: BodySource
     #bytes: Promise<Uint8Array> | null = null
     #cookies: Map<string, string> | null = null
+    #input: Promise<{ data: unknown; source: 'form' | 'json' }> | null = null
     readonly #finished: (() => void | Promise<void>)[] = []
 
     constructor(init: RequestInit) {
-        this.method = init.method
+        this.#method = init.method
         this.url = init.url
         this.path = init.url.pathname
         this.headers = init.headers
@@ -116,11 +119,37 @@ export class HttpRequest<Params = {}> {
         this.#body = init.body
     }
 
+    get method(): Method {
+        return this.#method
+    }
+
+    /** spoofMethod() turns a form's POST into the PUT, PATCH or DELETE its `_method` field asks for, before routing. */
+    static overrideMethod(request: HttpRequest<unknown>, method: 'PUT' | 'PATCH' | 'DELETE'): void {
+        if (request.#method !== 'POST')
+            throw new MimarError('E_METHOD_OVERRIDE', `Only a POST can become ${method}, not a ${request.#method}.`)
+        request.#method = method
+    }
+
     /** The kernel attaches the matched route and its parameters. */
     static attachRoute(request: HttpRequest<unknown>, route: ResolvedRoute, params: Readonly<Record<string, string>>): void {
         request.#route = route
         request.#params = Object.freeze({ ...params })
         request.#limits = route.limits
+    }
+
+    /** A cookie as the client sent it, before encryptCookies() decrypted anything: for code that protects its own cookie. */
+    static rawCookie(request: HttpRequest<unknown>, name: string): string | null {
+        return parseCookies(request.headers.get('cookie')).get(name) ?? null
+    }
+
+    /** The cookies as the client sent them, for encryptCookies(). */
+    static rawCookies(request: HttpRequest<unknown>): ReadonlyMap<string, string> {
+        return parseCookies(request.headers.get('cookie'))
+    }
+
+    /** Replaces the cookies `cookie()` reads: encryptCookies() puts the decrypted values here. */
+    static replaceCookies(request: HttpRequest<unknown>, cookies: ReadonlyMap<string, string>): void {
+        request.#cookies = new Map(cookies)
     }
 
     /** The callbacks registered with `onFinish`, for the kernel to run after the response. */
@@ -222,6 +251,48 @@ export class HttpRequest<Params = {}> {
         this.#finished.push(callback)
     }
 
+    /**
+     * The validated body: `const form = await request.validate(StorePost)`. Only an input that declared who may send it
+     * (`.authorize(...)`) is accepted. Throws ValidationError (422, or back to the form) when the rules fail.
+     */
+    validate<T>(input: Validates<T>): Promise<T> {
+        return input[validateWith](this)
+    }
+
+    /** The validated query string: `await request.query({ page: v.number().integer().min(1) })`. */
+    async query<S extends Shape>(shape: S): Promise<Output<S>> {
+        const { validateQuery } = await import('../validation/index.ts')
+        return validateQuery(shape, this.url.searchParams)
+    }
+
+    /**
+     * The parsed body, for the validation layer: JSON as sent, forms with bracket notation into objects and lists. Not a
+     * free-form input bag for handlers; they validate.
+     */
+    static parsedBody(request: HttpRequest<unknown>): Promise<{ data: unknown; source: 'form' | 'json' }> {
+        request.#input ??= request.#parse()
+        return request.#input
+    }
+
+    async #parse(): Promise<{ data: unknown; source: 'form' | 'json' }> {
+        const type = this.headers.get('content-type') ?? ''
+        if (/[/+]json\b/i.test(type)) {
+            const text = await this.text()
+            return { data: text.trim() === '' ? {} : parseJsonBody(text, this.#limits.jsonDepth), source: 'json' }
+        }
+        if (/application\/x-www-form-urlencoded/i.test(type)) {
+            return {
+                data: parseForm(await this.text(), { maxFields: this.#limits.fields, maxDepth: this.#limits.jsonDepth }),
+                source: 'form',
+            }
+        }
+        if (/multipart\/form-data/i.test(type)) {
+            const { parseMultipart } = await import('./multipart.ts')
+            return { data: await parseMultipart(this, this.#limits), source: 'form' }
+        }
+        return { data: {}, source: 'form' }
+    }
+
     /** The raw body, read once, within the route's size limit. */
     bytes(): Promise<Uint8Array> {
         this.#bytes ??= this.#read()
@@ -272,6 +343,17 @@ export class HttpRequest<Params = {}> {
 
 /** The current request, for helpers that need it (`url.current()`, `redirectRoute`). */
 export const requestSlot = scopeSlot<HttpRequest<unknown>>('request')
+
+/**
+ * What the HTTP layer needs from the session: `back()` reads the last page viewed and `csrf()` the token. Set by
+ * startSession(), so this module never imports the session.
+ */
+export interface SessionBridge {
+    previousUrl(): string | null
+    token(): string
+}
+
+export const sessionBridgeSlot = scopeSlot<SessionBridge>('sessionBridge')
 
 /** The request of the current scope, or an error naming `helper` when there is none (a command, a job). */
 export function currentRequest(helper: string): HttpRequest<unknown> {

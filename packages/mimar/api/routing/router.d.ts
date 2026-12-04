@@ -1,6 +1,7 @@
 import { type Handler, type Limits, type Method, type Middleware } from '../http/index.ts';
 import type { DurationInput } from '../support/index.ts';
 import { type PathParams } from './paths.ts';
+import type { HeadData } from '../view/index.ts';
 /** A test a parameter must pass for the route to match. */
 export interface Constraint {
     readonly name: string;
@@ -39,6 +40,8 @@ export interface RouteDefinition {
     prefixMatch: boolean;
     /** Whether `route()` may link to this handler. Redirects and static folders are not link targets. */
     linkable: boolean;
+    /** Data other modules attach to the route (`head`). */
+    meta: Record<string, unknown>;
 }
 /** The fluent object a route registration returns. */
 export interface Route {
@@ -47,8 +50,12 @@ export interface Route {
     where(parameter: string, constraint: Constraint): Route;
     limits(limits: Partial<Limits>): Route;
     timeout(limit: DurationInput | false): Route;
+    /** The page's head metadata, under the application's defaults and above `head.merge()`. */
+    head(data: HeadData): Route;
 }
-type ParameterName<P extends string> = P extends `${string}/${infer Last}` ? ParameterName<Last> : P extends `${infer Base}s` ? Base : P;
+type Snake<S extends string> = S extends `${infer Head}-${infer Tail}` ? `${Head}_${Snake<Tail>}` : S;
+/** A resource's parameter: its last segment without a final "s", in snake case (`/blog-posts` → `blog_post`). */
+type ParameterName<P extends string> = P extends `${string}/${infer Last}` ? ParameterName<Last> : P extends `${infer Base}s` ? Snake<Base> : Snake<P>;
 /** The seven resource actions. `show`, `edit`, `update` and `destroy` receive the resource's parameter. */
 export type ResourceHandlers<P extends string, N extends string> = {
     index?: Handler<PathParams<P>>;

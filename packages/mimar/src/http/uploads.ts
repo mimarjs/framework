@@ -1,0 +1,139 @@
+// Uploaded files. The type is detected from the file's leading bytes, never taken from the client's header, and the
+// client's file name is kept only as information: it is never used for a path.
+import { createReadStream } from 'node:fs'
+import { open, readFile } from 'node:fs/promises'
+import type { Readable } from 'node:stream'
+
+interface Signature {
+    readonly type: string
+    readonly extension: string
+    readonly test: (bytes: Uint8Array) => boolean
+}
+
+const ascii = (bytes: Uint8Array, offset: number, text: string) =>
+    [...text].every((character, index) => bytes[offset + index] === character.charCodeAt(0))
+const starts = (bytes: Uint8Array, ...values: number[]) => values.every((value, index) => bytes[index] === value)
+
+/** The file types recognised from their first bytes, most specific first. */
+const signatures: readonly Signature[] = Object.freeze([
+    { type: 'image/jpeg', extension: 'jpg', test: (b) => starts(b, 0xff, 0xd8, 0xff) },
+    { type: 'image/png', extension: 'png', test: (b) => starts(b, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) },
+    { type: 'image/gif', extension: 'gif', test: (b) => ascii(b, 0, 'GIF87a') || ascii(b, 0, 'GIF89a') },
+    { type: 'image/webp', extension: 'webp', test: (b) => ascii(b, 0, 'RIFF') && ascii(b, 8, 'WEBP') },
+    { type: 'image/avif', extension: 'avif', test: (b) => ascii(b, 4, 'ftypavif') || ascii(b, 4, 'ftypavis') },
+    { type: 'image/heic', extension: 'heic', test: (b) => ascii(b, 4, 'ftypheic') || ascii(b, 4, 'ftypheix') },
+    { type: 'image/bmp', extension: 'bmp', test: (b) => ascii(b, 0, 'BM') },
+    { type: 'image/x-icon', extension: 'ico', test: (b) => starts(b, 0x00, 0x00, 0x01, 0x00) },
+    { type: 'application/pdf', extension: 'pdf', test: (b) => ascii(b, 0, '%PDF-') },
+    { type: 'application/zip', extension: 'zip', test: (b) => starts(b, 0x50, 0x4b, 0x03, 0x04) },
+    { type: 'application/gzip', extension: 'gz', test: (b) => starts(b, 0x1f, 0x8b) },
+    { type: 'audio/mpeg', extension: 'mp3', test: (b) => ascii(b, 0, 'ID3') || starts(b, 0xff, 0xfb) },
+    { type: 'audio/wav', extension: 'wav', test: (b) => ascii(b, 0, 'RIFF') && ascii(b, 8, 'WAVE') },
+    { type: 'audio/ogg', extension: 'ogg', test: (b) => ascii(b, 0, 'OggS') },
+    { type: 'video/mp4', extension: 'mp4', test: (b) => ascii(b, 4, 'ftyp') },
+    { type: 'video/webm', extension: 'webm', test: (b) => starts(b, 0x1a, 0x45, 0xdf, 0xa3) },
+])
+
+/** The type of a file from its first bytes: `{ type, extension }`, or plain text, or binary data. */
+export function sniff(bytes: Uint8Array): { type: string; extension: string } {
+    for (const signature of signatures) if (signature.test(bytes)) return { type: signature.type, extension: signature.extension }
+    const head = Buffer.from(bytes.subarray(0, 512)).toString('utf8')
+    if (/^\s*(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(head)) return { type: 'image/svg+xml', extension: 'svg' }
+    if (bytes.length > 0 && !bytes.subarray(0, 512).includes(0)) return { type: 'text/plain', extension: 'txt' }
+    return { type: 'application/octet-stream', extension: 'bin' }
+}
+
+/** Width and height of a PNG, GIF, JPEG or WebP image, read from its header. */
+export function imageSize(bytes: Uint8Array): { width: number; height: number } | null {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    try {
+        if (starts(bytes, 0x89, 0x50, 0x4e, 0x47)) return { width: view.getUint32(16), height: view.getUint32(20) }
+        if (ascii(bytes, 0, 'GIF8')) return { width: view.getUint16(6, true), height: view.getUint16(8, true) }
+        if (ascii(bytes, 0, 'RIFF') && ascii(bytes, 8, 'WEBP')) {
+            if (ascii(bytes, 12, 'VP8X'))
+                return { width: 1 + (view.getUint32(24, true) & 0xffffff), height: 1 + (view.getUint32(27, true) & 0xffffff) }
+            if (ascii(bytes, 12, 'VP8L')) {
+                const bits = view.getUint32(21, true)
+                return { width: 1 + (bits & 0x3fff), height: 1 + ((bits >> 14) & 0x3fff) }
+            }
+            if (ascii(bytes, 12, 'VP8 ')) return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff }
+        }
+        if (starts(bytes, 0xff, 0xd8)) {
+            let offset = 2
+            while (offset + 9 < bytes.length) {
+                if (bytes[offset] !== 0xff) return null
+                const marker = bytes[offset + 1]!
+                const length = view.getUint16(offset + 2)
+                // start-of-frame markers carry the dimensions
+                if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+                    return { width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) }
+                }
+                offset += 2 + length
+            }
+        }
+    } catch {
+        return null
+    }
+    return null
+}
+
+/** A file from a multipart request, already on disk in a temporary folder that is removed after the response. */
+export class UploadedFile {
+    /** The client's name for the file. Untrusted: shown to people, never used for a path. */
+    readonly name: string
+    readonly size: number
+    /** The type detected from the file's bytes. */
+    readonly mimeType: string
+    /** The extension for the detected type. */
+    readonly extension: string
+    /** The type the client claimed. Untrusted. */
+    readonly clientMimeType: string
+    /** Where the temporary copy is. It is removed after the response. */
+    readonly path: string
+    readonly #head: Uint8Array
+
+    constructor(init: { name: string; size: number; clientMimeType: string; path: string; head: Uint8Array }) {
+        const detected = sniff(init.head)
+        this.name = init.name
+        this.size = init.size
+        this.clientMimeType = init.clientMimeType
+        this.path = init.path
+        this.mimeType = detected.type
+        this.extension = detected.extension
+        this.#head = init.head
+    }
+
+    /** Whether the detected type is an image. */
+    isImage(): boolean {
+        return this.mimeType.startsWith('image/')
+    }
+
+    /** Width and height, for images whose header can be read. */
+    dimensions(): { width: number; height: number } | null {
+        return imageSize(this.#head)
+    }
+
+    stream(): Readable {
+        return createReadStream(this.path)
+    }
+
+    bytes(): Promise<Uint8Array> {
+        return readFile(this.path)
+    }
+
+    toJSON(): Record<string, unknown> {
+        return { name: this.name, size: this.size, mimeType: this.mimeType }
+    }
+
+    /** Reads the first bytes of a file on disk (for files that did not come through a request, such as `fakeFile`). */
+    static async headOf(path: string): Promise<Uint8Array> {
+        const handle = await open(path, 'r')
+        try {
+            const buffer = Buffer.alloc(4096)
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
+            return buffer.subarray(0, bytesRead)
+        } finally {
+            await handle.close()
+        }
+    }
+}

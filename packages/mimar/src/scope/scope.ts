@@ -214,3 +214,6 @@ export function report(error: unknown, context?: Record<string, unknown>): void 
     const text = error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error)
     process.stderr.write(`${text}\n`)
 }
+
+/** The signed-in user of the current unit of work, set by the auth layer. `authenticated` and `auth.user()` read it. */
+export const userSlot = scopeSlot<unknown>('user')

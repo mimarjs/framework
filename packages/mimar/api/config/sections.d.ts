@@ -38,12 +38,29 @@ export interface LogConfig {
 export interface HashConfig {
     cost: HashCost;
 }
+export interface SessionConfig {
+    /** `cookie` (the default: no storage needed), `file`, `memory`, or a driver registered with `app.session().extend()`. */
+    driver: string;
+    /** How long an idle session lives. */
+    lifetime: Temporal.Duration;
+    /** End the session when the browser closes, whatever the lifetime. */
+    expireOnClose: boolean;
+    /** The cookie's name. */
+    cookie: string;
+    domain: string | null;
+    path: string;
+    secure: boolean;
+    sameSite: 'lax' | 'strict' | 'none';
+    /** Where the `file` driver keeps sessions, relative to the application root. */
+    files: string;
+}
 /** The framework's configuration. Each subsystem's section is specified with that subsystem. */
 export interface Config {
     app: AppConfig;
     server: ServerConfig;
     log: LogConfig;
     hash: HashConfig;
+    session: SessionConfig;
 }
 /** A problem with the configuration that is not a single variable's value. */
 export type ConfigProblem = EnvProblem;

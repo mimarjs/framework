@@ -1,0 +1,237 @@
+// The make:* generators. Each writes one file from a stub in ./stubs and follows the same rules: it never replaces a
+// file unless given --force, never edits another file, and prints the exact lines to add where a second file must
+// change. Names are normalized: the file name in kebab case, the export in camel case (a class-like value, such as a
+// provider, in Pascal case), whatever case the name was typed in.
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { arg, defineCommand, flag, type Io } from '../console/index.ts'
+import { MimarError } from '../errors/index.ts'
+import { currentApplication } from '../scope/index.ts'
+import { camel, kebab, snake, studly } from '../str/index.ts'
+import type { Application } from './application.ts'
+import { type HandlerStub, handlerStub } from './stubs/handler.ts'
+import { commandStub, middlewareStub, providerStub, testStub } from './stubs/others.ts'
+
+function app(): Application {
+    return currentApplication('a make: command') as Application
+}
+
+/** Words that cannot name an export or an import. */
+const reservedWords: readonly string[] = Object.freeze(
+    (
+        'await break case catch class const continue debugger default delete do else enum export extends false finally for ' +
+        'function if implements import in instanceof interface let new null package private protected public return static ' +
+        'super switch this throw true try typeof var void while with yield'
+    ).split(' '),
+)
+
+const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]*$/
+
+/** Why a generator stops without writing: printed as the command's error, with exit code 1. */
+class Refusal extends MimarError {
+    constructor(message: string) {
+        super('E_GENERATOR_REFUSED', message)
+    }
+}
+
+interface Name {
+    /** Sub-folders, in kebab case: `admin` for `Admin/Users`. */
+    readonly folders: readonly string[]
+    /** The name itself in kebab case; for a nested handler, one entry per level (`posts`, `comments`). */
+    readonly parts: readonly string[]
+}
+
+/** Splits and checks a name typed on the command line: `photos`, `BlogPosts`, `admin/users`, `posts.comments`. */
+function parseName(input: string, options: { nested?: boolean; example: string }): Name {
+    const segments = input.split('/')
+    const last = segments.pop() ?? ''
+    const parts = options.nested ? last.split('.') : [last]
+    if ([...segments, ...parts].some((segment) => !segmentPattern.test(segment))) {
+        throw new Refusal(
+            `"${input}" is not a name a file can have here. Use letters, digits, - and _, starting with a letter, and / for a sub-folder: ${options.example}.`,
+        )
+    }
+    return { folders: segments.map(kebab), parts: parts.map(kebab) }
+}
+
+function identifier(name: string, taken: readonly string[] = []): string {
+    if (reservedWords.includes(name) || taken.includes(name)) {
+        throw new Refusal(
+            `The name gives the export "${name}", which ${taken.includes(name) ? 'the file itself imports' : 'is a reserved word'}. Choose another name.`,
+        )
+    }
+    return name
+}
+
+/** The rule the router uses for a resource's parameter: the word without a final "s". The framework never pluralizes. */
+function singular(word: string): string {
+    return word.endsWith('s') && word.length > 1 ? word.slice(0, -1) : word
+}
+
+function sentence(kebabName: string): string {
+    const text = kebabName.replaceAll('-', ' ')
+    return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** Writes the file, refusing to replace one unless `force`. Returns the path relative to the application root. */
+function write(relative: string, text: string, force: boolean): string {
+    const file = app().path(...relative.split('/'))
+    mkdirSync(dirname(file), { recursive: true })
+    try {
+        writeFileSync(file, text, { flag: force ? 'w' : 'wx' })
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Refusal(`${relative} already exists. Pass --force to replace it.`)
+        throw error
+    }
+    return relative
+}
+
+/** Prints what was created and the lines to add elsewhere, indented so they can be copied as they are. */
+function report(io: Io, created: string, where: string, lines: readonly string[]): void {
+    io.line(`Created ${created}`)
+    io.line(`${where}:`)
+    io.newLine()
+    for (const line of lines) io.line(line === '' ? '' : `    ${line}`)
+}
+
+/** Runs a generator, turning a refusal into an error message and exit code 1. */
+function generate(io: Io, work: () => void): number | undefined {
+    try {
+        work()
+        return undefined
+    } catch (error) {
+        if (!(error instanceof Refusal)) throw error
+        io.error(error.message)
+        return 1
+    }
+}
+
+const force = flag.boolean('Replace the file if it already exists.')
+
+const makeHandler = defineCommand({
+    name: 'make:handler',
+    description: 'Create a handler file in app/http/handlers: a page, or with --resource the seven resource actions.',
+    args: { name: arg.string('The resource, as in its path: photos, blog-posts, admin/users, posts.comments (nested).') },
+    flags: {
+        resource: flag.boolean('Write the resource actions: index, create, store, show, edit, update and destroy.'),
+        api: flag.boolean('Answer JSON, for routes/api.ts. With --resource, leaves out create and edit, which show forms.'),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { nested: true, example: 'make:handler photos, make:handler posts.comments' })
+            const own = name.parts.at(-1)!
+            const parents = name.parts.slice(0, -1)
+            const base = [...parents.map(singular), own].join('-')
+            const exported = identifier(camel(base))
+            let path = name.folders.map((folder) => `/${folder}`).join('')
+            for (const parent of parents) path += `/${parent}/{${snake(singular(parent))}}`
+            path += `/${own}`
+            const stub: HandlerStub = {
+                kind: flags.resource ? (flags.api ? 'api' : 'resource') : flags.api ? 'endpoint' : 'page',
+                path,
+                parents: parents.map((parent) => snake(singular(parent))),
+                parameter: snake(singular(own)),
+                title: sentence(own),
+                singular: singular(own).replaceAll('-', ' '),
+            }
+            const module = `app/http/handlers/${[...name.folders, base].join('/')}`
+            const created = write(`${module}.ts`, handlerStub(stub), flags.force)
+            report(io, created, `Add this to routes/${flags.api ? 'api' : 'web'}.ts`, [
+                `import * as ${exported} from '${module}'`,
+                flags.resource ? `route.resource('${path}', ${exported})` : `route.get('${path}', ${exported}.index)`,
+            ])
+        })
+    },
+})
+
+const makeMiddleware = defineCommand({
+    name: 'make:middleware',
+    description: 'Create a middleware in app/http/middleware.',
+    args: { name: arg.string('The middleware: ensure-team-member, EnsureTeamMember.') },
+    flags: { force },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:middleware ensure-team-member' })
+            const base = name.parts[0]!
+            const exported = identifier(camel(base), ['defineMiddleware'])
+            const module = `app/http/middleware/${[...name.folders, base].join('/')}`
+            const created = write(`${module}.ts`, middlewareStub({ name: exported }), flags.force)
+            report(io, created, "Add it to a route, a group, or a route file's middleware", [
+                `import { ${exported} } from '${module}'`,
+                `.middleware(${exported}())`,
+            ])
+        })
+    },
+})
+
+const makeCommand = defineCommand({
+    name: 'make:command',
+    description: 'Create a console command in app/console/commands.',
+    args: { name: arg.string('The file: send-emails, SendEmails.') },
+    flags: {
+        command: flag.string('The name the command is run by (default: app:<name>).').optional(),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:command send-emails' })
+            const base = name.parts[0]!
+            const exported = identifier(camel(base), ['defineCommand'])
+            const command = flags.command ?? `app:${base}`
+            if (!/^[a-z][a-z0-9-]*(:[a-z0-9][a-z0-9-]*)*$/.test(command)) {
+                throw new Refusal(`"${command}" is not a command name. Use lowercase words with dashes, grouped with colons: emails:send.`)
+            }
+            const module = `app/console/commands/${[...name.folders, base].join('/')}`
+            const created = write(`${module}.ts`, commandStub({ name: exported, command, description: `${sentence(base)}.` }), flags.force)
+            io.line(`Created ${created}`)
+            io.line(`Commands in app/console/commands are found when the application starts. Run it: mimar ${command}`)
+        })
+    },
+})
+
+const makeProvider = defineCommand({
+    name: 'make:provider',
+    description: 'Create a service provider in app/providers.',
+    args: { name: arg.string('The provider: billing, Billing, BillingServiceProvider.') },
+    flags: { force },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:provider billing' })
+            const base = name.parts[0]!.replace(/-?service-provider$|-?provider$/, '')
+            if (base === '') throw new Refusal('Name the provider after what it provides: make:provider billing.')
+            const exported = `${studly(base)}ServiceProvider`
+            const module = `app/providers/${[...name.folders, `${base}-service-provider`].join('/')}`
+            const created = write(`${module}.ts`, providerStub({ name: exported, provider: base }), flags.force)
+            report(io, created, 'Add it to .withProviders([...]) in bootstrap/app.ts', [
+                `import { ${exported} } from '${module}'`,
+                `.withProviders([AppServiceProvider, ${exported}])`,
+            ])
+        })
+    },
+})
+
+const makeTest = defineCommand({
+    name: 'make:test',
+    description: 'Create a test in tests/feature (through the application), or with --unit in tests/unit.',
+    args: { name: arg.string('The test file: posts, PostsTest, admin/users.') },
+    flags: {
+        unit: flag.boolean('A unit test, with node:test alone.'),
+        feature: flag.boolean('A feature test, through the application (the default).'),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            if (flags.unit && flags.feature) throw new Refusal('A test is --unit or --feature, not both.')
+            const name = parseName(args.name.replace(/\.test(\.ts)?$|\.ts$/, ''), { example: 'make:test posts' })
+            const base = name.parts[0]!.replace(/-test$/, '')
+            const kind = flags.unit ? 'unit' : 'feature'
+            const file = `tests/${kind}/${[...name.folders, base].join('/')}.test.ts`
+            const created = write(file, testStub({ kind }), flags.force)
+            io.line(`Created ${created}`)
+            io.line(`Run it: node --test ${created}`)
+        })
+    },
+})
+
+export const generators = Object.freeze([makeHandler, makeMiddleware, makeCommand, makeProvider, makeTest])

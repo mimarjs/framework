@@ -11,4 +11,5 @@ export {
     type LogLevel,
     logLevels,
     type ServerConfig,
+    type SessionConfig,
 } from './sections.ts'

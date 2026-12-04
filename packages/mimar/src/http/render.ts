@@ -11,6 +11,8 @@ export interface RenderOptions {
     debug: boolean
     /** Always answer JSON (api routes). */
     json: boolean
+    /** The HTML page for an error status (the application's error pages, the debug page); null for the built-in page. */
+    page?: (status: number, message: string) => Promise<HttpResponse | null>
 }
 
 /** The status a thrown value renders as: its `status` when that is an error status, else 500. */
@@ -19,19 +21,28 @@ export function statusOf(error: unknown): number {
     return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500
 }
 
+/** Status texts Node does not know. */
+const statusTexts: Readonly<Record<number, string>> = Object.freeze({ 419: 'Page Expired' })
+
+/** The text for a status: Not Found, Page Expired… */
+export const statusText = (status: number): string => statusTexts[status] ?? STATUS_CODES[status] ?? 'Error'
+
 function messageOf(error: unknown, status: number, debug: boolean): string {
     if (status >= 500 && !debug) return 'Server Error'
     if (error instanceof Error && error.message) return error.message
-    return STATUS_CODES[status] ?? 'Error'
+    return statusText(status)
+}
+
+/** The response the error renders itself as, through its own `render(request)` method; null when it has none. */
+export async function renderOwn(error: unknown, request: HttpRequest<unknown>): Promise<HttpResponse | null> {
+    const custom = (error as { render?: unknown } | null)?.render
+    if (typeof custom !== 'function') return null
+    const rendered: unknown = await custom.call(error, request)
+    return rendered instanceof HttpResponse ? rendered : null
 }
 
 /** Renders an error by content negotiation: JSON for API clients, an HTML page for browsers, plain text otherwise. */
 export async function renderError(error: unknown, request: HttpRequest<unknown> | null, options: RenderOptions): Promise<HttpResponse> {
-    const custom = (error as { render?: unknown } | null)?.render
-    if (request !== null && typeof custom === 'function') {
-        const rendered: unknown = await custom.call(error, request)
-        if (rendered instanceof HttpResponse) return rendered
-    }
     const status = statusOf(error)
     const message = messageOf(error, status, options.debug)
     const extra = error instanceof HttpError ? error.headers : {}
@@ -50,7 +61,9 @@ export async function renderError(error: unknown, request: HttpRequest<unknown> 
         }
         response = json(body, status)
     } else if (request.accepts('text/html', 'text/plain') === 'text/html') {
-        const title = `${status} ${STATUS_CODES[status] ?? 'Error'}`
+        const page = (await options.page?.(status, message)) ?? null
+        if (page !== null) return page.status(status).withHeaders(extra)
+        const title = `${status} ${statusText(status)}`
         response = html(
             `<!doctype html>\n<html lang="en">\n<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title>` +
                 '<style>body{font-family:system-ui,sans-serif;margin:4rem auto;max-width:48rem;padding:0 1rem;color:#222}h1{font-size:1.5rem}pre{background:#f5f5f5;padding:1rem;overflow:auto;font-size:.85rem}</style></head>\n' +

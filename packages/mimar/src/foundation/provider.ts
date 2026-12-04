@@ -6,6 +6,8 @@ import { MimarError } from '../errors/index.ts'
 import type { MiddlewareConfig } from '../http/index.ts'
 import type { LogChannelFactory } from '../log/index.ts'
 import type { Routing } from '../routing/index.ts'
+import type { SessionStoreFactory } from '../session/index.ts'
+import type { HeadData } from '../view/index.ts'
 import type { Draft, Frozen, Key } from '../support/index.ts'
 import type { Exceptions } from './exceptions.ts'
 
@@ -40,6 +42,10 @@ export interface Registrar {
     add(...definitions: unknown[]): void
     /** Log channels by name. */
     log(): Drivers<LogChannelFactory>
+    /** Session drivers by name. */
+    session(): Drivers<SessionStoreFactory>
+    /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
+    head(): { defaults(data: HeadData): void }
 }
 
 /** What a provider's `config` hook receives: the configuration while it can still change, and a way to add sections. */

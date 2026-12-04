@@ -1,6 +1,6 @@
 // The application: `Application.configure({ basePath })….create()` records the setup; `boot()` turns it into a running
 // application in a fixed order; `run()` boots and serves HTTP or runs a command.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, resolve as resolvePath } from 'node:path'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
@@ -10,15 +10,33 @@ import { Encrypter } from '../crypt/index.ts'
 import { createEnv, type Env, type EnvValues, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
 import { Hasher } from '../hash/index.ts'
-import { cors, HttpKernel, HttpServer, MiddlewareConfig, securityHeaders, trustHosts } from '../http/index.ts'
+import {
+    cors,
+    csrf,
+    encryptCookies,
+    HttpKernel,
+    HttpServer,
+    html,
+    MiddlewareConfig,
+    maintenance,
+    RateLimiter,
+    securityHeaders,
+    spoofMethod,
+    statusText,
+    trustHosts,
+} from '../http/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
+import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
-import { openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
+import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { milliseconds } from '../time/index.ts'
+import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
 import { builtInCommands } from './commands.ts'
 import { CommandResult } from './command-result.ts'
+import { debugPage } from './debug-page.ts'
+import { type ErrorPageView, loadErrorPages, pageFor } from './error-pages.ts'
 import { type DiscoveryOptions, defaultDiscovery, discover } from './discovery.ts'
 import { Exceptions } from './exceptions.ts'
 import { isProvider, type Provider, type Registrar, type Services } from './provider.ts'
@@ -137,6 +155,9 @@ export class Application implements ScopeApplication, Services {
     #discovered: string[] = []
     readonly #reported = new WeakSet<object>()
     readonly #logChannels = new Map<string, LogChannelFactory>()
+    readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
+    readonly #headDefaults: HeadData[] = []
+    #errorPages = new Map<string, ErrorPageView>()
     readonly #clock: Clock
     #host: Host
 
@@ -384,12 +405,53 @@ export class Application implements ScopeApplication, Services {
         )
         container.singleton(Encrypter, () => Encrypter.fromConfig(config.app), { internal: true })
         container.singleton(Hasher, () => new Hasher(config.hash.cost), { internal: true })
+        container.singleton(RateLimiter, () => new RateLimiter({ clock: this.#clock }), { internal: true })
+        container.singleton(
+            HeadManager,
+            () => {
+                const head = new HeadManager()
+                for (const defaults of this.#headDefaults) head.defaults(defaults)
+                return head
+            },
+            { internal: true },
+        )
+        const catalogues = new Map<string, Catalogue>()
+        const lang = this.path('lang')
+        if (existsSync(lang)) {
+            for (const file of readdirSync(lang).sort()) {
+                if (!file.endsWith('.json')) continue
+                try {
+                    const catalogue = JSON.parse(readFileSync(join(lang, file), 'utf8')) as unknown
+                    if (catalogue === null || typeof catalogue !== 'object' || Array.isArray(catalogue)) throw new Error('not an object')
+                    catalogues.set(file.slice(0, -5), catalogue as Catalogue)
+                } catch (error) {
+                    problem('E_INVALID_TRANSLATIONS', `lang/${file} is not a JSON object of translations (${(error as Error).message}).`)
+                }
+            }
+        }
+        container.singleton(Translator, () => new Translator(catalogues), { internal: true })
+        container.singleton(
+            SessionManager,
+            (app) =>
+                new SessionManager({
+                    config: config.session,
+                    basePath: this.basePath,
+                    clock: this.#clock,
+                    encrypter: app.resolve(Encrypter),
+                    drivers: this.#sessionDrivers,
+                    dontFlash: () => this.#exceptions.flashExceptions,
+                }),
+            { internal: true },
+        )
         this.#middleware = new MiddlewareConfig({
             global: [
                 securityHeaders(),
                 ...(config.app.environment === 'production' ? [trustHosts([new URL(config.app.url).hostname])] : []),
                 cors(),
+                maintenance({ file: this.path('storage', 'framework', 'down') }),
+                spoofMethod(),
             ],
+            web: [encryptCookies(), startSession(), csrf()],
         })
 
         // 3. Providers register
@@ -443,6 +505,13 @@ export class Application implements ScopeApplication, Services {
             } catch (error) {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
             }
+        }
+        try {
+            const loaded = await loadErrorPages(this.basePath)
+            this.#errorPages = loaded.pages
+            for (const message of loaded.problems) problem('E_INVALID_ERROR_PAGE', message)
+        } catch (error) {
+            problem('E_DISCOVERY_FAILED', `An error page in resources/views/errors/ could not be loaded: ${(error as Error).message}`)
         }
         const commands: AnyCommand[] = [...builtInCommands]
         const commandSources = new Map<string, string>()
@@ -501,6 +570,12 @@ export class Application implements ScopeApplication, Services {
             problem('E_ROUTES_FAILED', `A route file failed: ${(error as Error).message}`)
         }
         for (const message of this.resolve(LogManager).problems()) problem('E_LOG_CHANNEL', message)
+        if (!SessionManager.knows(config.session.driver, this.#sessionDrivers)) {
+            problem(
+                'E_UNKNOWN_DRIVER',
+                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, file or memory, or register one with app.session().extend().`,
+            )
+        }
         if (!config.app.key)
             problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: mimar key:generate', { fix: 'mimar key:generate' })
         else {
@@ -546,6 +621,8 @@ export class Application implements ScopeApplication, Services {
             exceptions: () => this.#exceptions,
             add: (...items) => void definitions.push(...items),
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
+            session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
+            head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
         }
     }
 
@@ -566,6 +643,23 @@ export class Application implements ScopeApplication, Services {
                 render: (error, request) => this.#exceptions.renderFor(error, request),
                 report: (error, information) => this.report(error, information),
                 debug: config.app.debug,
+                page: async (status, message, error, request) => {
+                    if (config.app.debug && status >= 500) {
+                        let values: Record<string, unknown> = {}
+                        try {
+                            values = context.all()
+                        } catch {}
+                        return html(
+                            await debugPage(error, request, status, {
+                                basePath: this.basePath,
+                                redact: config.log.redact,
+                                context: values,
+                            }),
+                        )
+                    }
+                    const view = pageFor(this.#errorPages, status)
+                    return view === undefined ? null : html(view({ status, title: statusText(status), message }))
+                },
             },
             trustedProxies: config.server.trustedProxies,
             appUrl: config.app.url,
@@ -597,7 +691,7 @@ export class Application implements ScopeApplication, Services {
         await this.boot()
         const argv =
             typeof line === 'string'
-                ? (line.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((part) => part.replace(/^(["'])(.*)\1$/, '$2'))
+                ? [...(line.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((part) => part.replace(/^(["'])(.*)\1$/, '$2')), ...args]
                 : Array.isArray(line)
                   ? [...line]
                   : [(line as AnyCommand).name, ...args]

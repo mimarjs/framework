@@ -1,13 +1,15 @@
 // The test harness: one application per test, requests through the kernel without a socket, a clock the test controls.
 import { test as nodeTest } from 'node:test'
 import type { CommandDefinition } from '../console/index.ts'
-import { generateKey } from '../crypt/index.ts'
+import { Encrypter, generateKey } from '../crypt/index.ts'
 import type { EnvValues } from '../env/index.ts'
 import { type Application, type AppOverrides, CommandResult, type Registrar } from '../foundation/index.ts'
 import type { DurationInput, Frozen, Key } from '../support/index.ts'
 import type { Config } from '../config/index.ts'
+import { decryptCookie, encryptCookie } from '../http/index.ts'
+import { type SessionData, SessionManager } from '../session/index.ts'
 import { TestClock } from '../time/index.ts'
-import { TestResponse } from './response.ts'
+import { parseSetCookie, TestResponse } from './response.ts'
 
 export interface RequestOptions {
     headers?: Readonly<Record<string, string>>
@@ -16,6 +18,8 @@ export interface RequestOptions {
     json?: unknown
     /** A browser-style form body (application/x-www-form-urlencoded). */
     form?: Readonly<Record<string, string | number | boolean | readonly (string | number)[]>>
+    /** A multipart body, for uploads: strings and files (see `fakeFile`). */
+    multipart?: Readonly<Record<string, string | number | boolean | Blob | readonly (string | Blob)[]>>
     /** A raw body. */
     body?: string | Uint8Array
 }
@@ -24,6 +28,14 @@ interface ClientState {
     readonly headers: Readonly<Record<string, string>>
     readonly followRedirects: boolean
     readonly ip: string
+    /** The cookies the browser holds, as sent on the wire. Shared by every client derived from one test application. */
+    readonly jar: Map<string, string>
+    /** Cookies this client adds to every request: [name, value, encrypted]. */
+    readonly cookies: readonly (readonly [string, string, boolean])[]
+    /** Values to put in the session before the next request (once). */
+    readonly seed: { readonly data: SessionData; done: boolean } | null
+    /** Whether requests leave out the same-origin marker, so CSRF protection applies. */
+    readonly csrf: boolean
 }
 
 /** The application a test works with. Requests go through the whole kernel in-process. */
@@ -32,7 +44,11 @@ export class TestApplication {
     readonly clock: TestClock
     readonly #state: ClientState
 
-    constructor(app: Application, clock: TestClock, state: ClientState = { headers: {}, followRedirects: false, ip: '127.0.0.1' }) {
+    constructor(
+        app: Application,
+        clock: TestClock,
+        state: ClientState = { headers: {}, followRedirects: false, ip: '127.0.0.1', jar: new Map(), cookies: [], seed: null, csrf: false },
+    ) {
         this.app = app
         this.clock = clock
         this.#state = state
@@ -64,6 +80,75 @@ export class TestApplication {
         return this.#with({ followRedirects: true })
     }
 
+    /** A client whose requests come from this IP address. */
+    withIp(ip: string): TestApplication {
+        return this.#with({ ip })
+    }
+
+    /** A client that sends this cookie, encrypted as encryptCookies() expects. */
+    withCookie(name: string, value: string): TestApplication {
+        return this.#with({ cookies: [...this.#state.cookies, [name, value, true]] })
+    }
+
+    /** A client that sends this cookie as it is. */
+    withUnencryptedCookie(name: string, value: string): TestApplication {
+        return this.#with({ cookies: [...this.#state.cookies, [name, value, false]] })
+    }
+
+    /** Puts these values in the session before the next request. */
+    withSession(data: SessionData): TestApplication {
+        return this.#with({ seed: { data, done: false } })
+    }
+
+    /**
+     * A client whose requests are not marked same-origin, so CSRF protection applies: send `_token` or the X-CSRF-TOKEN
+     * header with `await app.csrfToken()`.
+     */
+    withCsrf(): TestApplication {
+        return this.#with({ csrf: true })
+    }
+
+    /** The session's CSRF token (a session is started when there is none yet). */
+    async csrfToken(): Promise<string> {
+        const manager = this.app.resolve(SessionManager)
+        let session = await manager.open(this.#state.jar.get(manager.config.cookie) ?? null)
+        if (!session.has('_token')) {
+            const cookie = await manager.seed({}, this.#state.jar.get(manager.config.cookie) ?? null)
+            this.#state.jar.set(cookie.name, cookie.value)
+            session = await manager.open(cookie.value)
+        }
+        return session.token()
+    }
+
+    /** The session's values as the browser's cookie stands now. */
+    async session(): Promise<SessionData> {
+        const manager = this.app.resolve(SessionManager)
+        return (await manager.open(this.#state.jar.get(manager.config.cookie) ?? null)).all()
+    }
+
+    #cookieEncrypter(): Encrypter {
+        return this.app.resolve(Encrypter).forPurpose('cookies')
+    }
+
+    async #cookieHeader(given: string | null): Promise<string | null> {
+        const state = this.#state
+        if (state.seed !== null && !state.seed.done) {
+            const manager = this.app.resolve(SessionManager)
+            const cookie = await manager.seed(state.seed.data, state.jar.get(manager.config.cookie) ?? null)
+            state.jar.set(cookie.name, cookie.value)
+            state.seed.done = true
+        }
+        const cookies = new Map(state.jar)
+        if (state.cookies.length > 0) {
+            const encrypter = this.#cookieEncrypter()
+            for (const [name, value, encrypted] of state.cookies)
+                cookies.set(name, encrypted ? encryptCookie(encrypter, name, value) : value)
+        }
+        const parts = [...cookies].map(([name, value]) => `${name}=${encodeURIComponent(value)}`)
+        if (given) parts.push(given)
+        return parts.length > 0 ? parts.join('; ') : null
+    }
+
     get(path: string, options?: RequestOptions): Promise<TestResponse> {
         return this.request('GET', path, options)
     }
@@ -90,13 +175,26 @@ export class TestApplication {
         const url = new URL(path, 'http://localhost')
         for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, String(value))
         const headers = new Headers({ ...this.#state.headers, ...options.headers })
-        // Requests are same-origin, as a browser on the site would send them.
-        if (!headers.has('sec-fetch-site')) headers.set('sec-fetch-site', 'same-origin')
-        let body: string | Uint8Array | undefined = options.body
+        // Requests are same-origin, as a browser on the site would send them, unless the test checks CSRF.
+        if (!headers.has('sec-fetch-site') && !this.#state.csrf) headers.set('sec-fetch-site', 'same-origin')
+        const cookie = await this.#cookieHeader(headers.get('cookie'))
+        if (cookie !== null) headers.set('cookie', cookie)
+        let body: string | Uint8Array | FormData | undefined = options.body
         if (options.json !== undefined) {
             body = JSON.stringify(options.json)
             if (!headers.has('content-type')) headers.set('content-type', 'application/json')
             if (!headers.has('accept')) headers.set('accept', 'application/json')
+        } else if (options.multipart !== undefined) {
+            const form = new FormData()
+            for (const [key, value] of Object.entries(options.multipart)) {
+                const values = Array.isArray(value) ? value : [value]
+                for (const item of values) {
+                    if (item instanceof Blob)
+                        form.append(Array.isArray(value) ? `${key}[]` : key, item, item instanceof File ? item.name : 'blob')
+                    else form.append(Array.isArray(value) ? `${key}[]` : key, String(item))
+                }
+            }
+            body = form
         } else if (options.form !== undefined) {
             const form = new URLSearchParams()
             for (const [key, value] of Object.entries(options.form)) {
@@ -111,13 +209,28 @@ export class TestApplication {
             new Request(url, { method, headers, ...(body !== undefined ? { body } : {}) }),
             this.#state.ip,
         )
-        const result = await TestResponse.from(label, response)
+        for (const header of response.headers.getSetCookie()) {
+            const set = parseSetCookie(header)
+            if (set.expired) this.#state.jar.delete(set.name)
+            else this.#state.jar.set(set.name, set.value)
+        }
+        const result = await TestResponse.from(label, response, {
+            session: await this.#sessionAfter(),
+            decryptCookie: (name, value) => decryptCookie(this.#cookieEncrypter(), name, value),
+        })
         const location = result.headers.get('location')
         if (this.#state.followRedirects && location && result.status >= 300 && result.status < 400 && redirects < 10) {
             const next = result.status === 307 || result.status === 308 ? method : 'GET'
             return this.request(next, location, next === method ? options : {}, redirects + 1)
         }
         return result
+    }
+
+    async #sessionAfter(): Promise<SessionData | null> {
+        const manager = this.app.resolve(SessionManager)
+        const cookie = this.#state.jar.get(manager.config.cookie)
+        if (cookie === undefined) return null
+        return (await manager.open(cookie)).all()
     }
 
     resolve<T>(key: Key<T>): T {

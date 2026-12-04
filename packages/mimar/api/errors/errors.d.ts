@@ -18,7 +18,8 @@ export declare class MimarError extends Error {
 /** An error that is answered with an HTTP status: what `abort()` throws. */
 export declare class HttpError extends MimarError {
     readonly headers: Readonly<Record<string, string>>;
-    constructor(status: number, message?: string, headers?: Record<string, string>);
+    /** `code` defaults to `E_HTTP_<status>`; subclasses name their own (`E_TOKEN_MISMATCH`). */
+    constructor(status: number, message?: string, headers?: Record<string, string>, code?: string);
 }
 /** Stops the request with an HTTP error status: `abort(404)`, `abort(403, 'Only the author can do that.')`. */
 export declare function abort(status: number, message?: string, headers?: Record<string, string>): never;

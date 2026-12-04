@@ -1,5 +1,7 @@
-// The built-in commands of this version: list, help, serve, about, route:list, env, key:generate, eval, docs.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+// The built-in commands of this version: list, help, serve, about, route:list, env, key:generate, eval, docs, down, up,
+// and the make: generators.
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inspect } from 'node:util'
@@ -10,6 +12,7 @@ import { log } from '../log/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { now } from '../time/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
+import { generators } from './generators.ts'
 
 function app(): Application {
     return currentApplication('a built-in command') as Application
@@ -233,4 +236,54 @@ const docs = defineCommand({
     },
 })
 
-export const builtInCommands = Object.freeze([list, help, serve, about, routeList, environment, keyGenerate, evaluate, docs])
+const down = defineCommand({
+    name: 'down',
+    description: 'Put the application into maintenance mode: every request gets 503 until "mimar up".',
+    flags: {
+        secret: flag.string('A path segment that lets a browser in while the application is down (visit /<secret>).').optional(),
+        withSecret: flag.boolean('Generate the secret and print it.'),
+        retry: flag.number('Seconds for the Retry-After header.').optional(),
+    },
+    run({ flags, io }) {
+        const application = app()
+        const file = application.path('storage', 'framework', 'down')
+        const secret = flags.withSecret ? randomBytes(18).toString('base64url') : (flags.secret ?? null)
+        if (secret !== null && !/^[\w-]+$/.test(secret)) {
+            io.error('The secret may contain only letters, digits, - and _: it becomes a path, /<secret>.')
+            return 1
+        }
+        mkdirSync(application.path('storage', 'framework'), { recursive: true })
+        writeFileSync(file, `${JSON.stringify({ time: now().epochMilliseconds, secret, retry: flags.retry ?? null })}\n`)
+        io.success('The application is now in maintenance mode.')
+        if (secret !== null) io.line(`Visit ${new URL(`/${secret}`, application.config.app.url).href} to use it anyway.`)
+    },
+})
+
+const up = defineCommand({
+    name: 'up',
+    description: 'Bring the application out of maintenance mode.',
+    run({ io }) {
+        const file = app().path('storage', 'framework', 'down')
+        if (!existsSync(file)) {
+            io.line('The application is not in maintenance mode.')
+            return
+        }
+        rmSync(file, { force: true })
+        io.success('The application is now live.')
+    },
+})
+
+export const builtInCommands = Object.freeze([
+    list,
+    help,
+    serve,
+    about,
+    routeList,
+    environment,
+    keyGenerate,
+    evaluate,
+    docs,
+    down,
+    up,
+    ...generators,
+])
