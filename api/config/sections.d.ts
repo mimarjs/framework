@@ -61,6 +61,10 @@ export interface SessionConfig {
     /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
     table: string;
 }
+export interface AuthConfig {
+    /** How long a "remember me" cookie keeps a user signed in. */
+    rememberLifetime: Temporal.Duration;
+}
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
 export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable';
 export declare const sslModes: readonly SslMode[];
@@ -100,6 +104,7 @@ export interface Config {
     log: LogConfig;
     hash: HashConfig;
     session: SessionConfig;
+    auth: AuthConfig;
     database: DatabaseConfig;
 }
 /** A problem with the configuration that is not a single variable's value. */

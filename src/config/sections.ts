@@ -71,6 +71,11 @@ export interface SessionConfig {
     table: string
 }
 
+export interface AuthConfig {
+    /** How long a "remember me" cookie keeps a user signed in. */
+    rememberLifetime: Temporal.Duration
+}
+
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
 export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable'
 export const sslModes: readonly SslMode[] = ['prefer', 'require', 'verify-full', 'disable']
@@ -113,6 +118,7 @@ export interface Config {
     log: LogConfig
     hash: HashConfig
     session: SessionConfig
+    auth: AuthConfig
     database: DatabaseConfig
 }
 
@@ -203,6 +209,9 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             files: 'storage/framework/sessions',
             connection: env.string('SESSION_CONNECTION') ?? null,
             table: env.string('SESSION_TABLE', 'sessions'),
+        },
+        auth: {
+            rememberLifetime: env.duration('AUTH_REMEMBER_LIFETIME', '400 days'),
         },
         database: {
             default: 'default',

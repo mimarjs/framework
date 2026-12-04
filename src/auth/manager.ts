@@ -1,0 +1,142 @@
+// The session guard as `withAuth()` set it up: the user model, the column users sign in with, the pages the
+// framework redirects to, and the "remember me" cookie.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import type { AuthConfig, SessionConfig } from '../config/index.ts'
+import { MimarError } from '../errors/index.ts'
+import { type Hasher, Password, type PasswordHash } from '../hash/index.ts'
+import type { Handler } from '../http/index.ts'
+import { describeModel, displayName, isModel, type RuntimeModel } from '../model/index.ts'
+
+/** The handlers the framework redirects to. */
+export interface AuthPages {
+    /** Where a guest goes when a page needs a signed-in user. */
+    readonly login: Handler<any>
+    /** Where a signed-in user goes from a guest-only page (the login form). */
+    readonly home: Handler<any>
+    /** Where `verified()` sends a user whose email address is not verified. */
+    readonly verificationNotice?: Handler<any> | undefined
+}
+
+/** The one session guard: which model signs in, and with which columns. */
+export interface SessionGuard {
+    readonly model: RuntimeModel
+    /** The primary key's property: `id`. */
+    readonly key: string
+    /** The primary key's column: `id`. */
+    readonly keyColumn: string
+    /** The property users sign in with: `email`. */
+    readonly username: string
+    /** The `rememberToken` property's column, when the model has one: "remember me" works only then. */
+    readonly rememberColumn: string | null
+    /** Whether the model has `emailVerifiedAt`, which `verified()` reads. */
+    readonly verifiable: boolean
+}
+
+export interface AuthManagerOptions {
+    readonly guard: SessionGuard | null
+    readonly pages: AuthPages | null
+    readonly config: AuthConfig
+    readonly session: SessionConfig
+}
+
+export class AuthManager {
+    readonly guard: SessionGuard | null
+    readonly pages: AuthPages | null
+    readonly config: AuthConfig
+    readonly session: SessionConfig
+    /** A hash of a random password per hasher, checked when no user matches, at the cost real hashes take. */
+    readonly #dummy = new WeakMap<Hasher, Promise<PasswordHash>>()
+
+    constructor(options: AuthManagerOptions) {
+        this.guard = options.guard
+        this.pages = options.pages
+        this.config = options.config
+        this.session = options.session
+    }
+
+    /** The "remember me" cookie's name: the session cookie's, with `-remember`. */
+    get rememberCookie(): string {
+        return `${this.session.cookie}-remember`
+    }
+
+    requireGuard(helper: string): SessionGuard {
+        if (this.guard !== null) return this.guard
+        throw new MimarError(
+            'E_AUTH_NOT_CONFIGURED',
+            `${helper} needs the session guard. Set it up in bootstrap/app.ts: .withAuth((auth) => auth.session(User)).`,
+        )
+    }
+
+    /**
+     * A hash of a random password, made once with the current cost preset. `attempt()` checks against it when no user
+     * matches, so an unknown email takes as long as a wrong password.
+     */
+    dummyHash(hasher: Hasher): Promise<PasswordHash> {
+        let hash = this.#dummy.get(hasher)
+        if (hash === undefined) {
+            hash = hasher.make(new Password(randomBytes(16).toString('hex')))
+            this.#dummy.set(hasher, hash)
+        }
+        return hash
+    }
+}
+
+/** A short digest of a password hash, kept in the session and the "remember me" cookie: a new password ends both. */
+export function passwordDigest(hash: string): string {
+    return createHash('sha256').update(hash).digest('base64url').slice(0, 22)
+}
+
+export function sameText(a: string, b: string): boolean {
+    const left = Buffer.from(a)
+    const right = Buffer.from(b)
+    return left.length === right.length && timingSafeEqual(left, right)
+}
+
+/** A new "remember me" token: 60 random characters. */
+export function newRememberToken(): string {
+    return randomBytes(45).toString('base64url')
+}
+
+export type GuardResult =
+    | { readonly guard: SessionGuard; readonly problems: readonly string[] }
+    | { readonly guard: null; readonly problems: readonly string[] }
+
+/** The guard for `auth.session(User, { username })`, or the problems that stop it. */
+export function sessionGuard(model: unknown, username = 'email'): GuardResult {
+    if (!isModel(model)) {
+        return { guard: null, problems: ['auth.session() takes the user model: auth.session(User).'] }
+    }
+    const name = displayName(model)
+    let description: ReturnType<typeof describeModel>
+    try {
+        description = describeModel(model)
+    } catch (error) {
+        return { guard: null, problems: [`auth.session(${name}): ${(error as Error).message}`] }
+    }
+    const column = (property: string) => description.columns.find((item) => item.property === property)
+    const problems: string[] = []
+    if (column('password')?.type !== 'password') {
+        problems.push(
+            `auth.session(${name}): ${name} has no password column, so nobody can sign in. Declare it: password: column.password().`,
+        )
+    }
+    if (column(username) === undefined) {
+        problems.push(
+            username === 'email'
+                ? `auth.session(${name}): ${name} has no email column to sign in with. Declare it, or name another: auth.session(${name}, { username: 'username' }).`
+                : `auth.session(${name}): ${name} has no "${username}" column to sign in with.`,
+        )
+    }
+    if (problems.length > 0) return { guard: null, problems }
+    return {
+        guard: Object.freeze({
+            model,
+            key: description.primaryKey,
+            keyColumn: column(description.primaryKey)?.column ?? description.primaryKey,
+            username,
+            rememberColumn: column('rememberToken')?.column ?? null,
+            verifiable: column('emailVerifiedAt') !== undefined,
+        }),
+        problems: [],
+    }
+}

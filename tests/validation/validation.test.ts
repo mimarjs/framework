@@ -405,7 +405,7 @@ describe('through a request', () => {
         const decision = await openScope(
             { environment: 'testing', clock: systemClock, timeZone: 'UTC', resolve: () => assert.fail(), report: () => {} },
             'request',
-            { slots: [userSlot.entry({ id: 1 })] },
+            { slots: [userSlot.entry({ current: { id: 1 } })] },
         ).run(() => authenticated({} as HttpRequest, {}))
         assert.equal(decision, true)
     })

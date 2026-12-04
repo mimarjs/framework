@@ -74,14 +74,14 @@ describe('boot', () => {
                     },
                 }),
             ])
-            .withAuth(() => {})
+            .withAuth((auth) => auth.pages({ login: '/login', home: '/home' } as never))
             .create()
             .fresh({ env: { APP_KEY: '', SERVER_PORT: 'eighty', LOG_CHANNEL: 'null' } })
         await assert.rejects(app.boot(), (error: unknown) => {
             assert.ok(error instanceof StartupError)
             assert.deepEqual(
                 error.problems.map((problem) => problem.code),
-                ['E_ENV', 'E_PROVIDER_FAILED', 'E_AUTH_UNAVAILABLE', 'E_ASYNC_SETUP', 'E_ROUTE_CONFLICT', 'E_MISSING_APP_KEY'],
+                ['E_ENV', 'E_AUTH_SETUP', 'E_PROVIDER_FAILED', 'E_ASYNC_SETUP', 'E_ROUTE_CONFLICT', 'E_MISSING_APP_KEY'],
             )
             assert.match(
                 error.message,

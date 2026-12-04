@@ -2,6 +2,7 @@
 // and with `refreshDatabase` a database whose changes each test rolls back.
 import assert from 'node:assert/strict'
 import { after as nodeAfter, test as nodeTest } from 'node:test'
+import { AuthManager, type AuthUser, auth } from '../auth/index.ts'
 import type { Config } from '../config/index.ts'
 import type { CommandDefinition } from '../console/index.ts'
 import { Encrypter, generateKey } from '../crypt/index.ts'
@@ -11,7 +12,7 @@ import { type Factory, type FactoryOverrides, runSeeder, type Seeder } from '../
 import { type Application, type AppOverrides, CommandResult, type Registrar } from '../foundation/index.ts'
 import { decryptCookie, encryptCookie } from '../http/index.ts'
 import type { AnyModel, UpdateValues } from '../model/index.ts'
-import { currentScope } from '../scope/index.ts'
+import { currentScope, userSlot } from '../scope/index.ts'
 import { type SessionData, SessionManager } from '../session/index.ts'
 import type { DurationInput, Frozen, Key } from '../support/index.ts'
 import { TestClock } from '../time/index.ts'
@@ -53,6 +54,8 @@ interface ClientState {
     readonly seed: { readonly data: SessionData; done: boolean } | null
     /** Whether requests leave out the same-origin marker, so CSRF protection applies. */
     readonly csrf: boolean
+    /** The user every request is signed in as (`actingAs`), without the session. */
+    readonly user: object | null
 }
 
 /** The application a test works with. Requests go through the whole kernel in-process. */
@@ -64,7 +67,16 @@ export class TestApplication {
     constructor(
         app: Application,
         clock: TestClock,
-        state: ClientState = { headers: {}, followRedirects: false, ip: '127.0.0.1', jar: new Map(), cookies: [], seed: null, csrf: false },
+        state: ClientState = {
+            headers: {},
+            followRedirects: false,
+            ip: '127.0.0.1',
+            jar: new Map(),
+            cookies: [],
+            seed: null,
+            csrf: false,
+            user: null,
+        },
     ) {
         this.app = app
         this.clock = clock
@@ -123,6 +135,48 @@ export class TestApplication {
      */
     withCsrf(): TestApplication {
         return this.#with({ csrf: true })
+    }
+
+    /**
+     * A client whose requests are signed in as `user`, whatever the session holds: `await app.actingAs(user).get('/home')`.
+     * The session is left alone, so `auth.logout()` in a request signs out that request only.
+     */
+    actingAs(user: AuthUser): TestApplication {
+        return this.#with({ user: user as object })
+    }
+
+    /** Runs `work` signed in as `user`, outside a request: for code that calls `auth.user()` (an action, a policy). */
+    asUser<T>(user: AuthUser, work: () => T | Promise<T>): Promise<T> {
+        return this.#scoped(async () => auth.actingAs(user as object, work))
+    }
+
+    /** The key of the user the next request is signed in as: the `actingAs` user, else the session's sign-in. */
+    async #signedIn(): Promise<{ key: string; id: unknown } | null> {
+        const key = this.app.resolve(AuthManager).guard?.key ?? 'id'
+        if (this.#state.user !== null) return { key, id: (this.#state.user as Record<string, unknown>)[key] }
+        // What auth.login() keeps in the session.
+        const record = (await this.session())._auth as { id?: unknown } | undefined
+        return record?.id === undefined ? null : { key, id: record.id }
+    }
+
+    /** Fails unless the client is signed in (as `user`, when given): by `actingAs`, or by a sign-in in its session. */
+    async assertAuthenticated(user?: AuthUser): Promise<void> {
+        const signedIn = await this.#signedIn()
+        if (signedIn === null) assert.fail('Expected a signed-in user, but the client is a guest.')
+        if (user === undefined) return
+        const expected = (user as unknown as Record<string, unknown>)[signedIn.key]
+        if (expected !== signedIn.id) {
+            assert.fail(
+                `Expected to be signed in as the user with ${signedIn.key} ${String(expected)}, but the ${signedIn.key} is ${String(signedIn.id)}.`,
+            )
+        }
+    }
+
+    /** Fails when the client is signed in. */
+    async assertGuest(): Promise<void> {
+        const signedIn = await this.#signedIn()
+        if (signedIn !== null)
+            assert.fail(`Expected a guest, but the client is signed in as the user with ${signedIn.key} ${String(signedIn.id)}.`)
     }
 
     /** The session's CSRF token (a session is started when there is none yet). */
@@ -222,9 +276,11 @@ export class TestApplication {
             if (!headers.has('content-type')) headers.set('content-type', 'application/x-www-form-urlencoded')
         }
         const label = `${method} ${url.pathname}${url.search}`
+        const user = this.#state.user
         const response = await this.app.http.fetch(
             new Request(url, { method, headers, ...(body !== undefined ? { body } : {}) }),
             this.#state.ip,
+            user === null ? {} : { slots: [userSlot.entry({ current: user })] },
         )
         for (const header of response.headers.getSetCookie()) {
             const set = parseSetCookie(header)

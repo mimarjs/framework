@@ -217,8 +217,18 @@ export function report(error: unknown, context?: Record<string, unknown>): void 
     process.stderr.write(`${text}\n`)
 }
 
+/** The signed-in user, in a box the auth layer changes when someone signs in or out during the unit of work. */
+export interface UserRef {
+    current: unknown
+}
+
 /** The signed-in user of the current unit of work, set by the auth layer. `authenticated` and `auth.user()` read it. */
-export const userSlot = scopeSlot<unknown>('user')
+export const userSlot = scopeSlot<UserRef>('user')
+
+/** The signed-in user of the current unit of work, or null: for modules below auth (throttling, input authorizers). */
+export function currentUser(): unknown {
+    return userSlot.get()?.current ?? null
+}
 
 /**
  * The URL of the current request, set by the HTTP kernel. Code below the HTTP layer reads the query string and the

@@ -97,8 +97,14 @@ export declare function currentApplication(helper?: string): ScopeApplication;
  * one it is written to standard error, so nothing is ever swallowed.
  */
 export declare function report(error: unknown, context?: Record<string, unknown>): void;
+/** The signed-in user, in a box the auth layer changes when someone signs in or out during the unit of work. */
+export interface UserRef {
+    current: unknown;
+}
 /** The signed-in user of the current unit of work, set by the auth layer. `authenticated` and `auth.user()` read it. */
-export declare const userSlot: ScopeSlot<unknown>;
+export declare const userSlot: ScopeSlot<UserRef>;
+/** The signed-in user of the current unit of work, or null: for modules below auth (throttling, input authorizers). */
+export declare function currentUser(): unknown;
 /**
  * The URL of the current request, set by the HTTP kernel. Code below the HTTP layer reads the query string and the
  * path from it: paginators take `?page=` and point their links at the path.

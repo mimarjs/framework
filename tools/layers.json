@@ -322,6 +322,26 @@
             "from": "schema",
             "to": "db",
             "why": "the schema builder runs its statements on the database connections"
+        },
+        {
+            "from": "auth",
+            "to": "http",
+            "why": "auth is middleware, and its errors render responses"
+        },
+        {
+            "from": "auth",
+            "to": "routing",
+            "why": "auth.pages names handlers, which redirects find the routes of"
+        },
+        {
+            "from": "auth",
+            "to": "session",
+            "why": "the signed-in user is kept in the session"
+        },
+        {
+            "from": "auth",
+            "to": "validation",
+            "why": "a failed sign-in is a validation error on the username field"
         }
     ],
     "forbidden": [

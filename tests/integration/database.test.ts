@@ -1,5 +1,5 @@
-// The database drivers, the query builder's grammars, the schema builder, the migrator, the database session driver and the
-// Kysely bridge against real databases, through the conformance suites.
+// The database drivers, the query builder's grammars, the schema builder, the migrator, the database session driver, the
+// Kysely bridge and session authentication against real databases, through the conformance suites.
 // SQLite always runs, on `node:sqlite` and on the `better-sqlite3` fallback; PostgreSQL and MySQL run when
 // TEST_DATABASES names them (`pnpm test:db`), against TEST_POSTGRES_URL and TEST_MYSQL_URL (by default CI's database
 // services).
@@ -14,6 +14,7 @@ import {
     testRelationships,
     testSchemaBuilder,
 } from 'mimar/testing/conformance'
+import { testSessionAuth } from '../auth/session-auth.ts'
 import { testKysely } from './database-kysely.ts'
 import { testDatabaseSessions } from './database-sessions.ts'
 
@@ -54,6 +55,7 @@ if (databases.has('postgres')) {
     testFactories('pgsql', { connection })
     testDatabaseSessions('pgsql', { DATABASE_URL: connection.url })
     testKysely('pgsql', { DATABASE_URL: connection.url })
+    testSessionAuth('pgsql', { DATABASE_URL: connection.url })
 }
 if (databases.has('mysql')) {
     const connection = { url: process.env.TEST_MYSQL_URL ?? 'mysql://mimar:mimar@127.0.0.1:53306/mimar_test' }
@@ -67,4 +69,5 @@ if (databases.has('mysql')) {
     testFactories('mysql', { connection })
     testDatabaseSessions('mysql', { DATABASE_URL: connection.url })
     testKysely('mysql', { DATABASE_URL: connection.url })
+    testSessionAuth('mysql', { DATABASE_URL: connection.url })
 }

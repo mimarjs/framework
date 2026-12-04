@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { type AuthSetup } from '../auth/index.ts';
 import { type Config, type ConfigSection } from '../config/index.ts';
 import { type AnyCommand, ConsoleKernel, type RunOptions } from '../console/index.ts';
 import { Container } from '../container/index.ts';
@@ -41,7 +42,7 @@ interface Setup {
     readonly routing: readonly Callback<Routing>[];
     readonly middleware: readonly Callback<MiddlewareConfig>[];
     readonly exceptions: readonly Callback<Exceptions>[];
-    readonly auth: readonly Callback<unknown>[];
+    readonly auth: readonly Callback<AuthSetup>[];
     readonly providers: readonly Provider[];
     readonly discovery: Readonly<Required<DiscoveryOptions>>;
 }
@@ -56,8 +57,8 @@ export declare class ApplicationBuilder {
     withMiddleware(configure: Callback<MiddlewareConfig>): ApplicationBuilder;
     /** Reporting and rendering of errors: `report`, `dontReport`, `render`, `dontFlash`. */
     withExceptions(configure: Callback<Exceptions>): ApplicationBuilder;
-    /** The session guard and the auth pages. Authentication arrives with the auth module; until then this is a startup problem. */
-    withAuth(configure: Callback<unknown>): ApplicationBuilder;
+    /** The session guard and the pages the framework redirects to: `auth.session(User)`, `auth.pages({ login, home })`. */
+    withAuth(configure: Callback<AuthSetup>): ApplicationBuilder;
     /** Service providers, in order: packages first, the application's own last. */
     withProviders(providers: readonly Provider[]): ApplicationBuilder;
     /** Moves or switches off a convention folder. Rarely needed. */

@@ -18,6 +18,8 @@ export interface IncomingRequest {
     raw: IncomingMessage | null;
     /** Aborted when the client goes away. */
     signal?: AbortSignal;
+    /** Values for the request's scope, set before any middleware runs: a test's signed-in user. */
+    slots?: readonly [symbol, unknown][];
 }
 export interface HealthCheck {
     readonly name: string;
@@ -69,6 +71,11 @@ export declare class HttpKernel {
     drain(): Promise<void>;
     /** A Node request listener. */
     readonly listener: (incoming: IncomingMessage, outgoing: ServerResponse) => void;
-    /** Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. */
-    fetch(request: Request, remoteAddress?: string): Promise<Response>;
+    /**
+     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `slots` are scope values
+     * the request starts with (the test harness's signed-in user).
+     */
+    fetch(request: Request, remoteAddress?: string, options?: {
+        slots?: readonly [symbol, unknown][];
+    }): Promise<Response>;
 }

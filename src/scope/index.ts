@@ -3,6 +3,7 @@ export {
     type ContextKey,
     currentApplication,
     currentScope,
+    currentUser,
     type Deferred,
     type OpenScopeOptions,
     OutsideScopeError,
@@ -18,6 +19,7 @@ export {
     type ScopeKind,
     type ScopeSlot,
     scopeSlot,
+    type UserRef,
     userSlot,
     withChildScope,
 } from './scope.ts'

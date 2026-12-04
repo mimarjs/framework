@@ -1,0 +1,317 @@
+// Session authentication against a real database: signing in and out, "remember me", password changes, the auth
+// middleware, throttled sign-in and the test helpers. Run by auth.test.ts on SQLite, and by the integration database
+// suite on PostgreSQL and MySQL, one suite after another on the shared test database.
+import assert from 'node:assert/strict'
+import { after, before, beforeEach, describe, test } from 'node:test'
+import { auth } from 'mimar/auth'
+import { db } from 'mimar/db'
+import { Hasher, Password, type PasswordHash } from 'mimar/hash'
+import { rateLimit } from 'mimar/http'
+import { schema } from 'mimar/schema'
+import { createTestApp, TestApplication, type TestResponse } from 'mimar/testing'
+import { application, createUsersTable, User } from './fixture.ts'
+
+const password = 'correct-horse-battery'
+const rememberCookie = 'mimar-session-remember'
+
+/** A hasher that counts its checks. */
+class CountingHasher extends Hasher {
+    checks = 0
+    override check(given: Password, hashed: PasswordHash | string): Promise<boolean> {
+        this.checks++
+        return super.check(given, hashed)
+    }
+}
+
+/** The cookie as the response sent it (encrypted), to hand to another browser. */
+function wireCookie(response: TestResponse, name: string): string {
+    const cookie = response.cookies().find((item) => item.name === name && !item.expired)
+    assert.ok(cookie, `${name} is set`)
+    return cookie.value
+}
+
+export function testSessionAuth(name: string, env: Record<string, string>): void {
+    describe(`session authentication: ${name}`, () => {
+        let instance: TestApplication
+        const unit = <T>(work: () => Promise<T>) => instance.app.scope(work)
+        /** A new browser: its own cookies, on the same application. */
+        const browser = () => new TestApplication(instance.app, instance.clock)
+        const createUser = (email: string, verified = true) =>
+            unit(() =>
+                User.create({
+                    name: 'Ada',
+                    email,
+                    password: new Password(password),
+                    emailVerifiedAt: verified ? Temporal.Now.instant() : null,
+                }),
+            )
+        const reload = (user: User) => unit(async () => (await User.find(user.id)) as User)
+        const signIn = async (client: TestApplication, email: string, options: { remember?: boolean; to?: string } = {}) =>
+            (await client.post('/login', { form: { email, password, ...(options.remember ? { remember: 1 } : {}) } })).assertRedirect(
+                options.to ?? '/home',
+            )
+
+        before(async () => {
+            instance = await createTestApp(application, { env: { LOG_CHANNEL: 'null', HASH_COST: 'low', ...env } })
+            await unit(createUsersTable)
+        })
+        beforeEach(async () => {
+            instance.swap(Hasher, new Hasher('low'))
+            await unit(() => db.table('auth_users').all().delete())
+        })
+        after(async () => {
+            await unit(() => schema.dropIfExists('auth_users'))
+            await instance.app.close()
+        })
+
+        describe('signing in and out', () => {
+            test('the right password signs in and regenerates the session id', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                const before = (await client.get('/session-id')).text
+                await signIn(client, 'ada@example.com')
+                assert.notEqual((await client.get('/session-id')).text, before)
+                await client.assertAuthenticated()
+                ;(await client.get('/whoami')).assertJson({ check: true, email: 'ada@example.com' })
+                ;(await client.get('/home')).assertOk().assertJson({ email: 'ada@example.com' })
+            })
+
+            test('a wrong password and an unknown address fail alike, after one hash check each', async () => {
+                await createUser('ada@example.com')
+                const hasher = instance.swap(Hasher, new CountingHasher('low'))
+                const client = browser()
+                const message = 'These credentials do not match our records.'
+                const wrong = await client.post('/login', { json: { email: 'ada@example.com', password: 'not-the-password' } })
+                wrong.assertUnprocessable().assertInvalid({ email: message })
+                assert.equal(hasher.checks, 1)
+                const unknown = await client.post('/login', { json: { email: 'nobody@example.com', password: 'not-the-password' } })
+                unknown.assertUnprocessable().assertInvalid({ email: message })
+                assert.equal(hasher.checks, 2)
+                assert.deepEqual(unknown.json(), wrong.json())
+                await client.assertGuest()
+            })
+
+            test('a hash made at an older cost is rehashed on sign-in', async () => {
+                const user = await createUser('ada@example.com')
+                instance.swap(Hasher, new Hasher('standard'))
+                await signIn(browser(), 'ada@example.com')
+                const stored = (await reload(user)).password
+                assert.notEqual(stored, user.password)
+                assert.equal(new Hasher('standard').needsRehash(stored), false)
+                assert.equal(await new Hasher('standard').check(new Password(password), stored), true)
+            })
+
+            test('the hash is kept when its cost is current', async () => {
+                const user = await createUser('ada@example.com')
+                await signIn(browser(), 'ada@example.com')
+                assert.equal((await reload(user)).password, user.password)
+            })
+
+            test('signing out regenerates the session id and makes the client a guest', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                await signIn(client, 'ada@example.com')
+                const before = (await client.get('/session-id')).text
+                ;(await client.post('/logout')).assertRedirect('/')
+                await client.assertGuest()
+                assert.notEqual((await client.get('/session-id')).text, before)
+                ;(await client.get('/whoami')).assertJson({ id: null, check: false, email: null })
+            })
+
+            test('a session whose user is gone is signed out', async () => {
+                const user = await createUser('ada@example.com')
+                const client = browser()
+                await signIn(client, 'ada@example.com')
+                await unit(() => db.table('auth_users').where('id', user.id).delete())
+                ;(await client.get('/whoami')).assertJson({ check: false })
+                await client.assertGuest()
+            })
+
+            test('sign-in attempts are throttled per address and IP, and a success clears the count', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                const fail = () => client.post('/login', { json: { email: 'ada@example.com', password: 'not-the-password' } })
+                for (let attempt = 0; attempt < 4; attempt++) (await fail()).assertUnprocessable()
+                await signIn(client, 'ada@example.com')
+                await client.post('/logout')
+                for (let attempt = 0; attempt < 5; attempt++) (await fail()).assertUnprocessable()
+                ;(await fail()).assertTooManyRequests().assertHeader('retry-after')
+                // Another IP has its own count.
+                ;(
+                    await browser()
+                        .withIp('10.0.0.2')
+                        .post('/login', { json: { email: 'ada@example.com', password } })
+                ).assertRedirect()
+                await unit(() => rateLimit.clear('login:ada@example.com|127.0.0.1'))
+            })
+        })
+
+        describe('remember me', () => {
+            test('the cookie signs the user in again once the session is gone, with a new session id', async () => {
+                const user = await createUser('ada@example.com')
+                const login = await signIn(browser(), 'ada@example.com', { remember: true })
+                login.assertCookie(rememberCookie)
+                const cookie = wireCookie(login, rememberCookie)
+                const token = (await reload(user)).rememberToken
+                assert.equal(token?.length, 60)
+
+                // A browser that kept only the remember cookie.
+                const later = browser().withUnencryptedCookie(rememberCookie, cookie)
+                ;(await later.get('/whoami')).assertJson({ check: true, email: 'ada@example.com' })
+                await later.assertAuthenticated(await reload(user))
+                assert.equal((await reload(user)).rememberToken, token, 'signing in from the cookie keeps the token')
+            })
+
+            test('the cookie lasts AUTH_REMEMBER_LIFETIME and is HttpOnly', async () => {
+                await createUser('ada@example.com')
+                const login = await signIn(browser(), 'ada@example.com', { remember: true })
+                const cookie = login.cookies().find((item) => item.name === rememberCookie)
+                assert.equal(cookie?.attributes['max-age'], String(400 * 24 * 60 * 60))
+                assert.equal(cookie?.attributes.httponly, true)
+                assert.equal(cookie?.attributes.samesite, 'Lax')
+            })
+
+            test('signing out rotates the token, so the old cookie signs nobody in', async () => {
+                const user = await createUser('ada@example.com')
+                const client = browser()
+                const login = await signIn(client, 'ada@example.com', { remember: true })
+                const cookie = wireCookie(login, rememberCookie)
+                const token = (await reload(user)).rememberToken
+                ;(await client.post('/logout')).assertCookieExpired(rememberCookie)
+                assert.notEqual((await reload(user)).rememberToken, token)
+                const stale = await browser().withUnencryptedCookie(rememberCookie, cookie).get('/whoami')
+                stale.assertJson({ check: false }).assertCookieExpired(rememberCookie)
+            })
+
+            test('a tampered cookie is cleared and signs nobody in', async () => {
+                const user = await createUser('ada@example.com')
+                await signIn(browser(), 'ada@example.com', { remember: true })
+                const forged = browser().withCookie(rememberCookie, JSON.stringify([user.id, 'x'.repeat(60), 'digest']))
+                ;(await forged.get('/whoami')).assertJson({ check: false }).assertCookieExpired(rememberCookie)
+                const garbage = browser().withCookie(rememberCookie, 'not json')
+                ;(await garbage.get('/whoami')).assertJson({ check: false }).assertCookieExpired(rememberCookie)
+            })
+        })
+
+        describe('changing the password', () => {
+            test('signs out every other session and remember cookie, and keeps this device signed in', async () => {
+                const user = await createUser('ada@example.com')
+                const laptop = browser()
+                const phone = browser()
+                const tablet = browser()
+                await signIn(laptop, 'ada@example.com', { remember: true })
+                await signIn(phone, 'ada@example.com')
+                const phoneLogin = await signIn(tablet, 'ada@example.com', { remember: true })
+                const tabletCookie = wireCookie(phoneLogin, rememberCookie)
+
+                const changed = await laptop.post('/password', { json: { password: 'a-brand-new-password' } })
+                changed.assertOk().assertCookie(rememberCookie)
+                assert.equal(await new Hasher('low').check(new Password('a-brand-new-password'), (await reload(user)).password), true)
+
+                ;(await laptop.get('/whoami')).assertJson({ check: true })
+                ;(await phone.get('/whoami')).assertJson({ check: false })
+                await phone.assertGuest()
+                // The tablet's session and its remember cookie both stopped working.
+                ;(await tablet.get('/whoami')).assertJson({ check: false })
+                const restored = await browser().withUnencryptedCookie(rememberCookie, tabletCookie).get('/whoami')
+                restored.assertJson({ check: false }).assertCookieExpired(rememberCookie)
+                // The laptop's new remember cookie works on its own.
+                const laptopCookie = wireCookie(changed, rememberCookie)
+                ;(await browser().withUnencryptedCookie(rememberCookie, laptopCookie).get('/whoami')).assertJson({ check: true })
+            })
+
+            test('logoutOtherDevices() checks the current password, then ends the other sessions', async () => {
+                await createUser('ada@example.com')
+                const laptop = browser()
+                const phone = browser()
+                await signIn(laptop, 'ada@example.com')
+                await signIn(phone, 'ada@example.com')
+                ;(await laptop.post('/logout-other-devices', { json: { password: 'not-the-password' } }))
+                    .assertUnprocessable()
+                    .assertInvalid({ password: 'The password is incorrect.' })
+                ;(await phone.get('/whoami')).assertJson({ check: true })
+                ;(await laptop.post('/logout-other-devices', { json: { password } })).assertOk()
+                ;(await laptop.get('/whoami')).assertJson({ check: true })
+                ;(await phone.get('/whoami')).assertJson({ check: false })
+                // The password itself still works.
+                await signIn(browser(), 'ada@example.com')
+            })
+        })
+
+        describe('middleware', () => {
+            test('authenticate() sends a browser to the login page and back to where it was going', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                ;(await client.get('/dashboard?tab=posts')).assertRedirect('/login').assertSessionHas('_intended', '/dashboard?tab=posts')
+                await signIn(client, 'ada@example.com', { to: '/dashboard?tab=posts' })
+                ;(await client.get('/dashboard')).assertOk()
+            })
+
+            test('authenticate() answers a JSON client with 401', async () => {
+                const response = await browser().get('/home', { headers: { accept: 'application/json' } })
+                response.assertUnauthorized().assertJson({ message: 'Unauthenticated.' })
+                response.assertSessionMissing('_intended')
+            })
+
+            test('guest() sends a signed-in user home', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                ;(await client.get('/login')).assertOk()
+                await signIn(client, 'ada@example.com')
+                ;(await client.get('/login')).assertRedirect('/home')
+            })
+
+            test('verified() lets verified users through and shows the others the notice', async () => {
+                await createUser('ada@example.com')
+                await createUser('grace@example.com', false)
+                const verified = browser()
+                await signIn(verified, 'ada@example.com')
+                ;(await verified.get('/dashboard')).assertOk()
+                const unverified = browser()
+                await signIn(unverified, 'grace@example.com')
+                ;(await unverified.get('/dashboard')).assertRedirect('/verify-email')
+                ;(await unverified.get('/dashboard', { headers: { accept: 'application/json' } }))
+                    .assertForbidden()
+                    .assertJson({ message: 'Your email address is not verified.' })
+                ;(await browser().get('/dashboard')).assertRedirect('/login')
+            })
+
+            test('authVia() signs a request in from its bearer token', async () => {
+                await createUser('api@example.com')
+                ;(await browser().get('/api/me')).assertUnauthorized()
+                ;(await browser().withToken('bad-token').get('/api/me')).assertUnauthorized().assertJson({ message: 'Unauthenticated.' })
+                ;(await browser().withToken('good-token').get('/api/me')).assertOk().assertJson({ email: 'api@example.com' })
+                ;(await browser().withToken('good-token').get('/api/whoami')).assertJson({ check: false })
+            })
+        })
+
+        describe('test helpers', () => {
+            test('actingAs() signs every request in, on web and API routes, without the session', async () => {
+                const user = await createUser('ada@example.com')
+                const client = instance.actingAs(user)
+                ;(await client.get('/home')).assertOk().assertJson({ email: 'ada@example.com' })
+                ;(await client.get('/api/me')).assertOk().assertJson({ email: 'ada@example.com' })
+                await client.assertAuthenticated(user)
+                await browser().assertGuest()
+            })
+
+            test('assertAuthenticated() names the user it found', async () => {
+                const ada = await createUser('ada@example.com')
+                const grace = await createUser('grace@example.com')
+                const client = browser()
+                await signIn(client, 'ada@example.com')
+                await client.assertAuthenticated(ada)
+                await assert.rejects(client.assertAuthenticated(grace), /Expected to be signed in as the user with id/)
+                await assert.rejects(client.assertGuest(), /Expected a guest/)
+                await assert.rejects(browser().assertAuthenticated(), /Expected a signed-in user, but the client is a guest/)
+            })
+
+            test('asUser() runs code signed in, outside a request', async () => {
+                const user = await createUser('ada@example.com')
+                assert.equal(await instance.asUser(user, () => auth.user()?.email), 'ada@example.com')
+                assert.equal(await instance.asUser(user, () => auth.id()), user.id)
+                assert.equal(await unit(async () => auth.check()), false)
+            })
+        })
+    })
+}

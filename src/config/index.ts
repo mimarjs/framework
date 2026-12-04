@@ -1,6 +1,7 @@
 export { type ConfigChange, ConfigRepository, type ConfigSection, config, defineConfig, isConfigChange, isConfigSection } from './config.ts'
 export {
     type AppConfig,
+    type AuthConfig,
     type Config,
     type ConfigProblem,
     type DatabaseConfig,

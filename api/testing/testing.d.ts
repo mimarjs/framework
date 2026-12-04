@@ -1,3 +1,4 @@
+import { type AuthUser } from '../auth/index.ts';
 import type { Config } from '../config/index.ts';
 import type { CommandDefinition } from '../console/index.ts';
 import type { QueryEvent } from '../db/index.ts';
@@ -36,6 +37,8 @@ interface ClientState {
     } | null;
     /** Whether requests leave out the same-origin marker, so CSRF protection applies. */
     readonly csrf: boolean;
+    /** The user every request is signed in as (`actingAs`), without the session. */
+    readonly user: object | null;
 }
 /** The application a test works with. Requests go through the whole kernel in-process. */
 export declare class TestApplication {
@@ -63,6 +66,17 @@ export declare class TestApplication {
      * header with `await app.csrfToken()`.
      */
     withCsrf(): TestApplication;
+    /**
+     * A client whose requests are signed in as `user`, whatever the session holds: `await app.actingAs(user).get('/home')`.
+     * The session is left alone, so `auth.logout()` in a request signs out that request only.
+     */
+    actingAs(user: AuthUser): TestApplication;
+    /** Runs `work` signed in as `user`, outside a request: for code that calls `auth.user()` (an action, a policy). */
+    asUser<T>(user: AuthUser, work: () => T | Promise<T>): Promise<T>;
+    /** Fails unless the client is signed in (as `user`, when given): by `actingAs`, or by a sign-in in its session. */
+    assertAuthenticated(user?: AuthUser): Promise<void>;
+    /** Fails when the client is signed in. */
+    assertGuest(): Promise<void>;
     /** The session's CSRF token (a session is started when there is none yet). */
     csrfToken(): Promise<string>;
     /** The session's values as the browser's cookie stands now. */

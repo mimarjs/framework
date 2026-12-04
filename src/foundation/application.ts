@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
@@ -68,7 +69,7 @@ interface Setup {
     readonly routing: readonly Callback<Routing>[]
     readonly middleware: readonly Callback<MiddlewareConfig>[]
     readonly exceptions: readonly Callback<Exceptions>[]
-    readonly auth: readonly Callback<unknown>[]
+    readonly auth: readonly Callback<AuthSetup>[]
     readonly providers: readonly Provider[]
     readonly discovery: Readonly<Required<DiscoveryOptions>>
 }
@@ -111,8 +112,8 @@ export class ApplicationBuilder {
         return this.#with({ exceptions: [...this.#setup.exceptions, configure] })
     }
 
-    /** The session guard and the auth pages. Authentication arrives with the auth module; until then this is a startup problem. */
-    withAuth(configure: Callback<unknown>): ApplicationBuilder {
+    /** The session guard and the pages the framework redirects to: `auth.session(User)`, `auth.pages({ login, home })`. */
+    withAuth(configure: Callback<AuthSetup>): ApplicationBuilder {
         return this.#with({ auth: [...this.#setup.auth, configure] })
     }
 
@@ -495,6 +496,26 @@ export class Application implements ScopeApplication, Services {
             () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
             { internal: true },
         )
+        // The session guard: chosen by the application alone, before any provider registers, so the web group knows
+        // whether to read the signed-in user.
+        const authRegistry = new AuthRegistry()
+        for (const callback of this.#setup.auth) {
+            try {
+                const result = callback(authRegistry.setup, config) as unknown
+                if (result instanceof Promise) {
+                    result.catch(() => {})
+                    problem('E_ASYNC_SETUP', 'The withAuth() callback returned a promise. Setup is synchronous.')
+                }
+            } catch (error) {
+                problem('E_SETUP_FAILED', `The withAuth() callback failed: ${(error as Error).message}`)
+            }
+        }
+        for (const message of authRegistry.problems) problem('E_AUTH_SETUP', message)
+        container.instance(
+            AuthManager,
+            new AuthManager({ guard: authRegistry.guard, pages: authRegistry.pages, config: config.auth, session: config.session }),
+            { internal: true },
+        )
         this.#middleware = new MiddlewareConfig({
             global: [
                 securityHeaders(),
@@ -503,7 +524,7 @@ export class Application implements ScopeApplication, Services {
                 maintenance({ file: this.path('storage', 'framework', 'down') }),
                 spoofMethod(),
             ],
-            web: [encryptCookies(), startSession(), csrf()],
+            web: [encryptCookies(), startSession(), csrf(), ...(authRegistry.guard === null ? [] : [startAuth()])],
         })
 
         // 3. Providers register
@@ -648,12 +669,6 @@ export class Application implements ScopeApplication, Services {
                 }
             }
         }
-        if (this.#setup.auth.length > 0) {
-            problem(
-                'E_AUTH_UNAVAILABLE',
-                'withAuth() needs authentication, which this version of Mimar does not include yet. Remove the withAuth() call for now.',
-            )
-        }
         run(this.#setup.routing, this.#routing, 'withRouting')
         run(this.#setup.middleware, this.#middleware, 'withMiddleware')
         run(this.#setup.exceptions, this.#exceptions, 'withExceptions')
@@ -664,6 +679,17 @@ export class Application implements ScopeApplication, Services {
             this.#routes = new RouteTable(routes, fallback, config.app.url)
             container.instance(RouteTable, this.#routes, { internal: true })
             for (const item of this.#routes.problems()) problems.push(item)
+            for (const [page, handler] of Object.entries(authRegistry.pages ?? {})) {
+                if (handler === undefined) continue
+                try {
+                    this.#routes.routeOf(handler, 'auth.pages()')
+                } catch {
+                    problem(
+                        'E_AUTH_SETUP',
+                        `auth.pages(): the ${page} page (${handler.name || 'an anonymous handler'}) is not registered on any route. Add a GET route for it.`,
+                    )
+                }
+            }
         } catch (error) {
             problem('E_ROUTES_FAILED', `A route file failed: ${(error as Error).message}`)
         }

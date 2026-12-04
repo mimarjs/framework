@@ -1,7 +1,7 @@
 // Rate limiting: a token bucket per key. Buckets live in a RateLimitStore: in memory by default, in the cache store
 // once one is configured (so limits hold across processes).
 import { MimarError, HttpError } from '../errors/index.ts'
-import { currentApplication, userSlot } from '../scope/index.ts'
+import { currentApplication, currentUser } from '../scope/index.ts'
 import type { Clock, DurationInput } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { defineMiddleware } from './middleware.ts'
@@ -175,8 +175,8 @@ export type ThrottleOptions = Limit & {
 
 function keyOf(request: HttpRequest<unknown>, by: ThrottleOptions['by']): string {
     if (typeof by === 'function') return `key:${by(request) ?? request.ip}`
-    const user = userSlot.get() as { id?: unknown } | null | undefined
-    if (by !== 'ip' && user !== null && user !== undefined && user.id !== undefined) return `user:${String(user.id)}`
+    const user = currentUser() as { id?: unknown } | null
+    if (by !== 'ip' && user !== null && user.id !== undefined) return `user:${String(user.id)}`
     return `ip:${request.ip}`
 }
 

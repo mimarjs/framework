@@ -16,5 +16,5 @@ export {
     type Services,
 } from './foundation/index.ts'
 export { type ContextKey, context, contextKey, defer, once, report, scopeBind } from './scope/index.ts'
-export type { DurationInput, Key, SizeInput } from './support/index.ts'
+export type { DurationInput, Key, Register, SizeInput } from './support/index.ts'
 export { now, today } from './time/index.ts'

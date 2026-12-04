@@ -1,7 +1,7 @@
 // Inputs: the fields a request may carry, their rules, and who may send it. A handler reads input only by validating one.
 import { HttpError, MimarError } from '../errors/index.ts'
 import { back, HttpRequest, type HttpResponse, json, noContent, validateWith, type Validates } from '../http/index.ts'
-import { currentScope, userSlot } from '../scope/index.ts'
+import { currentScope, currentUser } from '../scope/index.ts'
 import { english, fill, type Messages } from './messages.ts'
 import { type AnyRule, type Context, type Output, RuleImpl, runShape, type Shape, type Source } from './rules.ts'
 import { isStandardSchema, type StandardSchemaV1 } from './standard.ts'
@@ -20,10 +20,7 @@ export type Authorizer<T> = (request: HttpRequest<unknown>, values: T) => boolea
 export const anyone: Authorizer<unknown> = () => true
 
 /** Only a signed-in user may send this input. */
-export const authenticated: Authorizer<unknown> = () => {
-    const user = userSlot.get()
-    return user !== undefined && user !== null
-}
+export const authenticated: Authorizer<unknown> = () => currentUser() !== null
 
 /** Thrown when input does not pass its rules. Renders as 422 JSON, or a redirect back with the errors for forms. */
 export class ValidationError extends MimarError {

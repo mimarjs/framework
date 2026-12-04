@@ -1,0 +1,38 @@
+import { MimarError } from '../errors/index.ts'
+import { type Handler, type HttpRequest, type HttpResponse, json, redirect } from '../http/index.ts'
+import { route } from '../routing/index.ts'
+import { currentApplication } from '../scope/index.ts'
+import { sessionSlot } from '../session/index.ts'
+import { AuthManager } from './manager.ts'
+
+/** The session key that holds where a guest was going when they were sent to sign in. */
+export const intendedKey = '_intended'
+
+/** Whether the request wants JSON rather than a page. */
+export function wantsJson(request: HttpRequest<unknown>): boolean {
+    return request.expectsJson() || request.route?.group === 'api' || request.accepts('text/html') === null
+}
+
+/** The path of a page of `auth.pages`, which takes no route parameters. */
+export function pagePath(handler: Handler<any>): string {
+    return route(handler as Handler<Record<string, never>>)
+}
+
+/**
+ * Thrown when a signed-in user is needed and there is none. JSON clients get 401; a browser is sent to the login page of
+ * `auth.pages` and, after signing in, back to the page it asked for (`auth.redirectIntended()`). Without `auth.pages` it
+ * is a 401 page.
+ */
+export class AuthenticationError extends MimarError {
+    constructor(message = 'Unauthenticated.') {
+        super('E_UNAUTHENTICATED', message, { status: 401 })
+    }
+
+    render(request: HttpRequest<unknown>): HttpResponse | null {
+        if (wantsJson(request)) return json({ message: this.message }, 401)
+        const login = currentApplication('AuthenticationError').resolve(AuthManager).pages?.login
+        if (login === undefined) return null
+        if (request.method === 'GET') sessionSlot.get()?.put(intendedKey, `${request.path}${request.url.search}`)
+        return redirect(pagePath(login))
+    }
+}

@@ -36,6 +36,8 @@ export interface IncomingRequest {
     raw: IncomingMessage | null
     /** Aborted when the client goes away. */
     signal?: AbortSignal
+    /** Values for the request's scope, set before any middleware runs: a test's signed-in user. */
+    slots?: readonly [symbol, unknown][]
 }
 
 export interface HealthCheck {
@@ -156,8 +158,11 @@ export class HttpKernel {
         this.#track(work)
     }
 
-    /** Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. */
-    async fetch(request: Request, remoteAddress = '127.0.0.1'): Promise<Response> {
+    /**
+     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `slots` are scope values
+     * the request starts with (the test harness's signed-in user).
+     */
+    async fetch(request: Request, remoteAddress = '127.0.0.1', options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
         const url = new URL(request.url)
         const headers = new Headers(request.headers)
         if (!headers.has('host')) headers.set('host', url.host)
@@ -172,6 +177,7 @@ export class HttpKernel {
                 body: request.body as BodySource,
                 raw: null,
                 signal: request.signal,
+                ...(options.slots === undefined ? {} : { slots: options.slots }),
             },
             async (response, head, signal, secure) => {
                 result = toWebResponse(response, head, signal, secure)
@@ -205,6 +211,7 @@ export class HttpKernel {
             handle = openScope(app, 'request', {
                 signal: abort.signal,
                 slots: [
+                    ...(incoming.slots ?? []),
                     requestSlot.entry(request),
                     requestUrlSlot.entry(request.url),
                     logFields.entry({ request: { id: request.id, method: request.method, path: request.path } }),
