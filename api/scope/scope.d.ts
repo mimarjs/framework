@@ -99,4 +99,9 @@ export declare function currentApplication(helper?: string): ScopeApplication;
 export declare function report(error: unknown, context?: Record<string, unknown>): void;
 /** The signed-in user of the current unit of work, set by the auth layer. `authenticated` and `auth.user()` read it. */
 export declare const userSlot: ScopeSlot<unknown>;
+/**
+ * The URL of the current request, set by the HTTP kernel. Code below the HTTP layer reads the query string and the
+ * path from it: paginators take `?page=` and point their links at the path.
+ */
+export declare const requestUrlSlot: ScopeSlot<URL>;
 export {};

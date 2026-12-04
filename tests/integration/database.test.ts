@@ -8,6 +8,7 @@ import {
     testDatabaseDriver,
     testMigrator,
     testModels,
+    testPagination,
     testQueryBuilder,
     testRelationships,
     testSchemaBuilder,
@@ -33,6 +34,7 @@ testSchemaBuilder('sqlite (better-sqlite3)', {
 testMigrator('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 testModels('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 testRelationships('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
+testPagination('sqlite', { connection: { driver: 'sqlite', database: 'conformance.sqlite' } })
 
 if (databases.has('postgres')) {
     const connection = { url: process.env.TEST_POSTGRES_URL ?? 'postgres://mimar:mimar@127.0.0.1:55432/mimar_test' }
@@ -42,6 +44,7 @@ if (databases.has('postgres')) {
     testMigrator('pgsql', { connection })
     testModels('pgsql', { connection })
     testRelationships('pgsql', { connection })
+    testPagination('pgsql', { connection })
 }
 if (databases.has('mysql')) {
     const connection = { url: process.env.TEST_MYSQL_URL ?? 'mysql://mimar:mimar@127.0.0.1:53306/mimar_test' }
@@ -51,4 +54,5 @@ if (databases.has('mysql')) {
     testMigrator('mysql', { connection })
     testModels('mysql', { connection })
     testRelationships('mysql', { connection })
+    testPagination('mysql', { connection })
 }

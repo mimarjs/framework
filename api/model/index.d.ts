@@ -1,5 +1,6 @@
 export { checkModels, type FoundModel } from './checks.ts';
 export { type AnyColumn, BigIntColumn, Column, type ColumnKind, type ColumnOptions, type ColumnTypes, type Columns, type CreateValues, column, type HiddenColumn, isColumn, KeyColumn, type NumericColumn, type OptionalColumn, type ReadValue, type Row, type UpdateValues, type WriteValue, } from './columns.ts';
+export { type CursorOptions, CursorPaginator, type CursorPaginatorInit, InvalidPageError, type PageOptions, type PageQuery, type PaginationLink, Paginator, type PaginatorInit, SimplePaginator, type SimplePaginatorInit, } from '../pagination/index.ts';
 export { type ColumnDescription, describeModel, type ModelDescription, type RelationDescription } from './describe.ts';
 export { InvalidModelValueError, ModelDefinitionError, ModelNotFoundError, RelationNotLoadedError, UnknownModelColumnError, UnknownRelationError, } from './errors.ts';
 export { type BelongsToKeys, type BelongsToManyKeys, type HasKeys, type RelationKeys, relationKeys, type ThroughKeys } from './keys.ts';

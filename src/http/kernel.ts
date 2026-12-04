@@ -14,7 +14,7 @@ import { BlockList, isIP } from 'node:net'
 import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
-import { openScope, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
+import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, parseJsonBody, requestSlot } from './request.ts'
@@ -206,6 +206,7 @@ export class HttpKernel {
                 signal: abort.signal,
                 slots: [
                     requestSlot.entry(request),
+                    requestUrlSlot.entry(request.url),
                     logFields.entry({ request: { id: request.id, method: request.method, path: request.path } }),
                 ],
             })

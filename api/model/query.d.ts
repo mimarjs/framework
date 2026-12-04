@@ -1,4 +1,5 @@
 import { type Operator, QueryBuilder, type QuerySource, type QueryState, type Row } from '../db/index.ts';
+import { type CursorOptions, CursorPaginator, type PageOptions, Paginator, SimplePaginator } from '../pagination/index.ts';
 import type { RelationKeys } from './keys.ts';
 import { type ModelMeta } from './meta.ts';
 import type { Relation } from './relations.ts';
@@ -175,6 +176,15 @@ export declare class ModelQuery extends QueryBuilder<object> {
     withSum(name: string, column: string, constrain?: (query: ModelQuery) => unknown): ModelQuery;
     /** Streams the rows one at a time. It cannot load relationships with them: lazyById() reads a page at a time and can. */
     cursor(): AsyncGenerator<object>;
+    /** A page of rows and the total: `paginate(15)` reads `?page=` from the current request. */
+    paginate(perPage?: number, options?: PageOptions): Promise<Paginator<object>>;
+    /** A page of rows without the total: one query, reading one row more than a page to know whether another follows. */
+    simplePaginate(perPage?: number, options?: PageOptions): Promise<SimplePaginator<object>>;
+    /**
+     * A page of rows after (or before) a position, by the query's order and then the primary key: rows added or removed
+     * while a client pages do not shift the pages. `?cursor=` holds the position, signed.
+     */
+    cursorPaginate(perPage?: number, options?: CursorOptions): Promise<CursorPaginator<object>>;
     /** The row with the key; ModelNotFoundError (404) when there is none. */
     findOrFail(id: unknown): Promise<object>;
     /** The rows with these keys, in no particular order. */

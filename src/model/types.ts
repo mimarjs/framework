@@ -2,6 +2,7 @@
 // written out here rather than inferred from the runtime classes, because the runtime query builder takes any column
 // name and the model narrows them to its own.
 import type { CompiledSql, FullTextOptions, LikeOptions, Operator, Sql, Subqueryable } from '../db/index.ts'
+import type { CursorOptions, CursorPaginator, PageOptions, Paginator, SimplePaginator } from '../pagination/index.ts'
 import type { Columns, CreateValues, NumericColumn, ReadValue, Row, UpdateValues } from './columns.ts'
 import type { RelatedKey, SyncChanges, ToggleChanges } from './related.ts'
 import type { BelongsToMany, Relation } from './relations.ts'
@@ -387,6 +388,12 @@ export interface Query<M extends AnyModel, R = InstanceType<M>> extends Subquery
     max<K extends ColumnName<M>>(column: K): Promise<ValueOf<M, K> | null>
     exists(): Promise<boolean>
     doesntExist(): Promise<boolean>
+    /** A page of rows and the total. The page comes from the request's `?page=`, or `options.page`. */
+    paginate(perPage?: number, options?: PageOptions): Promise<Paginator<R>>
+    /** A page of rows without the total, so without a count query. */
+    simplePaginate(perPage?: number, options?: PageOptions): Promise<SimplePaginator<R>>
+    /** A page of rows after a position in the query's order (then the key), from the request's `?cursor=`. */
+    cursorPaginate(perPage?: number, options?: CursorOptions): Promise<CursorPaginator<R>>
     chunk(size: number, callback: (rows: R[], page: number) => unknown): Promise<boolean>
     chunkById(size: number, callback: (rows: R[], page: number) => unknown, column?: ColumnName<M>): Promise<boolean>
     lazyById(size?: number, column?: ColumnName<M>): AsyncGenerator<R>

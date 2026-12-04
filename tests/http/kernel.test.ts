@@ -7,7 +7,7 @@ import { Container } from '../../src/container/index.ts'
 import { HttpError } from '../../src/errors/index.ts'
 import { Password } from '../../src/hash/index.ts'
 import { type Router, RouterRecorder, RouteTable } from '../../src/routing/index.ts'
-import { context, contextKey, defer, scope } from '../../src/scope/index.ts'
+import { context, contextKey, defer, requestUrlSlot, scope } from '../../src/scope/index.ts'
 import { systemClock } from '../../src/support/index.ts'
 import { HttpKernel, type KernelOptions } from '../../src/http/kernel.ts'
 import { cors, defineMiddleware, securityHeaders } from '../../src/http/middleware.ts'
@@ -276,6 +276,15 @@ describe('the request in the kernel', () => {
         assert.equal(a.kind, 'request')
         await wait(5)
         assert.deepEqual(ran.sort(), ['deferred request', 'deferred request', 'finished', 'finished'])
+    })
+
+    test("the request's URL is in the scope, for code below the HTTP layer (paginators)", async () => {
+        const { call } = kernel((route) =>
+            route.get('/posts', (request) => json({ same: requestUrlSlot.get() === request.url, href: requestUrlSlot.get()?.href })),
+        )
+        const response = await call('/posts?page=2')
+        assert.deepEqual(await response!.json(), { same: true, href: 'http://app.test/posts?page=2' })
+        assert.equal(requestUrlSlot.get(), undefined)
     })
 
     test('forwarded headers are honoured only from trusted proxies', async () => {

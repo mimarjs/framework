@@ -13,7 +13,10 @@ import {
     type Loaded,
     Model,
     type ModelHooks,
+    type CursorPaginator,
+    type Paginator,
     type Query,
+    type SimplePaginator,
     type SyncChanges,
     type ToggleChanges,
 } from '../../src/model/index.ts'
@@ -483,4 +486,29 @@ export async function through(user: User) {
     assertType<Comment[]>(await user.related('postComments').where('approved', true).get())
     // @ts-expect-error — nothing is created through a through relationship
     user.related('postComments').create({ postId: 1, userId: 1, body: 'x' })
+}
+
+export async function pages(user: User) {
+    // A page holds the query's rows: instances, loaded relationships, or the columns a select chose.
+    const page = await Post.query().with('user').paginate(15)
+    assertType<Paginator<Post & Loaded<Post, 'user'>>>(page)
+    assertType<string>(page.data[0]!.user.name)
+    assertType<number>(page.total)
+    const picked = await Post.query()
+        .select('id', 'title')
+        .simplePaginate(10, { page: 2, query: { search: 'x' } })
+    assertTrue<Equal<(typeof picked.data)[number], { readonly id: number; readonly title: string }>>()
+    assertType<SimplePaginator<{ readonly id: number; readonly title: string }>>(picked)
+    assertType<CursorPaginator<Post>>(await user.related('posts').orderBy('id', 'desc').cursorPaginate(20, { cursor: null }))
+    // map() changes the rows and keeps the page.
+    const cards = page.map((post) => ({ heading: post.title }))
+    assertType<Paginator<{ heading: string }>>(cards)
+    assertType<number>(cards.lastPage)
+    for (const post of page) assertType<Post>(post)
+    // @ts-expect-error — a simple page has no total
+    picked.total
+    // @ts-expect-error — the options are the page's: no cursor here
+    Post.query().paginate(15, { cursor: 'x' })
+    // @ts-expect-error — the page is a number
+    Post.query().paginate(15, { page: '2' })
 }

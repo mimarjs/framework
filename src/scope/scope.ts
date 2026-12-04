@@ -219,3 +219,9 @@ export function report(error: unknown, context?: Record<string, unknown>): void 
 
 /** The signed-in user of the current unit of work, set by the auth layer. `authenticated` and `auth.user()` read it. */
 export const userSlot = scopeSlot<unknown>('user')
+
+/**
+ * The URL of the current request, set by the HTTP kernel. Code below the HTTP layer reads the query string and the
+ * path from it: paginators take `?page=` and point their links at the path.
+ */
+export const requestUrlSlot = scopeSlot<URL>('request URL')

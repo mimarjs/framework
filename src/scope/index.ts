@@ -8,6 +8,7 @@ export {
     OutsideScopeError,
     openScope,
     report,
+    requestUrlSlot,
     runInScope,
     type Scope,
     type ScopeApplication,

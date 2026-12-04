@@ -19,6 +19,19 @@ export {
     type UpdateValues,
     type WriteValue,
 } from './columns.ts'
+export {
+    type CursorOptions,
+    CursorPaginator,
+    type CursorPaginatorInit,
+    InvalidPageError,
+    type PageOptions,
+    type PageQuery,
+    type PaginationLink,
+    Paginator,
+    type PaginatorInit,
+    SimplePaginator,
+    type SimplePaginatorInit,
+} from '../pagination/index.ts'
 export { type ColumnDescription, describeModel, type ModelDescription, type RelationDescription } from './describe.ts'
 export {
     InvalidModelValueError,

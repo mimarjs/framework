@@ -13,6 +13,19 @@ import {
     type Row,
     sql,
 } from '../db/index.ts'
+import {
+    type CursorOptions,
+    CursorPaginator,
+    cursorContext,
+    decodeCursor,
+    encodeCursor,
+    InvalidPageError,
+    type PageOptions,
+    Paginator,
+    pageContext,
+    perPageOf,
+    SimplePaginator,
+} from '../pagination/index.ts'
 import { scope } from '../scope/index.ts'
 import { camel } from '../str/index.ts'
 import {
@@ -801,6 +814,134 @@ export class ModelQuery extends QueryBuilder<object> {
             )
         }
         return super.cursor()
+    }
+
+    // ── pages ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** A page of rows and the total: `paginate(15)` reads `?page=` from the current request. */
+    async paginate(perPage = 15, options: PageOptions = {}): Promise<Paginator<object>> {
+        const size = perPageOf('paginate()', perPage)
+        const context = pageContext('paginate()', options)
+        const total = await this.count()
+        const data = (context.page - 1) * size < total ? await this.forPage(context.page, size).get() : []
+        return new Paginator({
+            data,
+            total,
+            perPage: size,
+            currentPage: context.page,
+            path: context.path,
+            pageName: context.pageName,
+            query: context.query,
+        })
+    }
+
+    /** A page of rows without the total: one query, reading one row more than a page to know whether another follows. */
+    async simplePaginate(perPage = 15, options: PageOptions = {}): Promise<SimplePaginator<object>> {
+        const size = perPageOf('simplePaginate()', perPage)
+        const context = pageContext('simplePaginate()', options)
+        const rows = await this.limit(size + 1)
+            .offset((context.page - 1) * size)
+            .get()
+        return new SimplePaginator({
+            data: rows.slice(0, size),
+            perPage: size,
+            currentPage: context.page,
+            hasMore: rows.length > size,
+            path: context.path,
+            pageName: context.pageName,
+            query: context.query,
+        })
+    }
+
+    /**
+     * A page of rows after (or before) a position, by the query's order and then the primary key: rows added or removed
+     * while a client pages do not shift the pages. `?cursor=` holds the position, signed.
+     */
+    async cursorPaginate(perPage = 15, options: CursorOptions = {}): Promise<CursorPaginator<object>> {
+        const helper = 'cursorPaginate()'
+        const size = perPageOf(helper, perPage)
+        const context = cursorContext(helper, options)
+        const keyset = this.#keyset(helper)
+        const columns = keyset.map((key) => key.column)
+        const cursor = decodeCursor(context.cursor, columns)
+        const backwards = cursor !== null && !cursor.next
+        let query: ModelQuery = this.reorder()
+        for (const key of keyset) query = query.orderBy(key.column, (key.direction === 'asc') !== backwards ? 'asc' : 'desc')
+        if (cursor !== null) {
+            const after = (group: ModelQuery, index: number): ModelQuery => {
+                const key = keyset[index]!
+                const value = cursor.values[index]
+                const operator = (key.direction === 'asc') !== backwards ? '>' : '<'
+                if (index === keyset.length - 1) return group.where(key.column, operator, value)
+                return group
+                    .where(key.column, operator, value)
+                    .orWhere((tied: ModelQuery) => tied.where(key.column, '=', value).where((rest: ModelQuery) => after(rest, index + 1)))
+            }
+            query = query.where((group: ModelQuery) => after(group, 0))
+        }
+        const rows = await query.limit(size + 1).get()
+        const more = rows.length > size
+        const data = rows.slice(0, size)
+        if (backwards) data.reverse()
+        const position = (row: object | undefined, next: boolean): string | null => {
+            if (row === undefined) return null
+            const values = keyset.map((key) => {
+                const value = (row as Record<string, unknown>)[key.property]
+                if (value === undefined) {
+                    throw new InvalidPageError(
+                        `${helper} orders by ${key.property}, and the rows do not have it. A query that selects columns must select ${key.property} too.`,
+                    )
+                }
+                if (value === null) {
+                    throw new InvalidPageError(
+                        `${helper} orders by ${key.property}, and a row holds null there, which a cursor cannot continue from. Leave those rows out with whereNotNull('${key.property}'), or order by another column.`,
+                    )
+                }
+                return value
+            })
+            return encodeCursor({ columns, values, next })
+        }
+        // Laravel's rule: going forward, a next page exists when the query found more; going back, when there was a cursor.
+        const hasNext = cursor === null ? more : cursor.next ? more : true
+        const hasPrevious = cursor === null ? false : cursor.next ? true : more
+        return new CursorPaginator({
+            data,
+            perPage: size,
+            path: context.path,
+            nextCursor: hasNext ? position(data.at(-1), true) : null,
+            prevCursor: hasPrevious ? position(data[0], false) : null,
+            cursorName: context.cursorName,
+            query: context.query,
+        })
+    }
+
+    /** The columns a cursor holds: the query's orders, then the primary key when they do not include it. */
+    #keyset(helper: string): { column: string; property: string; direction: 'asc' | 'desc' }[] {
+        const meta = this.#model.meta
+        const keyset: { column: string; property: string; direction: 'asc' | 'desc' }[] = []
+        for (const order of this.toSubquery().state.orders) {
+            if (order.type !== 'column') {
+                throw new InvalidPageError(
+                    `${helper} continues from the last row by the values of the ordering columns, so it needs orderBy() on columns, not orderByRaw() or inRandomOrder().`,
+                )
+            }
+            const dot = order.column.lastIndexOf('.')
+            const table = dot > 0 ? order.column.slice(0, dot) : undefined
+            const column = meta.byName.get(dot > 0 ? order.column.slice(dot + 1) : order.column)
+            if (column === undefined || (table !== undefined && table !== this.tableName)) {
+                throw new InvalidPageError(
+                    `${helper} orders by ${order.column}, which is not a column of ${this.#model.displayName}. A cursor holds the values of the model's own columns.`,
+                )
+            }
+            keyset.push({ column: order.column, property: column.property, direction: order.direction })
+        }
+        const key = this.#model.primaryKey
+        if (!keyset.some((entry) => entry.property === key)) {
+            const name = meta.byProperty.get(key)?.name ?? key
+            const column = this.#source.qualified || this.#source.alias !== undefined ? `${this.tableName}.${name}` : name
+            keyset.push({ column, property: key, direction: 'asc' })
+        }
+        return keyset
     }
 
     #read(column: string, value: unknown): unknown {
