@@ -1,0 +1,39 @@
+{
+    "benchmark": "database request",
+    "measured": "2026-12-04",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "warmupSeconds": 3,
+        "durationSeconds": 10,
+        "connections": 50,
+        "pipelining": 1,
+        "loadGenerator": "autocannon 9, same machine, separate process",
+        "notes": "PostgreSQL on the same machine; 10 authors, 200 posts; GET /api/posts returns the latest 20 with their author (two queries); pools of 10 connections; APP_ENV=production, LOG_CHANNEL=null"
+    },
+    "latencyRatio": 1.43,
+    "throughputShare": 69.8,
+    "results": [
+        {
+            "scenario": "hand-written pg handler, GET /api/posts",
+            "requestsPerSecond": 6690,
+            "latencyAverage": 7.05,
+            "latencyP50": 7,
+            "latencyP99": 8,
+            "errors": 0
+        },
+        {
+            "scenario": "database/app.ts GET /api/posts through the full stack",
+            "requestsPerSecond": 4672,
+            "latencyAverage": 10.11,
+            "latencyP50": 10,
+            "latencyP99": 19,
+            "errors": 0
+        }
+    ]
+}

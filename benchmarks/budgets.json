@@ -1,5 +1,9 @@
 {
     "scope": {
         "maxOverheadOfDatabaseRequestPercent": 10
+    },
+    "databaseRequest": {
+        "targetThroughputSharePercent": 85,
+        "enforced": false
     }
 }

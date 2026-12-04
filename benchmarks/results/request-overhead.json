@@ -16,24 +16,24 @@
         "loadGenerator": "autocannon 9, same machine, separate process",
         "notes": "APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors"
     },
-    "latencyRatio": 8,
-    "throughputShare": 32.8,
+    "latencyRatio": 32,
+    "throughputShare": 28.5,
     "results": [
         {
             "scenario": "bare node:http, JSON",
-            "requestsPerSecond": 171770,
+            "requestsPerSecond": 171980,
             "latencyAverage": 0.01,
             "latencyP50": 0,
             "latencyP99": 0,
             "errors": 0
         },
         {
-            "scenario": "examples/hello GET /api/greetings through the full stack",
-            "requestsPerSecond": 56307,
-            "latencyAverage": 0.08,
+            "scenario": "http/app.ts GET /api/greetings through the full stack",
+            "requestsPerSecond": 49037,
+            "latencyAverage": 0.32,
             "latencyP50": 0,
             "latencyP99": 1,
-            "errors": 619411
+            "errors": 0
         }
     ]
 }
