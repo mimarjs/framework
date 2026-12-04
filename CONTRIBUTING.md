@@ -16,20 +16,20 @@ Both must pass before you start. Never build on a failing tree.
 
 ## Commands
 
-| Command                                             | Does                                                                                                          |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`                                        | Biome, `tsc --noEmit`, type tests, layering, exports, the API snapshot, documentation samples                 |
-| `pnpm test`                                         | Every test in the workspace (SQLite only, unless services are available)                                      |
-| `pnpm test:db`                                      | The database tests against PostgreSQL and MySQL (start them with `docker compose up -d` in `tools/services/`) |
-| `node --test packages/mimar/src/<module>/*.test.ts` | One module's tests                                                                                            |
-| `pnpm build`                                        | Emit `packages/mimar/dist` with declarations                                                                  |
-| `pnpm api:update`                                   | Refresh the API snapshot after an intended change to the public API                                           |
-| `pnpm format`                                       | Apply Biome's formatting and safe fixes                                                                       |
-| `pnpm changeset`                                    | Record a change that users will notice                                                                        |
+| Command                              | Does                                                                                                          |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `pnpm check`                         | Biome, `tsc --noEmit`, type tests, layering, exports, the API snapshot, documentation samples                 |
+| `pnpm test`                          | Every test of the framework and the tools (SQLite only, unless services are available)                        |
+| `pnpm test:db`                       | The database tests against PostgreSQL and MySQL (start them with `docker compose up -d` in `tools/services/`) |
+| `node --test src/<module>/*.test.ts` | One module's tests                                                                                            |
+| `pnpm build`                         | Emit `dist/` with declarations                                                                                |
+| `pnpm api:update`                    | Refresh the API snapshot after an intended change to the public API                                           |
+| `pnpm format`                        | Apply Biome's formatting and safe fixes                                                                       |
+| `pnpm changeset`                     | Record a change that users will notice                                                                        |
 
 ## How the framework is organised
 
-`packages/mimar/src` has one directory per module. A module's `index.ts` contains only re-exports and is its whole surface: other modules import it through that file and nothing else.
+`src/` has one directory per module. A module's `index.ts` contains only re-exports and is its whole surface: other modules import it through that file and nothing else.
 
 Modules are layered. A module imports only from lower layers; a same-layer import must be listed in `tools/layers.json` with the reason. `tools/check-layers.ts` enforces this, and the layers are:
 
@@ -43,7 +43,7 @@ Modules are layered. A module imports only from lower layers; a same-layer impor
 | 5 Composed        | `mail`, `notification`, `workflow`, `reverb`                                                                   |
 | 6 Foundation      | `foundation`, `testing`                                                                                        |
 
-A module with a `subpath` in `tools/layers.json` is public (`mimar/http`, `mimar/db`, …). The `exports` map of `packages/mimar/package.json` must list exactly those, which `tools/check-exports.ts` checks.
+A module with a `subpath` in `tools/layers.json` is public (`mimar/http`, `mimar/db`, …). The `exports` map of `package.json` must list exactly those, which `tools/check-exports.ts` checks.
 
 ## Rules for code
 
@@ -66,7 +66,7 @@ Guides live in the [docs repository](https://github.com/mimarjs/docs) and are co
 
 ## The public API snapshot
 
-`packages/mimar/api/` holds the declarations of every public entry. `pnpm check` fails when the build differs from it. After an intended change, run `pnpm api:update` and commit the snapshot with the change, so reviewers see exactly how the public API moved.
+`api/` holds the declarations of every public entry. `pnpm check` fails when the build differs from it. After an intended change, run `pnpm api:update` and commit the snapshot with the change, so reviewers see exactly how the public API moved.
 
 ## Commits and pull requests
 

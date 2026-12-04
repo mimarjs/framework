@@ -22,6 +22,6 @@ This is the **framework** repository of Mimar (`mimarjs/framework`), a Laravel-i
 
 ## Verifying your work
 
-`pnpm check` and `pnpm test` must both pass. A change in behaviour also updates its guide in the docs checkout; `pnpm check` type-checks the guides' samples when it finds that checkout. If you changed the public API on purpose, run `pnpm api:update` and include `packages/mimar/api/` in the same commit. A change users will notice needs a changeset (`pnpm changeset`).
+`pnpm check` and `pnpm test` must both pass. A change in behaviour also updates its guide in the docs checkout; `pnpm check` type-checks the guides' samples when it finds that checkout. If you changed the public API on purpose, run `pnpm api:update` and include `api/` in the same commit. A change users will notice needs a changeset (`pnpm changeset`).
 
 Commit subjects follow `<module>: <what changed>`.

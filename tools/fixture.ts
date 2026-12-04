@@ -44,10 +44,10 @@ export function makeRepository(files: Record<string, string> = {}, manifest: Rec
     const root = mkdtempSync(join(tmpdir(), 'mimar-tools-'))
     const all: Record<string, string> = {
         'tools/layers.json': JSON.stringify(layers),
-        'packages/mimar/package.json': JSON.stringify({ name: 'mimar', exports: exportsMap(), ...manifest }),
-        'packages/mimar/src/index.ts': 'export {}\n',
+        'package.json': JSON.stringify({ name: 'mimar', exports: exportsMap(), ...manifest }),
+        'src/index.ts': 'export {}\n',
     }
-    for (const name of Object.keys(layers.modules)) all[`packages/mimar/src/${name}/index.ts`] = 'export {}\n'
+    for (const name of Object.keys(layers.modules)) all[`src/${name}/index.ts`] = 'export {}\n'
     Object.assign(all, files)
     for (const [path, text] of Object.entries(all)) {
         mkdirSync(dirname(join(root, path)), { recursive: true })

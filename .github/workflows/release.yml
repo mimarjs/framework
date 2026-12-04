@@ -52,7 +52,7 @@ jobs:
             - name: Pack (dry run)
               if: ${{ !inputs.publish }}
               run: |
-                  pnpm --filter mimar --filter create-mimar exec npm pack --dry-run
+                  npm pack --dry-run
                   pnpm changeset status --verbose || true
             - name: Version or publish
               if: ${{ inputs.publish }}

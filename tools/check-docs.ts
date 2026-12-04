@@ -1,7 +1,7 @@
 // Type-checks the code samples in the guides.
 //
 // The guides live in the docs repository. Every fenced `ts` block in its Markdown files is written to a file inside
-// the docs fixture application (packages/mimar/tests/fixtures/docs-app), where `mimar/*` resolves to the framework's
+// the docs fixture application (tests/fixtures/docs-app), where `mimar/*` resolves to the framework's
 // source and `app/*` to the fixture's own files (the fixture names itself `app`, as applications do), and the lot is
 // checked with tsc. A block that is deliberately partial carries the marker `<!-- snippet -->` on the line before its
 // opening fence and is skipped.
@@ -54,7 +54,7 @@ export function checkDocs({ root, docs, fixture }: CheckDocsOptions): { samples:
     const output = join(fixture, '.docs-check')
     rmSync(output, { recursive: true, force: true })
     mkdirSync(output, { recursive: true })
-    const source = join(root, 'packages', 'mimar', 'src')
+    const source = join(root, 'src')
     const generated = new Map<string, Sample>()
     samples.forEach((sample, index) => {
         const name = `sample-${String(index + 1).padStart(3, '0')}.ts`
@@ -114,7 +114,7 @@ if (import.meta.main) {
             console.log('check-docs: skipped, no docs checkout found (set MIMAR_DOCS_PATH, or clone mimarjs/docs next to this repository)')
         }
     } else {
-        const result = checkDocs({ root, docs, fixture: join(root, 'packages', 'mimar', 'tests', 'fixtures', 'docs-app') })
+        const result = checkDocs({ root, docs, fixture: join(root, 'tests', 'fixtures', 'docs-app') })
         report(
             'check-docs',
             result.problems,

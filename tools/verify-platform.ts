@@ -199,7 +199,7 @@ await check('4. Type stripping runs the syntax the conventions use and refuses t
     const dist = runNode([
         '--input-type=module',
         '-e',
-        `import(${JSON.stringify(join(root, 'packages', 'mimar', 'dist', 'index.js'))}).then(() => console.log('dist loads'))`,
+        `import(${JSON.stringify(join(root, 'dist', 'index.js'))}).then(() => console.log('dist loads'))`,
     ])
     ensure(dist.status === 0 && dist.output.includes('dist loads'), `${dist.output} (run pnpm build first)`)
 
@@ -211,7 +211,7 @@ await check('4. Type stripping runs the syntax the conventions use and refuses t
             .split('\n')
             .find((line) => line.includes('ERR_'))
             ?.trim()}. The framework therefore publishes JavaScript.`,
-        '`packages/mimar/dist`, built by `tsc` with `rewriteRelativeImportExtensions`, loads in Node.',
+        '`dist`, built by `tsc` with `rewriteRelativeImportExtensions`, loads in Node.',
     ]
 })
 

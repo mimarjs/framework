@@ -7,6 +7,13 @@ settings:
 importers:
 
   .:
+    dependencies:
+      '@clack/prompts':
+        specifier: ^1.9.0
+        version: 1.9.0
+      busboy:
+        specifier: ^1.6.0
+        version: 1.6.0
     devDependencies:
       '@biomejs/biome':
         specifier: ^2.6.10
@@ -17,6 +24,9 @@ importers:
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
+      autocannon:
+        specifier: 9.0.0
+        version: 9.0.0
       typescript:
         specifier: ^7.0.2
         version: 7.0.2

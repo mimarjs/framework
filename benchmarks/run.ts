@@ -6,7 +6,7 @@
 //   - results are compared only with results from the same machine.
 //
 //   pnpm bench scope            run the scope-overhead benchmark and write results/scope.json
-//   pnpm bench overhead         the framework's request overhead (examples/hello) against bare node:http
+//   pnpm bench overhead         the framework's request overhead (http/app.ts) against bare node:http
 //   pnpm bench:check            check the recorded results against budgets.json
 import { spawn } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -163,9 +163,9 @@ async function scopeBenchmark() {
 async function overheadBenchmark() {
     const bare = await measure({ name: 'bare node:http, JSON', args: [] })
     const hello = await measure(
-        { name: 'examples/hello GET /api/greetings through the full stack', args: [] },
+        { name: 'http/app.ts GET /api/greetings through the full stack', args: [] },
         await startProcess(
-            ['--conditions=mimar-source', join(directory, '..', 'examples', 'hello', 'main.ts'), 'serve', '--port=0'],
+            ['--conditions=mimar-source', join(directory, 'http', 'app.ts'), 'serve', '--port=0'],
             /at http:\/\/[^:]+:(\d+) /,
             {
                 APP_ENV: 'production',

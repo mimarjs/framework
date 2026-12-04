@@ -1,4 +1,4 @@
-// Enforces the module layering of packages/mimar/src, as declared in tools/layers.json.
+// Enforces the module layering of src/, as declared in tools/layers.json.
 //
 //   1. A module imports only from a lower layer, or from its own layer when tools/layers.json lists the pair (tests may
 //      use any module of their own layer to build fixtures).
@@ -119,10 +119,9 @@ function moduleOf(file: string): string | null {
 
 export function checkLayers(root: string): string[] {
     const config: LayerConfig = readLayers(root)
-    const packageDirectory = join(root, 'packages', 'mimar')
-    const src = join(packageDirectory, 'src')
+    const src = join(root, 'src')
     const manifest = readJson<{ dependencies?: Record<string, string>; peerDependencies?: Record<string, string> }>(
-        join(packageDirectory, 'package.json'),
+        join(root, 'package.json'),
     )
     const declared = new Set([...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.peerDependencies ?? {})])
     const problems: string[] = []
@@ -132,7 +131,7 @@ export function checkLayers(root: string): string[] {
         const source = readFileSync(join(src, file), 'utf8')
         const own = moduleOf(file)
         const ownConfig = own ? config.modules[own] : undefined
-        const where = `packages/mimar/src/${file}`
+        const where = `src/${file}`
         const isTest = /\.test(-d)?\.ts$/.test(file)
 
         if (own && !ownConfig) {
@@ -197,7 +196,7 @@ export function checkLayers(root: string): string[] {
                 } else if (ownConfig?.layer === 0) {
                     problems.push(`${at}: layer 0 (support) imports Node built-ins only, not \`${specifier}\`.`)
                 } else if (!declared.has(name)) {
-                    problems.push(`${at}: \`${name}\` is not a dependency of packages/mimar. Dependencies are a closed list (ADR-17).`)
+                    problems.push(`${at}: \`${name}\` is not a dependency of the framework. Dependencies are a closed list.`)
                 }
                 continue
             }
@@ -205,7 +204,7 @@ export function checkLayers(root: string): string[] {
             const target = normalize(join(dirname(join(src, file)), specifier))
             const inSrc = relative(src, target).split(sep).join('/')
             if (inSrc.startsWith('..')) {
-                problems.push(`${at}: \`${specifier}\` leaves packages/mimar/src.`)
+                problems.push(`${at}: \`${specifier}\` leaves src/.`)
                 continue
             }
             const targetModule = moduleOf(inSrc)

@@ -14,66 +14,64 @@ import { exportsMap, makeRepository } from './fixture.ts'
 describe('check-layers', () => {
     test('a valid repository has no problems', () => {
         const root = makeRepository({
-            'packages/mimar/src/config/config.ts':
-                "import { MimarError } from '../errors/index.ts'\nexport const read = () => MimarError\n",
-            'packages/mimar/src/testing/harness.ts': "import '../foundation/index.ts'\n",
+            'src/config/config.ts': "import { MimarError } from '../errors/index.ts'\nexport const read = () => MimarError\n",
+            'src/testing/harness.ts': "import '../foundation/index.ts'\n",
         })
         assert.deepEqual(checkLayers(root), [])
     })
 
     test('importing a higher layer fails', () => {
-        const root = makeRepository({ 'packages/mimar/src/config/config.ts': "import { x } from '../http/index.ts'\n" })
+        const root = makeRepository({ 'src/config/config.ts': "import { x } from '../http/index.ts'\n" })
         const [problem] = checkLayers(root)
         assert.match(problem!, /src\/config\/config\.ts:1: `config` \(layer 1 core\) must not import `http` \(layer 4 http\)/)
     })
 
     test('a same-layer import needs to be listed', () => {
-        const root = makeRepository({ 'packages/mimar/src/config/config.ts': "import { x } from '../scope/index.ts'\n" })
+        const root = makeRepository({ 'src/config/config.ts': "import { x } from '../scope/index.ts'\n" })
         assert.match(checkLayers(root)[0]!, /from the same layer \(1 core\)\. List the pair under sameLayer/)
     })
 
     test('a deep import into another module fails', () => {
-        const root = makeRepository({ 'packages/mimar/src/http/kernel.ts': "import { x } from '../errors/errors.ts'\n" })
+        const root = makeRepository({ 'src/http/kernel.ts': "import { x } from '../errors/errors.ts'\n" })
         assert.match(checkLayers(root)[0]!, /import `errors` through its index\.ts, not `errors\/errors\.ts`/)
     })
 
     test('a forbidden pair fails whatever the layers', () => {
-        const root = makeRepository({ 'packages/mimar/src/validation/rules.ts': "import { db } from '../db/index.ts'\n" })
+        const root = makeRepository({ 'src/validation/rules.ts': "import { db } from '../db/index.ts'\n" })
         assert.match(checkLayers(root)[0]!, /`validation` must not import `db`: database rules are contributed by model/)
     })
 
     test('only the listed modules import foundation', () => {
-        const root = makeRepository({ 'packages/mimar/src/http/kernel.ts': "import '../foundation/index.ts'\n" })
+        const root = makeRepository({ 'src/http/kernel.ts': "import '../foundation/index.ts'\n" })
         assert.match(checkLayers(root)[0]!, /nothing imports `foundation` except testing/)
     })
 
     test('layer 0 imports Node built-ins only, and packages must be dependencies', () => {
         const root = makeRepository(
             {
-                'packages/mimar/src/support/types.ts': "import x from 'busboy'\n",
-                'packages/mimar/src/http/body.ts': "import x from 'busboy'\nimport y from 'left-pad'\nimport { z } from 'mimar/http'\n",
+                'src/support/types.ts': "import x from 'busboy'\n",
+                'src/http/body.ts': "import x from 'busboy'\nimport y from 'left-pad'\nimport { z } from 'mimar/http'\n",
             },
             { dependencies: { busboy: '1.6.0' } },
         )
         const problems = checkLayers(root)
         assert.equal(problems.length, 3)
-        assert.match(problems[0]!, /http\/body\.ts:2: `left-pad` is not a dependency of packages\/mimar/)
+        assert.match(problems[0]!, /http\/body\.ts:2: `left-pad` is not a dependency of the framework/)
         assert.match(problems[1]!, /http\/body\.ts:3: framework code imports other modules by relative path/)
         assert.match(problems[2]!, /support\/types\.ts:1: layer 0 \(support\) imports Node built-ins only/)
     })
 
     test('an index.ts holds only re-exports', () => {
         const root = makeRepository({
-            'packages/mimar/src/db/index.ts':
-                "export { db } from './db.ts'\nexport type { Query } from './query.ts'\nexport const helper = 1\n",
+            'src/db/index.ts': "export { db } from './db.ts'\nexport type { Query } from './query.ts'\nexport const helper = 1\n",
         })
         assert.match(checkLayers(root)[0]!, /an index\.ts holds only re-exports\. Move `export const helper = 1`/)
     })
 
     test('module-level mutable state fails outside the allowed file', () => {
         const root = makeRepository({
-            'packages/mimar/src/db/pool.ts': 'let current = null\nexport const pools = new Map()\nexport const names = ["a"]\n',
-            'packages/mimar/src/scope/scope.ts': 'let storage = null\n',
+            'src/db/pool.ts': 'let current = null\nexport const pools = new Map()\nexport const names = ["a"]\n',
+            'src/scope/scope.ts': 'let storage = null\n',
         })
         const problems = checkLayers(root)
         assert.equal(problems.length, 2)
@@ -83,7 +81,7 @@ describe('check-layers', () => {
 
     test('Date and process.env stay in their modules', () => {
         const root = makeRepository({
-            'packages/mimar/src/config/config.ts': 'export const at = Date.now()\nexport const port = process.env.PORT\n',
+            'src/config/config.ts': 'export const at = Date.now()\nexport const port = process.env.PORT\n',
         })
         const problems = checkLayers(root)
         assert.equal(problems.length, 2)
@@ -92,7 +90,7 @@ describe('check-layers', () => {
     })
 
     test('a module missing from layers.json fails', () => {
-        const root = makeRepository({ 'packages/mimar/src/mystery/index.ts': 'export {}\n' })
+        const root = makeRepository({ 'src/mystery/index.ts': 'export {}\n' })
         assert.match(checkLayers(root)[0]!, /module `mystery` is not listed in tools\/layers\.json/)
     })
 
@@ -151,7 +149,7 @@ describe('check-exports', () => {
     })
 
     test('a source directory that is not a module fails', () => {
-        const root = makeRepository({ 'packages/mimar/src/stray/thing.ts': 'export {}\n' })
+        const root = makeRepository({ 'src/stray/thing.ts': 'export {}\n' })
         assert.match(checkExports(root).join('\n'), /src\/stray\/ is not a module listed in tools\/layers\.json/)
     })
 })
@@ -159,16 +157,16 @@ describe('check-exports', () => {
 describe('api-snapshot', () => {
     function built() {
         const root = makeRepository({
-            'packages/mimar/dist/index.d.ts': 'export {};\n',
-            'packages/mimar/dist/db/index.d.ts': "export { db } from './db.js';\n//# sourceMappingURL=index.d.ts.map\n",
-            'packages/mimar/dist/db/db.d.ts': 'export declare function db(): void;\n',
-            'packages/mimar/dist/http/index.d.ts': 'export {};\n',
-            'packages/mimar/dist/validation/index.d.ts': 'export {};\n',
-            'packages/mimar/dist/auth/index.d.ts': 'export {};\n',
-            'packages/mimar/dist/testing/index.d.ts': 'export {};\n',
-            'packages/mimar/dist/internal/hidden.d.ts': 'export declare const hidden: 1;\n',
+            'dist/index.d.ts': 'export {};\n',
+            'dist/db/index.d.ts': "export { db } from './db.js';\n//# sourceMappingURL=index.d.ts.map\n",
+            'dist/db/db.d.ts': 'export declare function db(): void;\n',
+            'dist/http/index.d.ts': 'export {};\n',
+            'dist/validation/index.d.ts': 'export {};\n',
+            'dist/auth/index.d.ts': 'export {};\n',
+            'dist/testing/index.d.ts': 'export {};\n',
+            'dist/internal/hidden.d.ts': 'export declare const hidden: 1;\n',
         })
-        return join(root, 'packages', 'mimar')
+        return root
     }
 
     test('an up-to-date snapshot passes, and holds only what public entries reach', () => {

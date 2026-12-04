@@ -5,7 +5,7 @@
 // with a validated input), a page-props type per model, and one routes file linking every handler. Until the model,
 // routing and validation modules exist, the type machinery comes from the API design spikes, which are kept with the
 // maintainer's plan outside this repository: pass their folder with --spikes (default: ../../reference/spikes from
-// the repository root's point of view, that is `reference/spikes` beside the workspace).
+// the repository root's point of view, that is `reference/spikes` in the repository root).
 //
 //   node benchmarks/typecheck/run.ts [--spikes <dir>] [--sizes 20,100,300]
 //

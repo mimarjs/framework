@@ -10,13 +10,15 @@ Inspired by Laravel. Not affiliated with Laravel.
 
 ## Repositories
 
-Like Laravel, Mimar has three repositories:
+Like Laravel, Mimar keeps the framework, the application skeleton, the guides and the installer apart:
 
-- **[mimarjs/framework](https://github.com/mimarjs/framework)**, this one: the `mimar` package, the `create-mimar` installer, example applications, benchmarks and repository tools.
+- **[mimarjs/framework](https://github.com/mimarjs/framework)**, this one: the `mimar` package, its benchmarks and the repository tools.
 - **[mimarjs/mimar](https://github.com/mimarjs/mimar)**: the application skeleton a new project starts from (`npm create mimar@latest`), with its own history and tests.
 - **[mimarjs/docs](https://github.com/mimarjs/docs)**: the guides. Each release of `mimar` carries a copy of the guides for its version.
+- **[mimarjs/create-mimar](https://github.com/mimarjs/create-mimar)**: the installer behind `npm create mimar@latest`.
+- **[mimarjs/examples](https://github.com/mimarjs/examples)**: small applications built on the framework, tested against its `main` branch.
 
-To work on all three, clone them side by side: `mimarjs/framework`, `mimarjs/mimar` and `mimarjs/docs`.
+To work on the framework and its guides, clone `mimarjs/framework` and `mimarjs/docs` side by side.
 
 ## Requirements
 
@@ -30,16 +32,17 @@ The framework runs TypeScript directly on Node's type stripping. Applications ne
 ```bash
 pnpm install
 pnpm check      # formatting and lint, type checks, layering, exports, API snapshot, documentation samples
-pnpm test       # every test in the workspace
+pnpm test       # every test of the framework and the tools
 ```
 
-| Path                    | What it is                                                                                               |
-| ----------------------- | -------------------------------------------------------------------------------------------------------- |
-| `packages/mimar`        | The framework, published as `mimar`. One directory per module under `src/`                               |
-| `packages/create-mimar` | The installer behind `npm create mimar@latest`                                                           |
-| `examples/`             | Applications used by the end-to-end tests and the benchmarks                                             |
-| `benchmarks/`           | The performance harness and recorded results                                                             |
-| `tools/`                | Repository checks (layering, exports, API snapshot, documentation samples) and the platform verification |
+| Path          | What it is                                                                                               |
+| ------------- | -------------------------------------------------------------------------------------------------------- |
+| `src/`        | The framework, published as `mimar`. One directory per module, with its tests beside the code            |
+| `tests/`      | Tests across modules (the full stack, generators, uploads, sessions) and their fixture applications      |
+| `bin/`        | The `mimar` command                                                                                      |
+| `api/`        | The public API snapshot                                                                                  |
+| `benchmarks/` | The performance harness and recorded results                                                             |
+| `tools/`      | Repository checks (layering, exports, API snapshot, documentation samples) and the platform verification |
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains how to make a change. [AGENTS.md](AGENTS.md) is the same material written for coding agents.
 

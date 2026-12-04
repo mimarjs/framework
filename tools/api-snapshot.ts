@@ -1,5 +1,5 @@
-// The public API snapshot. The declarations reachable from every public entry of packages/mimar are copied
-// from dist/ into packages/mimar/api/. `--check` fails when they differ, so every change to the public surface is a
+// The public API snapshot. The declarations reachable from every public entry of the package are copied
+// from dist/ into api/. `--check` fails when they differ, so every change to the public surface is a
 // visible diff in the same commit; `--update` (pnpm api:update) rewrites the snapshot after an intended change.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize, relative, sep } from 'node:path'
@@ -67,7 +67,7 @@ export function compareSnapshot(packageDirectory: string): string[] {
         if (!current.has(file)) changes.push(`removed: api/${file}`)
     }
     if (changes.length > 0) {
-        changes.push('The public API changed. If that is intended, run `pnpm api:update` and commit packages/mimar/api/ with the change.')
+        changes.push('The public API changed. If that is intended, run `pnpm api:update` and commit api/ with the change.')
     }
     return changes
 }
@@ -89,10 +89,10 @@ export function updateSnapshot(packageDirectory: string): number {
 }
 
 if (import.meta.main) {
-    const packageDirectory = join(repositoryRoot(), 'packages', 'mimar')
+    const packageDirectory = repositoryRoot()
     if (process.argv.includes('--update')) {
         const count = updateSnapshot(packageDirectory)
-        console.log(`api-snapshot: wrote ${count} declaration files to packages/mimar/api/`)
+        console.log(`api-snapshot: wrote ${count} declaration files to api/`)
     } else {
         report('api-snapshot', compareSnapshot(packageDirectory), 'the public API matches the snapshot')
     }

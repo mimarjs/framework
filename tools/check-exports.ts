@@ -1,4 +1,4 @@
-// Keeps the `exports` map of packages/mimar equal to the public modules listed in tools/layers.json:
+// Keeps the `exports` map of package.json equal to the public modules listed in tools/layers.json:
 // every public subpath has an index.ts and an entry, and nothing else is reachable.
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
@@ -8,9 +8,8 @@ type Target = string | Record<string, string>
 
 export function checkExports(root: string): string[] {
     const config = readLayers(root)
-    const packageDirectory = join(root, 'packages', 'mimar')
-    const src = join(packageDirectory, 'src')
-    const manifest = readJson<{ exports?: Record<string, Target> }>(join(packageDirectory, 'package.json'))
+    const src = join(root, 'src')
+    const manifest = readJson<{ exports?: Record<string, Target> }>(join(root, 'package.json'))
     const exportsMap = manifest.exports ?? {}
     const problems: string[] = []
 
@@ -44,7 +43,7 @@ export function checkExports(root: string): string[] {
     }
 
     for (const [subpath, directory] of expected) {
-        if (!(subpath in exportsMap)) problems.push(`The public subpath "${subpath}" has no entry in the exports map of packages/mimar.`)
+        if (!(subpath in exportsMap)) problems.push(`The public subpath "${subpath}" has no entry in the exports map of package.json.`)
         if (!existsSync(join(src, directory, 'index.ts'))) problems.push(`The public subpath "${subpath}" has no src/${directory}index.ts.`)
     }
 

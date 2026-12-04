@@ -6,7 +6,7 @@
     "changelog": "@changesets/cli/changelog",
     "commit": false,
     "ignore": [],
-    "fixed": [["mimar", "create-mimar"]],
+    "fixed": [],
     "linked": [],
     "stagedPublishing": true,
     "updateInternalDependencies": "patch"

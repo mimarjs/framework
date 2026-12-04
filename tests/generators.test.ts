@@ -12,7 +12,6 @@ import { Application } from 'mimar'
 import { createTestApp, type TestApplication } from 'mimar/testing'
 
 const framework = join(import.meta.dirname, '..')
-const repository = join(framework, '..', '..')
 const roots: string[] = []
 
 after(() => {
@@ -39,7 +38,30 @@ function skeleton(): string {
             null,
             4,
         ),
-        'tsconfig.json': readFileSync(join(repository, 'examples', 'hello', 'tsconfig.json'), 'utf8'),
+        'tsconfig.json': JSON.stringify(
+            {
+                compilerOptions: {
+                    target: 'es2024',
+                    lib: ['es2024', 'esnext.temporal'],
+                    module: 'nodenext',
+                    moduleResolution: 'nodenext',
+                    customConditions: ['mimar-source'],
+                    strict: true,
+                    exactOptionalPropertyTypes: true,
+                    noUncheckedIndexedAccess: true,
+                    noImplicitOverride: true,
+                    erasableSyntaxOnly: true,
+                    verbatimModuleSyntax: true,
+                    allowImportingTsExtensions: true,
+                    noEmit: true,
+                    skipLibCheck: true,
+                    types: ['node'],
+                },
+                include: ['app', 'bootstrap', 'routes', 'tests'],
+            },
+            null,
+            4,
+        ),
         'tests/setup.ts':
             "import { defineTests } from 'mimar/testing'\nimport { app } from 'app/bootstrap/app'\n\nexport const test = defineTests(app)\n",
         'app/providers/app-service-provider.ts':
@@ -51,7 +73,7 @@ function skeleton(): string {
     }
     mkdirSync(join(root, 'node_modules'))
     symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'dir')
-    symlinkSync(join(repository, 'node_modules', '@types'), join(root, 'node_modules', '@types'), 'dir')
+    symlinkSync(join(framework, 'node_modules', '@types'), join(root, 'node_modules', '@types'), 'dir')
     return root
 }
 
@@ -219,7 +241,7 @@ describe('make:*', () => {
             ].join('\n'),
         )
 
-        const tsc = spawnSync(join(repository, 'node_modules', '.bin', 'tsc'), ['--noEmit', '-p', join(root, 'tsconfig.json')], {
+        const tsc = spawnSync(join(framework, 'node_modules', '.bin', 'tsc'), ['--noEmit', '-p', join(root, 'tsconfig.json')], {
             encoding: 'utf8',
         })
         assert.equal(tsc.status, 0, `tsc found errors in the generated application:\n${tsc.stdout}${tsc.stderr}`)
@@ -227,8 +249,8 @@ describe('make:*', () => {
             (path) => join(root, path),
         )
         const biome = spawnSync(
-            join(repository, 'node_modules', '.bin', 'biome'),
-            ['check', `--config-path=${repository}`, '--error-on-warnings', '--colors=off', ...generated],
+            join(framework, 'node_modules', '.bin', 'biome'),
+            ['check', `--config-path=${framework}`, '--error-on-warnings', '--colors=off', ...generated],
             { encoding: 'utf8' },
         )
         assert.equal(biome.status, 0, `Biome would change the generated files:\n${biome.stdout}${biome.stderr}`)
