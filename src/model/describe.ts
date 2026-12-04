@@ -26,7 +26,7 @@ export interface RelationDescription {
     readonly kind: RelationKind
     /** The related model: `User`. */
     readonly related: string
-    /** The join, in table and column names: `posts.user_id = users.id`. */
+    /** The join, in table and column names: `posts.user_id = users.id`; for a through relationship, its path. */
     readonly keys: string
 }
 
@@ -71,7 +71,9 @@ export function describeModel(model: RuntimeModel): ModelDescription {
                 ? `${qualified(model, keys.foreignKey)} = ${qualified(related, keys.ownerKey)}`
                 : keys.kind === 'belongsToMany'
                   ? `${qualified(model, keys.localKey)} = ${keys.pivot.table}.${keys.pivot.foreignKey}, ${keys.pivot.table}.${keys.pivot.relatedKey} = ${qualified(related, keys.relatedKey)}`
-                  : `${qualified(related, keys.foreignKey)} = ${qualified(model, keys.localKey)}`
+                  : 'through' in keys
+                    ? `through ${keys.through.join('.')}`
+                    : `${qualified(related, keys.foreignKey)} = ${qualified(model, keys.localKey)}`
         relations.push({ name, kind: relation.kind, related: displayName(related), keys: join })
     }
     return {

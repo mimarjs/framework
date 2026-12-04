@@ -26,6 +26,11 @@ export interface BelongsToManyKeys {
         readonly relatedKey: string;
     };
 }
-export type RelationKeys = BelongsToKeys | HasKeys | BelongsToManyKeys;
+/** The relationships a through relationship follows, by name, starting from this model. */
+export interface ThroughKeys {
+    readonly kind: 'hasManyThrough' | 'hasOneThrough';
+    readonly through: readonly string[];
+}
+export type RelationKeys = BelongsToKeys | HasKeys | BelongsToManyKeys | ThroughKeys;
 /** The keys of the relationship `name` of `model`, which points at `related`. */
 export declare function relationKeys(model: RuntimeModel, name: string, relation: Relation, related: RuntimeModel): RelationKeys;

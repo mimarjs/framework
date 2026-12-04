@@ -19,7 +19,7 @@ export interface RelationDescription {
     readonly kind: RelationKind;
     /** The related model: `User`. */
     readonly related: string;
-    /** The join, in table and column names: `posts.user_id = users.id`. */
+    /** The join, in table and column names: `posts.user_id = users.id`; for a through relationship, its path. */
     readonly keys: string;
 }
 export interface ModelDescription {

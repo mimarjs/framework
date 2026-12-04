@@ -15,7 +15,13 @@ import {
 } from '../db/index.ts'
 import { scope } from '../scope/index.ts'
 import { camel } from '../str/index.ts'
-import { InvalidModelValueError, ModelNotFoundError, RelationNotLoadedError, UnknownModelColumnError } from './errors.ts'
+import {
+    InvalidModelValueError,
+    ModelDefinitionError,
+    ModelNotFoundError,
+    RelationNotLoadedError,
+    UnknownModelColumnError,
+} from './errors.ts'
 import type { RelationKeys } from './keys.ts'
 import { type ColumnMeta, type ModelMeta, readModelValue } from './meta.ts'
 import type { Relation } from './relations.ts'
@@ -46,6 +52,15 @@ const pivotPrefix = 'mimar_pivot_'
 
 /** On a row read through a many-to-many relationship: its pivot row's keys and the columns the relationship reads. */
 export const pivotKey: unique symbol = Symbol('mimar.model.pivot')
+
+/** The prefix of the aliases of the tables a through relationship joins on its way. */
+const throughPrefix = 'mimar_through_'
+
+/** The column a through relationship's query reads beside each row: the parent key it was reached from. */
+const throughOwner = `${throughPrefix}owner`
+
+/** On a row read through a through relationship: the parent key it was reached from. */
+export const throughKey: unique symbol = Symbol('mimar.model.through')
 
 /** A relationship query of one row, as `post.related('comments')` makes it: the row, and the relationship. */
 export interface RelationOwner {
@@ -107,6 +122,8 @@ export interface ModelSource extends QuerySource<object> {
     readonly pivot: PivotRead | undefined
     /** For `post.related(name)`: the row and the relationship. */
     readonly owner: RelationOwner | undefined
+    /** The rows are read through a through relationship, with the parent key each was reached from. */
+    readonly through: boolean
 }
 
 /** How a model query is made: what it loads and computes, and how its columns are written. */
@@ -117,6 +134,7 @@ export interface SourceOptions {
     readonly computed?: readonly Computed[] | undefined
     readonly pivot?: PivotRead | undefined
     readonly owner?: RelationOwner | undefined
+    readonly through?: boolean | undefined
 }
 
 /**
@@ -189,6 +207,12 @@ function readRow(source: ModelSource, row: Row, state: QueryState): object {
     const { model, pivot, computed } = source
     let values: Record<string, unknown> = row
     let held: Record<string, unknown> | undefined
+    let reachedFrom: unknown
+    if (source.through && throughOwner in row) {
+        reachedFrom = row[throughOwner]
+        values = { ...row }
+        delete values[throughOwner]
+    }
     if (pivot !== undefined && `${pivotPrefix}owner` in row) {
         values = {}
         held = { [pivot.foreignKey]: row[`${pivotPrefix}owner`], [pivot.relatedKey]: row[`${pivotPrefix}related`] }
@@ -203,6 +227,7 @@ function readRow(source: ModelSource, row: Row, state: QueryState): object {
         }
     }
     const target = hydrateRow(model, values, readsWholeRows(state), source.connection)
+    if (source.through) Object.defineProperty(target, throughKey, { value: reachedFrom })
     if (held !== undefined) {
         Object.defineProperty(target, pivotKey, { value: held })
         if (pivot !== undefined && pivot.columns.length > 0) (target as Record<string, unknown>).pivot = held
@@ -224,6 +249,7 @@ export function modelSource(model: QueryModel, connection: string | undefined, o
         computed: options.computed ?? [],
         pivot: options.pivot,
         owner: options.owner,
+        through: options.through ?? false,
         runner: () => scope(`${model.displayName}.query()`).app.resolve(DatabaseManager).connection(connection),
         column: (name) => columnName(model.meta, name, qualified, alias),
         hydrate: (row, state) => readRow(source, row, state),
@@ -263,6 +289,116 @@ export function readPivot(query: ModelQuery, relation: ResolvedRelation): ModelQ
     const joined = joinPivot(query, relation)
     // A constraint that chose the related row's columns keeps them; otherwise the whole row is read.
     return query.toSubquery().state.columns.length > 0 ? joined.addSelect(...columns) : joined.select(`${query.tableName}.*`, ...columns)
+}
+
+/** Whether a relationship follows others. */
+export function isThrough(relation: ResolvedRelation): boolean {
+    return relation.keys.kind === 'hasManyThrough' || relation.keys.kind === 'hasOneThrough'
+}
+
+/**
+ * The relationships a through relationship follows, each resolved on the model the one before it reaches. A path is
+ * two or three relationships of the other kinds, and ends at the model the relationship declares.
+ */
+export function throughSteps(model: QueryModel, relation: ResolvedRelation): ResolvedRelation[] {
+    if (relation.keys.kind !== 'hasManyThrough' && relation.keys.kind !== 'hasOneThrough') return []
+    const path = relation.keys.through
+    const declared = `${model.displayName}.${relation.name} follows "${path.join('.')}"`
+    if (path.length < 2 || path.length > maxDepth) {
+        throw new ModelDefinitionError(
+            `${declared}. A through relationship follows two or three relationships the model declares: ${relation.keys.kind}(() => ${relation.related.displayName}, 'environments.deployments').`,
+        )
+    }
+    const steps: ResolvedRelation[] = []
+    let current = model
+    for (const name of path) {
+        if (!current.relationNames.includes(name)) {
+            throw new ModelDefinitionError(`${declared}, and ${current.displayName} has no relationship "${name}".`)
+        }
+        const step = current.relation(name)
+        if (isThrough(step)) {
+            throw new ModelDefinitionError(
+                `${declared}, and ${current.displayName}.${name} is itself a through relationship. Follow the relationships it follows.`,
+            )
+        }
+        steps.push(step)
+        current = step.related
+    }
+    if (current !== relation.related) {
+        throw new ModelDefinitionError(
+            `${declared}, which reaches ${current.displayName}, and it is declared to reach ${relation.related.displayName}.`,
+        )
+    }
+    return steps
+}
+
+/** A through relationship's query, joined back along its path: `owner` is the column matched against the parent's `parentKey`. */
+export interface ThroughJoin {
+    readonly query: ModelQuery
+    readonly owner: string
+    readonly parentKey: string
+}
+
+/**
+ * Joins the query of the last relationship's model back along the path, each table it passes under its own alias,
+ * and applies the scopes the relationships on the way declare. The first relationship says which column holds the
+ * parent's key.
+ */
+export function joinThrough(query: ModelQuery, steps: readonly ResolvedRelation[]): ThroughJoin {
+    const last = steps.length - 1
+    const alias = (index: number) => (index === last ? query.tableName : `${throughPrefix}${index + 1}`)
+    const column = (index: number, property: string) =>
+        `${alias(index)}.${steps[index]?.related.meta.byProperty.get(property)?.name ?? property}`
+    let joined = query
+    for (let index = last; index >= 1; index--) {
+        const keys = steps[index]!.keys
+        const near = `${steps[index - 1]!.related.meta.table} as ${alias(index - 1)}`
+        if (keys.kind === 'hasOne' || keys.kind === 'hasMany') {
+            joined = joined.join(near, column(index, keys.foreignKey), column(index - 1, keys.localKey))
+        } else if (keys.kind === 'belongsTo') {
+            joined = joined.join(near, column(index - 1, keys.foreignKey), column(index, keys.ownerKey))
+        } else if (keys.kind === 'belongsToMany') {
+            const pivot = `${throughPrefix}${index + 1}_pivot`
+            joined = joined
+                .join(`${keys.pivot.table} as ${pivot}`, `${pivot}.${keys.pivot.relatedKey}`, column(index, keys.relatedKey))
+                .join(near, column(index - 1, keys.localKey), `${pivot}.${keys.pivot.foreignKey}`)
+        }
+    }
+    // The scopes on the way: the last relationship's applies to the query itself, the others' through their keys.
+    joined = narrow(steps[last]!, joined, undefined, 'relations()')
+    for (let index = 0; index < last; index++) {
+        const step = steps[index]!
+        if (step.relation.options.scope === undefined) continue
+        const key = step.related.primaryKey
+        const scoped = narrow(step, ModelQuery.for(step.related, query.connection), undefined, 'relations()').select(key)
+        joined = joined.whereIn(column(index, key), scoped)
+    }
+    const first = steps[0]!.keys
+    switch (first.kind) {
+        case 'hasOne':
+        case 'hasMany':
+            return { query: joined, owner: column(0, first.foreignKey), parentKey: first.localKey }
+        case 'belongsTo':
+            return { query: joined, owner: column(0, first.ownerKey), parentKey: first.foreignKey }
+        case 'belongsToMany': {
+            const pivot = `${throughPrefix}1_pivot`
+            return {
+                query: joined.join(`${first.pivot.table} as ${pivot}`, `${pivot}.${first.pivot.relatedKey}`, column(0, first.relatedKey)),
+                owner: `${pivot}.${first.pivot.foreignKey}`,
+                parentKey: first.localKey,
+            }
+        }
+        default:
+            throw new ModelDefinitionError(`A through relationship cannot start with another through relationship.`)
+    }
+}
+
+/** A through relationship's query reading the whole rows (or the columns it chose) and the parent key each was reached from. */
+export function readThrough(join: ThroughJoin): ModelQuery {
+    const owner = `${join.owner} as ${throughOwner}`
+    return join.query.toSubquery().state.columns.length > 0
+        ? join.query.addSelect(owner)
+        : join.query.select(`${join.query.tableName}.*`, owner)
 }
 
 /** A relationship's query narrowed by its declared scope, then by the constraint a call gave. Each returns the query. */
@@ -308,6 +444,12 @@ function correlated(parent: ModelQuery, relation: ResolvedRelation, constrain: u
         case 'belongsToMany':
             query = joinPivot(query, relation).whereColumn(`${keys.pivot.table}.${keys.pivot.foreignKey}`, outer(keys.localKey))
             break
+        case 'hasManyThrough':
+        case 'hasOneThrough': {
+            const join = joinThrough(query, throughSteps(parent.model, relation))
+            query = join.query.whereColumn(join.owner, outer(join.parentKey))
+            break
+        }
     }
     return narrow(relation, query, constrain, helper)
 }
@@ -618,7 +760,8 @@ export class ModelQuery extends QueryBuilder<object> {
             )
         }
         const relation = this.#model.relation(name)
-        if (kind !== 'exists' && relation.keys.kind !== 'hasMany' && relation.keys.kind !== 'belongsToMany') {
+        const many = ['hasMany', 'belongsToMany', 'hasManyThrough'].includes(relation.keys.kind)
+        if (kind !== 'exists' && !many) {
             throw new InvalidModelValueError(
                 `${helper} aggregates a relationship of many rows, and ${display}.${name} is a ${relation.keys.kind}, of one. Use withExists('${name}').`,
             )

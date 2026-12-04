@@ -4,6 +4,8 @@
 import { sql } from '../db/index.ts'
 import { InvalidModelValueError } from './errors.ts'
 import {
+    isThrough,
+    joinThrough,
     type LoadNode,
     ModelQuery,
     mergeLoads,
@@ -13,6 +15,9 @@ import {
     type QueryModel,
     type ResolvedRelation,
     readPivot,
+    readThrough,
+    throughKey,
+    throughSteps,
 } from './query.ts'
 
 type Values = Record<string, unknown>
@@ -50,9 +55,10 @@ function groupBy(rows: readonly object[], property: string): Map<string, object[
 /** The query of a relationship's related rows: its declared scope, then the constraint `with()` gave. */
 function relatedQuery(relation: ResolvedRelation, node: LoadNode, connection: string | undefined): ModelQuery {
     const query = ModelQuery.for(relation.related, connection, {
-        qualified: relation.keys.kind === 'belongsToMany',
+        qualified: relation.keys.kind === 'belongsToMany' || isThrough(relation),
         loads: node.children,
         pivot: pivotRead(relation),
+        through: isThrough(relation),
     })
     return narrow(relation, query, node.constrain, 'with()')
 }
@@ -154,6 +160,26 @@ async function loadBelongsToMany(rows: readonly object[], relation: ResolvedRela
     }
 }
 
+/** A through relationship: the rows at the end of its path, joined back to the column holding each parent's key. */
+async function loadThrough(model: QueryModel, rows: readonly object[], relation: ResolvedRelation, query: ModelQuery): Promise<void> {
+    const join = joinThrough(query, throughSteps(model, relation))
+    const keys = keysOf(rows, join.parentKey)
+    const found = keys.length === 0 ? [] : await readThrough(join).whereIn(join.owner, keys).get()
+    const groups = new Map<string, object[]>()
+    for (const row of found) {
+        const key = keyOf((row as { [throughKey]?: unknown })[throughKey])
+        const group = groups.get(key)
+        if (group === undefined) groups.set(key, [row])
+        else group.push(row)
+    }
+    const many = relation.keys.kind === 'hasManyThrough'
+    for (const row of rows) {
+        const key = (row as Values)[join.parentKey]
+        const group = key === null || key === undefined ? undefined : groups.get(keyOf(key))
+        set(row, relation.name, many ? [...(group ?? [])] : (group?.[0] ?? null))
+    }
+}
+
 /** Loads each relationship of `nodes` onto `rows` of `model`, one query each, and what is nested under it. */
 export async function loadRelations(
     model: QueryModel,
@@ -175,6 +201,10 @@ export async function loadRelations(
                 break
             case 'belongsToMany':
                 await loadBelongsToMany(rows, relation, query)
+                break
+            case 'hasManyThrough':
+            case 'hasOneThrough':
+                await loadThrough(model, rows, relation, query)
                 break
         }
     }

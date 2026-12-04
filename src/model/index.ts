@@ -28,7 +28,7 @@ export {
     UnknownModelColumnError,
     UnknownRelationError,
 } from './errors.ts'
-export { type BelongsToKeys, type BelongsToManyKeys, type HasKeys, type RelationKeys, relationKeys } from './keys.ts'
+export { type BelongsToKeys, type BelongsToManyKeys, type HasKeys, type RelationKeys, relationKeys, type ThroughKeys } from './keys.ts'
 export { type ColumnMeta, type ModelMeta, readModelValue } from './meta.ts'
 export { displayName, isModel, Model, ModelBase, type RuntimeModel, relationsOf } from './model.ts'
 export { type LoadNode, ModelQuery, type ModelSource, type QueryModel, type ResolvedRelation } from './query.ts'
@@ -41,11 +41,15 @@ export {
     belongsTo,
     belongsToMany,
     type HasMany,
+    type HasManyThrough,
     type HasOne,
     type HasOneOptions,
+    type HasOneThrough,
     type HasOptions,
     hasMany,
+    hasManyThrough,
     hasOne,
+    hasOneThrough,
     isRelation,
     type ModelRef,
     type PivotOptions,

@@ -10,6 +10,8 @@ import type { BelongsToManyKeys, HasKeys } from './keys.ts'
 import { keyOf } from './loading.ts'
 import { readModelValue } from './meta.ts'
 import {
+    isThrough,
+    joinThrough,
     ModelQuery,
     modelSource,
     narrow,
@@ -18,6 +20,8 @@ import {
     type RelationOwner,
     type ResolvedRelation,
     readPivot,
+    readThrough,
+    throughSteps,
 } from './query.ts'
 import type { RelationKind } from './relations.ts'
 
@@ -58,6 +62,7 @@ interface PivotContext extends WriteContext {
 /** The row's own key that a relationship of `kind` points at, or null when the row holds none. */
 function localKey(relation: ResolvedRelation, row: object): unknown {
     const keys = relation.keys
+    if ('through' in keys) return null
     const property = keys.kind === 'belongsTo' ? keys.foreignKey : keys.localKey
     return (row as Values)[property] ?? null
 }
@@ -82,9 +87,9 @@ export class RelationQuery extends ModelQuery {
             const instead =
                 kind === 'belongsToMany'
                     ? ` To link rows, use ${variable}.related('${relation.name}').attach(…).`
-                    : kind === 'belongsTo'
-                      ? ''
-                      : ` To add a row, use ${variable}.related('${relation.name}').create({ … }).`
+                    : kind === 'hasMany' || kind === 'hasOne'
+                      ? ` To add a row, use ${variable}.related('${relation.name}').create({ … }).`
+                      : ''
             throw new InvalidModelValueError(
                 `${call} is for ${kinds.includes('belongsToMany') ? 'belongsToMany relationships' : 'hasMany and hasOne relationships'}, and ${parent.displayName}.${relation.name} is a ${kind}.${instead}`,
             )
@@ -287,7 +292,13 @@ export function relationQuery(parent: QueryModel, row: object, name: string, con
     const relation = parent.relation(name)
     const related = relation.related
     const pivot = pivotRead(relation)
-    const source = modelSource(related, connection, { qualified: pivot !== undefined, pivot, owner: { parent, row, relation } })
+    const through = isThrough(relation)
+    const source = modelSource(related, connection, {
+        qualified: pivot !== undefined || through,
+        pivot,
+        through,
+        owner: { parent, row, relation },
+    })
     let query = narrow(
         relation,
         new RelationQuery(source, { ...emptyState, from: { type: 'table', name: related.meta.table } }),
@@ -310,6 +321,14 @@ export function relationQuery(parent: QueryModel, row: object, name: string, con
             const column = `${keys.pivot.table}.${keys.pivot.foreignKey}`
             query = readPivot(query, relation)
             query = key === null ? query.whereIn(column, []) : query.where(column, key)
+            break
+        }
+        case 'hasManyThrough':
+        case 'hasOneThrough': {
+            const join = joinThrough(query, throughSteps(parent, relation))
+            const reached = (row as Values)[join.parentKey] ?? null
+            query = readThrough(join)
+            query = reached === null ? query.whereIn(join.owner, []) : query.where(join.owner, reached)
             break
         }
     }

@@ -71,7 +71,11 @@ export type RelationValue<I, N extends string, Item> =
             ? Item[]
             : RelationDef<I, N> extends { readonly kind: 'belongsToMany' }
               ? (Item & PivotOf<RelationDef<I, N>>)[]
-              : never
+              : RelationDef<I, N> extends { readonly kind: 'hasManyThrough' }
+                ? Item[]
+                : RelationDef<I, N> extends { readonly kind: 'hasOneThrough' }
+                  ? Item | null
+                  : never
 
 type Path2<I> = { [K in RelationName<I>]: `${K}.${RelationName<RelatedRow<I, K>>}` }[RelationName<I>]
 type Path3<I> = { [K in RelationName<I>]: `${K}.${Path2<RelatedRow<I, K>>}` }[RelationName<I>]
@@ -99,7 +103,7 @@ type Constraint<I, K extends string, Q> = (query: Query<RelatedModel<I, K>>) => 
 
 /** The relationships of a row that hold many rows: those `withCount()` and `withSum()` aggregate. */
 export type ManyRelationName<I> = {
-    [K in RelationName<I>]: RelationDef<I, K> extends { readonly kind: 'hasMany' | 'belongsToMany' } ? K : never
+    [K in RelationName<I>]: RelationDef<I, K> extends { readonly kind: 'hasMany' | 'belongsToMany' | 'hasManyThrough' } ? K : never
 }[RelationName<I>]
 
 type PathTarget<I, P extends string> = P extends `${infer Head}.${infer Tail}` ? PathTarget<RelatedRow<I, Head>, Tail> : RelatedModel<I, P>

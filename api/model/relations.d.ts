@@ -82,8 +82,29 @@ export interface BelongsToMany<R, P extends string = never> {
     /** The pivot columns, for the type checker only; never set. */
     readonly [pivotColumns]?: P;
 }
+/** The rows reached by following relationships the model declares. */
+export interface HasManyThrough<R> {
+    readonly kind: 'hasManyThrough';
+    readonly related: () => R;
+    /** The relationships it follows, from this model: `'environments.deployments'`. */
+    readonly through: string;
+    readonly options: {
+        readonly scope?: RelationScope;
+    };
+}
+/** The one row reached by following relationships the model declares. */
+export interface HasOneThrough<R> {
+    readonly kind: 'hasOneThrough';
+    readonly related: () => R;
+    /** The relationships it follows, from this model: `'post.user'`. */
+    readonly through: string;
+    readonly options: {
+        readonly scope?: RelationScope;
+    };
+}
+type Wide = any;
 /** Any relationship declaration. */
-export type Relation = BelongsTo<any, any> | HasOne<any, any> | HasMany<any, any> | BelongsToMany<any, any>;
+export type Relation = BelongsTo<Wide, Wide> | HasOne<Wide, Wide> | HasMany<Wide, Wide> | BelongsToMany<Wide, Wide> | HasManyThrough<Wide> | HasOneThrough<Wide>;
 export type RelationKind = Relation['kind'];
 /** The model this row belongs to: `user: belongsTo(() => User)` reads `userId` on this model. */
 export declare function belongsTo<R extends ModelRef>(related: () => R, options?: {
@@ -121,6 +142,18 @@ export declare function belongsToMany<R extends ModelRef, const C extends string
     };
     readonly scope?: RelationScope;
 }): BelongsToMany<R, C | (T extends true ? 'created_at' | 'updated_at' : never)>;
+/**
+ * The rows reached by following relationships this model declares, two or three deep:
+ * `deployments: hasManyThrough(() => Deployment, 'environments.deployments')` reads the deployments of each of the
+ * project's environments. Each relationship's own scope applies on the way.
+ */
+export declare function hasManyThrough<R extends ModelRef>(related: () => R, through: string, options?: {
+    readonly scope?: RelationScope;
+}): HasManyThrough<R>;
+/** The one row reached by following relationships this model declares: `author: hasOneThrough(() => User, 'post.user')`. */
+export declare function hasOneThrough<R extends ModelRef>(related: () => R, through: string, options?: {
+    readonly scope?: RelationScope;
+}): HasOneThrough<R>;
 /** Whether a value is a relationship declaration. */
 export declare function isRelation(value: unknown): value is Relation;
 export {};

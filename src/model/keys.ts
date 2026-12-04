@@ -29,7 +29,13 @@ export interface BelongsToManyKeys {
     readonly pivot: { readonly table: string; readonly foreignKey: string; readonly relatedKey: string }
 }
 
-export type RelationKeys = BelongsToKeys | HasKeys | BelongsToManyKeys
+/** The relationships a through relationship follows, by name, starting from this model. */
+export interface ThroughKeys {
+    readonly kind: 'hasManyThrough' | 'hasOneThrough'
+    readonly through: readonly string[]
+}
+
+export type RelationKeys = BelongsToKeys | HasKeys | BelongsToManyKeys | ThroughKeys
 
 /** The keys of the relationship `name` of `model`, which points at `related`. */
 export function relationKeys(model: RuntimeModel, name: string, relation: Relation, related: RuntimeModel): RelationKeys {
@@ -47,6 +53,9 @@ export function relationKeys(model: RuntimeModel, name: string, relation: Relati
                 foreignKey: relation.options.foreignKey ?? `${camel(displayName(model))}Id`,
                 localKey: relation.options.localKey ?? model.primaryKey,
             }
+        case 'hasManyThrough':
+        case 'hasOneThrough':
+            return { kind: relation.kind, through: relation.through.split('.') }
         case 'belongsToMany': {
             const pivot = relation.options.pivot ?? {}
             return {

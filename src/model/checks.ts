@@ -4,6 +4,7 @@
 import { camel } from '../str/index.ts'
 import { relationKeys } from './keys.ts'
 import { displayName, infoOf, isModel, ModelBase, probeKey, type RuntimeModel, relationsOf, rowMethods } from './model.ts'
+import { throughSteps } from './query.ts'
 import type { BelongsToManyOptions, Relation } from './relations.ts'
 
 /** A model and where it was found, for messages. */
@@ -136,6 +137,14 @@ function checkRelations(model: RuntimeModel): string[] {
                 if (!relatedColumns.includes(keys.foreignKey))
                     problems.push(missing(keys.foreignKey, relatedName, relatedColumns, 'foreignKey'))
                 if (!columns.includes(keys.localKey)) problems.push(missing(keys.localKey, name, columns, 'localKey'))
+                break
+            case 'hasManyThrough':
+            case 'hasOneThrough':
+                try {
+                    throughSteps(info, info.relation(relationName))
+                } catch (error) {
+                    problems.push((error as Error).message)
+                }
                 break
             case 'belongsToMany': {
                 const pivot = (relation.options as BelongsToManyOptions).pivot ?? {}

@@ -17,6 +17,8 @@ export interface LoadNode {
 }
 /** On a row read through a many-to-many relationship: its pivot row's keys and the columns the relationship reads. */
 export declare const pivotKey: unique symbol;
+/** On a row read through a through relationship: the parent key it was reached from. */
+export declare const throughKey: unique symbol;
 /** A relationship query of one row, as `post.related('comments')` makes it: the row, and the relationship. */
 export interface RelationOwner {
     readonly parent: QueryModel;
@@ -72,6 +74,8 @@ export interface ModelSource extends QuerySource<object> {
     readonly pivot: PivotRead | undefined;
     /** For `post.related(name)`: the row and the relationship. */
     readonly owner: RelationOwner | undefined;
+    /** The rows are read through a through relationship, with the parent key each was reached from. */
+    readonly through: boolean;
 }
 /** How a model query is made: what it loads and computes, and how its columns are written. */
 export interface SourceOptions {
@@ -81,6 +85,7 @@ export interface SourceOptions {
     readonly computed?: readonly Computed[] | undefined;
     readonly pivot?: PivotRead | undefined;
     readonly owner?: RelationOwner | undefined;
+    readonly through?: boolean | undefined;
 }
 /**
  * A row as the application receives it. In `local` and `testing` it is wrapped so that reading a relationship it did
@@ -97,6 +102,27 @@ export declare function pivotRead(relation: ResolvedRelation): PivotRead | undef
 export declare function joinPivot(query: ModelQuery, relation: ResolvedRelation): ModelQuery;
 /** A many-to-many query joined to its pivot table, reading the pivot's keys and columns beside each related row. */
 export declare function readPivot(query: ModelQuery, relation: ResolvedRelation): ModelQuery;
+/** Whether a relationship follows others. */
+export declare function isThrough(relation: ResolvedRelation): boolean;
+/**
+ * The relationships a through relationship follows, each resolved on the model the one before it reaches. A path is
+ * two or three relationships of the other kinds, and ends at the model the relationship declares.
+ */
+export declare function throughSteps(model: QueryModel, relation: ResolvedRelation): ResolvedRelation[];
+/** A through relationship's query, joined back along its path: `owner` is the column matched against the parent's `parentKey`. */
+export interface ThroughJoin {
+    readonly query: ModelQuery;
+    readonly owner: string;
+    readonly parentKey: string;
+}
+/**
+ * Joins the query of the last relationship's model back along the path, each table it passes under its own alias,
+ * and applies the scopes the relationships on the way declare. The first relationship says which column holds the
+ * parent's key.
+ */
+export declare function joinThrough(query: ModelQuery, steps: readonly ResolvedRelation[]): ThroughJoin;
+/** A through relationship's query reading the whole rows (or the columns it chose) and the parent key each was reached from. */
+export declare function readThrough(join: ThroughJoin): ModelQuery;
 /** A relationship's query narrowed by its declared scope, then by the constraint a call gave. Each returns the query. */
 export declare function narrow(relation: ResolvedRelation, query: ModelQuery, constrain: unknown, helper: string): ModelQuery;
 /** A builder on the model's table that converts nothing it writes: what the model's own writes use. */

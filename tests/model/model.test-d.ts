@@ -7,7 +7,9 @@ import {
     belongsToMany,
     column,
     hasMany,
+    hasManyThrough,
     hasOne,
+    hasOneThrough,
     type Loaded,
     Model,
     type ModelHooks,
@@ -33,6 +35,7 @@ class User extends Model('users', {
             comments: hasMany(() => Comment),
             latestPost: hasOne(() => Post, { ofMany: 'latest' }),
             edited: hasMany(() => Post, { foreignKey: 'editorId' }),
+            postComments: hasManyThrough(() => Comment, 'posts.comments'),
             roles: belongsToMany(() => Role, { pivot: { columns: ['expires_at'], timestamps: true } }),
         }
     }
@@ -95,6 +98,7 @@ class Comment extends Model('comments', {
         return {
             post: belongsTo(() => Post),
             user: belongsTo(() => User),
+            author: hasOneThrough(() => User, 'post.user'),
         }
     }
 }
@@ -300,7 +304,7 @@ export async function loading(post: Post, posts: Post[]) {
     // @ts-expect-error — no such relationship
     Post.query().with('coments')
     // @ts-expect-error — no such nested relationship
-    Post.query().with('comments.author')
+    Post.query().with('comments.writer')
     // @ts-expect-error — a model that declares no relationships has none
     Role.query().with('users')
 
@@ -460,4 +464,23 @@ export async function related(post: Post, user: User, tag: Tag) {
     post.related('tags').create({ name: 'x' })
     // @ts-expect-error — a belongsTo has neither
     post.related('user').create({})
+}
+
+export async function through(user: User) {
+    // A through relationship's value is its kind's: many rows, or one or null.
+    const loaded = await User.query().with('postComments').firstOrFail()
+    assertType<Comment[]>(loaded.postComments)
+    const withAuthor = await Comment.query().with('author').firstOrFail()
+    assertTrue<Equal<typeof withAuthor.author, User | null>>()
+    const counted = await User.query().withCount('postComments').firstOrFail()
+    assertType<number>(counted.postCommentsCount)
+    // @ts-expect-error — a count is of many rows, and author is one
+    Comment.query().withCount('author')
+    await User.query()
+        .whereHas('postComments', (comments) => comments.where('approved', true))
+        .get()
+    // related() is a query, with no writes.
+    assertType<Comment[]>(await user.related('postComments').where('approved', true).get())
+    // @ts-expect-error — nothing is created through a through relationship
+    user.related('postComments').create({ postId: 1, userId: 1, body: 'x' })
 }

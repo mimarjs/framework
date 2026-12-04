@@ -2,18 +2,24 @@
 // and constrained, with pivot columns and `ofMany`; one query per relationship, counted on `mimar:db.query`; the error
 // for a relationship read but not loaded; `refresh()` loading again what a row had loaded. Then the queries through
 // relationships: `has()` and `whereHas()`, `whereBelongsTo()`, the computed `withCount()` columns, `related()` and its
-// writes. Each test runs against the database under test, over tables the suite creates.
+// writes; and the through relationships, which follow a path of others. Each test runs against the database under
+// test, over tables the suite creates.
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { databaseQueryChannel, db, type QueryEvent } from '../../db/index.ts'
 import {
     belongsTo,
     belongsToMany,
+    checkModels,
     column,
+    describeModel,
     hasMany,
+    hasManyThrough,
     hasOne,
+    hasOneThrough,
     InvalidModelValueError,
     Model,
+    ModelDefinitionError,
     RelationNotLoadedError,
     UnknownModelColumnError,
     UnknownRelationError,
@@ -44,6 +50,12 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
                     latestPost: hasOne(() => Post, { ofMany: 'latest' }),
                     firstPost: hasOne(() => Post, { ofMany: 'oldest' }),
                     topPost: hasOne(() => Post, { ofMany: { max: 'votes' } }),
+                    popularPosts: hasMany(() => Post, { scope: (query) => query.where('votes', '>', 6) }),
+                    postComments: hasManyThrough(() => Comment, 'posts.comments'),
+                    approvedPostComments: hasManyThrough(() => Comment, 'posts.approvedComments'),
+                    popularPostComments: hasManyThrough(() => Comment, 'popularPosts.comments'),
+                    postTags: hasManyThrough(() => Tag, 'posts.tags'),
+                    menteePosts: hasManyThrough(() => Post, 'mentees.posts'),
                 }
             }
 
@@ -84,13 +96,13 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
             approved: column.boolean().default(),
         }) {
             override relations() {
-                return { post: belongsTo(() => Post), user: belongsTo(() => User) }
+                return { post: belongsTo(() => Post), user: belongsTo(() => User), author: hasOneThrough(() => User, 'post.user') }
             }
         }
 
         class Tag extends Model('rel_tags', { id: column.id(), name: column.string() }) {
             override relations() {
-                return { posts: belongsToMany(() => Post) }
+                return { posts: belongsToMany(() => Post), commenters: hasManyThrough(() => User, 'posts.comments.user') }
             }
         }
 
@@ -445,7 +457,7 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
                 assert.throws(() => Post.query().with('coments' as never), {
                     message: 'Post has no relationship "coments". Its relationships are: user, editor, comments, approvedComments, tags.',
                 })
-                assert.throws(() => Post.query().with('comments.author' as never), UnknownRelationError)
+                assert.throws(() => Post.query().with('comments.writer' as never), UnknownRelationError)
                 assert.throws(() => Profile.query().with('user' as never), {
                     message:
                         'Profile has no relationship "user": it declares none. Declare them in relations(): override relations() { return { user: belongsTo(() => User) } }',
@@ -774,6 +786,142 @@ export function testRelationships(name: string, options: ConformanceDatabase): v
                     message: "post.related('tags').attach() takes keys of Tag rows, or the rows themselves, not object.",
                 })
                 await assert.rejects(first.related('tags').attach([1], 'note' as never), InvalidModelValueError)
+            })
+        })
+
+        test('a through relationship follows the relationships it names, with one query', async () => {
+            await unit(async () => {
+                const { ada, grace, news } = await seed()
+                const [users, queries] = await counted(() => User.query().with('postComments', 'postTags').orderBy('id').get())
+                assert.equal(queries, 3)
+                assert.deepEqual(
+                    users.map((user) => [
+                        user.name,
+                        user.postComments.map((each) => each.body).sort(),
+                        user.postTags.map((each) => each.name).sort(),
+                    ]),
+                    [
+                        ['Ada', ['Nice', 'Thanks'], ['math', 'news']],
+                        ['Grace', [], ['news']],
+                        ['Linus', [], []],
+                    ],
+                )
+                const reached = users[0]!.postComments[0]!
+                assert.ok(reached instanceof Comment)
+                assert.deepEqual(
+                    Object.keys(reached).sort(),
+                    ['approved', 'body', 'id', 'postId', 'userId'],
+                    'no column of the path is left on the row',
+                )
+                // belongsTo on the way, and one row.
+                const comments = await Comment.query().with('author').orderBy('id').get()
+                assert.deepEqual(
+                    comments.map((comment) => comment.author?.name ?? null),
+                    ['Ada', 'Ada'],
+                )
+                // Three deep, starting through a pivot table.
+                const tag = await Tag.query().with('commenters').findOrFail(news.id)
+                assert.deepEqual(tag.commenters.map((user) => user.name).sort(), ['Ada', 'Grace'])
+                // The model a path passes through twice: each table on the way has its own alias.
+                await grace.update({ mentorId: ada.id })
+                const mentors = await User.query().with('menteePosts').orderBy('id').get()
+                assert.deepEqual(
+                    mentors.map((user) => user.menteePosts.map((post) => post.title)),
+                    [['Third'], [], []],
+                )
+                // The scopes of the relationships on the way apply, as does a constraint.
+                const scoped = await User.query().with('popularPostComments', 'approvedPostComments').findOrFail(ada.id)
+                assert.deepEqual(scoped.popularPostComments, [], 'only Second has more than 6 votes, and it has no comments')
+                assert.deepEqual(
+                    scoped.approvedPostComments.map((comment) => comment.body),
+                    ['Nice'],
+                )
+                const constrained = await User.query()
+                    .with('postComments', (query) => query.where('approved', false))
+                    .findOrFail(ada.id)
+                assert.deepEqual(
+                    constrained.postComments.map((comment) => comment.body),
+                    ['Thanks'],
+                )
+                assert.deepEqual((await ada.load('postTags')).postTags.map((each) => each.name).sort(), ['math', 'news'])
+            })
+        })
+
+        test('through relationships in has(), withCount() and related()', async () => {
+            await unit(async () => {
+                const { ada, grace } = await seed()
+                const names = async (query: { get(): Promise<{ name: string }[]> }) => (await query.get()).map((user) => user.name)
+                assert.deepEqual(await names(User.query().has('postComments')), ['Ada'])
+                assert.deepEqual(
+                    await names(
+                        User.query()
+                            .whereHas('postTags', (tags) => tags.where('name', 'news'))
+                            .orderBy('id'),
+                    ),
+                    ['Ada', 'Grace'],
+                )
+                assert.deepEqual(await names(User.query().has('approvedPostComments')), ['Ada'])
+                assert.deepEqual(await names(User.query().has('popularPostComments')), [])
+                assert.deepEqual(
+                    (await User.query().withCount('postComments', 'postTags').orderBy('id').get()).map((user) => [
+                        user.postCommentsCount,
+                        user.postTagsCount,
+                    ]),
+                    [
+                        [2, 2],
+                        [0, 1],
+                        [0, 0],
+                    ],
+                )
+                assert.deepEqual(
+                    (await Tag.query().withCount('commenters').orderBy('name').get()).map((tag) => [tag.name, tag.commentersCount]),
+                    [
+                        ['math', 2],
+                        ['news', 2],
+                    ],
+                )
+                assert.equal(await Comment.query().has('author').count(), 2)
+                assert.deepEqual(await ada.related('postComments').orderBy('id').pluck('body'), ['Nice', 'Thanks'])
+                assert.equal(await ada.related('postComments').where('approved', true).count(), 1)
+                const [comment] = await Comment.query().orderBy('id').get()
+                assert.equal((await comment!.related('author').first())?.name, 'Ada')
+                await grace.update({ mentorId: ada.id })
+                assert.deepEqual(await names(User.query().has('menteePosts')), ['Ada'])
+                assert.deepEqual(
+                    (await User.query().withCount('menteePosts').orderBy('id').get()).map((user) => user.menteePostsCount),
+                    [1, 0, 0],
+                )
+                await assert.rejects(untyped(ada.related('postComments')).create({ body: 'x' }), {
+                    message:
+                        "user.related('postComments').create() is for hasMany and hasOne relationships, and User.postComments is a hasManyThrough.",
+                })
+            })
+        })
+
+        test('a through relationship’s path is checked', async () => {
+            await unit(async () => {
+                class Odd extends Model('rel_users', { id: column.id(), mentorId: column.foreignId().nullable(), name: column.string() }) {
+                    override relations() {
+                        return {
+                            posts: hasMany(() => Post, { foreignKey: 'userId' }),
+                            short: hasManyThrough(() => Post, 'posts'),
+                            unknown: hasManyThrough(() => Comment, 'posts.remarks'),
+                            elsewhere: hasManyThrough(() => Comment, 'posts.user'),
+                            nested: hasManyThrough(() => User, 'posts.comments.author'),
+                        }
+                    }
+                }
+                assert.deepEqual(checkModels([{ model: Odd, source: 'test' }]), [
+                    'Odd.short follows "posts". A through relationship follows two or three relationships the model declares: hasManyThrough(() => Post, \'environments.deployments\').',
+                    'Odd.unknown follows "posts.remarks", and Post has no relationship "remarks".',
+                    'Odd.elsewhere follows "posts.user", which reaches User, and it is declared to reach Comment.',
+                    'Odd.nested follows "posts.comments.author", and Comment.author is itself a through relationship. Follow the relationships it follows.',
+                ])
+                assert.throws(() => Odd.query().has('short'), ModelDefinitionError)
+                assert.deepEqual(
+                    describeModel(User).relations.find((relation) => relation.name === 'postComments'),
+                    { name: 'postComments', kind: 'hasManyThrough', related: 'Comment', keys: 'through posts.comments' },
+                )
             })
         })
     })
