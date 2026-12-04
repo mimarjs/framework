@@ -34,6 +34,11 @@ export declare function createEnv(values: EnvValues): Env & {
  * the same file, else to ''. `\${` is kept as a literal `${`.
  */
 export declare function interpolate(file: Readonly<Record<string, string>>, higher: EnvValues): Record<string, string>;
+/**
+ * The environment of this process, for starting another program with it (`schema:dump` runs `pg_dump`). Configuration
+ * never reads it directly: it goes through `resolveEnvironment()`.
+ */
+export declare function processEnvironment(): EnvValues;
 export interface EnvironmentSources {
     /** The application's root folder, where `.env` lives. */
     basePath: string;

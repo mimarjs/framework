@@ -86,14 +86,17 @@ export interface TransactionOptions {
 class Transaction {
     readonly connection: Connection
     readonly depth: number
+    /** Not a transaction: a connection held by `dedicated()`, whose statements run in autocommit. */
+    readonly pinned: boolean
     readonly afterCommit: (() => unknown)[] = []
     readonly #queue: { tail: Promise<unknown> }
     #closed = false
 
-    constructor(connection: Connection, depth: number, queue: { tail: Promise<unknown> }) {
+    constructor(connection: Connection, depth: number, queue: { tail: Promise<unknown> }, pinned = false) {
         this.connection = connection
         this.depth = depth
         this.#queue = queue
+        this.pinned = pinned
     }
 
     get closed(): boolean {
@@ -106,6 +109,11 @@ class Transaction {
 
     child(): Transaction {
         return new Transaction(this.connection, this.depth + 1, this.#queue)
+    }
+
+    /** A transaction on a pinned connection, sharing its queue. */
+    root(): Transaction {
+        return new Transaction(this.connection, 0, this.#queue)
     }
 
     /** Queues a statement of the work. Fails once the transaction has finished. */
@@ -183,7 +191,31 @@ export class DatabaseConnection {
     }
 
     inTransaction(): boolean {
-        return this.#transaction() !== undefined
+        return this.#transaction()?.pinned === false
+    }
+
+    /**
+     * Runs `work` with every statement of this connection on one connection from the pool, so a session setting
+     * (MySQL's `foreign_key_checks`, a SQLite pragma, a PostgreSQL advisory lock) applies to all of them. A transaction
+     * opened inside runs on that connection too. Inside a transaction `work` simply runs: it is on one connection already.
+     */
+    async dedicated<T>(work: () => T | Promise<T>): Promise<T> {
+        if (this.#transaction() !== undefined) return work()
+        const pool = await this.pool()
+        const signal = currentScope()?.signal
+        const connection = await pool.acquire({ ...(signal ? { signal } : {}), write: true })
+        const pin = new Transaction(connection, 0, { tail: Promise.resolve() }, true)
+        let broken = false
+        try {
+            return await this.#within(pin, work)
+        } catch (error) {
+            broken = error instanceof QueryError && error.kind === 'connection'
+            throw error
+        } finally {
+            pin.close()
+            await pin.control(async () => {})
+            connection.release(broken)
+        }
     }
 
     /** Runs one statement: in the current transaction if there is one, else on a pooled connection. */
@@ -298,11 +330,11 @@ export class DatabaseConnection {
      */
     async transaction<T>(work: () => T | Promise<T>, options: TransactionOptions = {}): Promise<T> {
         const parent = this.#transaction()
-        if (parent !== undefined) return this.#savepoint(parent, work)
+        if (parent !== undefined && !parent.pinned) return this.#savepoint(parent, work)
         const attempts = Math.max(1, Math.floor(options.attempts ?? 1))
         for (let attempt = 1; ; attempt++) {
             try {
-                return await this.#root(work, options.isolation)
+                return await this.#root(work, options.isolation, parent)
             } catch (error) {
                 const retry = error instanceof QueryError && (error.kind === 'deadlock' || error.kind === 'serialization')
                 if (!retry || attempt >= attempts) throw error
@@ -310,17 +342,28 @@ export class DatabaseConnection {
         }
     }
 
-    async #root<T>(work: () => T | Promise<T>, isolation: IsolationLevel | undefined): Promise<T> {
-        const pool = await this.pool()
-        const signal = currentScope()?.signal
-        const connection = await pool.acquire({ ...(signal ? { signal } : {}), write: true })
-        const transaction = new Transaction(connection, 0, { tail: Promise.resolve() })
+    async #root<T>(work: () => T | Promise<T>, isolation: IsolationLevel | undefined, pin: Transaction | undefined): Promise<T> {
+        let connection: Connection
+        let transaction: Transaction
+        if (pin === undefined) {
+            const pool = await this.pool()
+            const signal = currentScope()?.signal
+            connection = await pool.acquire({ ...(signal ? { signal } : {}), write: true })
+            transaction = new Transaction(connection, 0, { tail: Promise.resolve() })
+        } else {
+            connection = pin.connection
+            transaction = pin.root()
+        }
+        // A pinned connection goes back to the pool when dedicated() ends, not here.
+        const release = (broken = false) => {
+            if (pin === undefined) connection.release(broken)
+        }
         const control = (text: string) => transaction.control(() => this.#traced(connection, text, true))
         let broken = false
         try {
             for (const statement of this.grammar.begin(isolation)) await control(statement)
         } catch (error) {
-            connection.release(error instanceof QueryError && error.kind === 'connection')
+            release(error instanceof QueryError && error.kind === 'connection')
             throw error
         }
         let result: T
@@ -335,10 +378,10 @@ export class DatabaseConnection {
             } catch {
                 broken = true
             }
-            connection.release(broken)
+            release(broken)
             throw error
         }
-        connection.release()
+        release()
         for (const callback of transaction.afterCommit) {
             try {
                 await callback()
@@ -391,7 +434,7 @@ export class DatabaseConnection {
     /** Runs `callback` after the outermost transaction commits, or now when there is none. Never after a rollback. */
     async afterCommit(callback: () => unknown): Promise<void> {
         const transaction = this.#transaction()
-        if (transaction === undefined) {
+        if (transaction === undefined || transaction.pinned) {
             await callback()
             return
         }
@@ -416,6 +459,12 @@ export class DatabaseConnection {
     /** A query builder on a table of this connection: `db.connection('reporting').table('orders')`. */
     table<T extends object = Row>(name: string): QueryBuilder<T> {
         return new QueryBuilder<T>({ runner: () => this }, { ...emptyState, from: { type: 'table', name: tableName(name) } })
+    }
+
+    /** Forgets the columns read for `table` (every table when none is named), after the schema changed. */
+    forgetColumns(table?: string): void {
+        if (table === undefined) this.#columns.clear()
+        else this.#columns.delete(table)
     }
 
     /** A table's columns, in order. Read once per table and kept: the builder lists them when a query names one that is not there. */

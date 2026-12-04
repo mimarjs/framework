@@ -2,7 +2,8 @@
 // application in a fixed order; `run()` boots and serves HTTP or runs a command.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { join, resolve as resolvePath } from 'node:path'
+import { isAbsolute, join, resolve as resolvePath } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
@@ -27,6 +28,7 @@ import {
     trustHosts,
 } from '../http/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
+import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
@@ -158,6 +160,8 @@ export class Application implements ScopeApplication, Services {
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
     readonly #headDefaults: HeadData[] = []
+    readonly #migrationDirectories: string[] = []
+    #migrations: readonly MigrationSource[] = []
     #errorPages = new Map<string, ErrorPageView>()
     readonly #clock: Clock
     #host: Host
@@ -251,6 +255,17 @@ export class Application implements ScopeApplication, Services {
     /** What discovery found, by source, for `mimar about`. */
     get discovered(): readonly string[] {
         return this.#discovered
+    }
+
+    /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
+    get migrationsFolder(): string | false {
+        return this.#setup.discovery.migrations
+    }
+
+    /** The migrations of the application and its packages, in the order they run. Found at boot; imported only to run. */
+    get migrations(): readonly MigrationSource[] {
+        if (!this.#booted) this.#needsBoot('migrations')
+        return this.#migrations
     }
 
     get console(): ConsoleKernel {
@@ -493,17 +508,7 @@ export class Application implements ScopeApplication, Services {
 
         // 4. Discovery
         const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
-        for (const key of [
-            'commands',
-            'models',
-            'jobs',
-            'events',
-            'listeners',
-            'workflows',
-            'features',
-            'migrations',
-            'seeders',
-        ] as const) {
+        for (const key of ['commands', 'models', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders'] as const) {
             const folder = this.#setup.discovery[key]
             if (folder === false) continue
             try {
@@ -511,6 +516,18 @@ export class Application implements ScopeApplication, Services {
             } catch (error) {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
             }
+        }
+        // Migrations are only named at boot: a file is imported when it runs, so a broken one cannot stop every command.
+        const migrationFolders: { directory: string; own: boolean }[] = []
+        if (this.#setup.discovery.migrations !== false)
+            migrationFolders.push({ directory: this.path(this.#setup.discovery.migrations), own: true })
+        for (const directory of this.#migrationDirectories) migrationFolders.push({ directory, own: false })
+        try {
+            const found = collectMigrations(migrationFolders, this.basePath)
+            this.#migrations = found.sources
+            for (const message of found.problems) problem('E_INVALID_MIGRATION', message)
+        } catch (error) {
+            problem('E_DISCOVERY_FAILED', `The migrations could not be listed: ${(error as Error).message}`)
         }
         try {
             const loaded = await loadErrorPages(this.basePath)
@@ -630,6 +647,12 @@ export class Application implements ScopeApplication, Services {
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
+            migrations: () => ({
+                add: (directory) => {
+                    const path = directory instanceof URL ? fileURLToPath(directory) : directory
+                    this.#migrationDirectories.push(isAbsolute(path) ? path : this.path(path))
+                },
+            }),
         }
     }
 

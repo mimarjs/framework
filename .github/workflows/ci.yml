@@ -72,6 +72,12 @@ jobs:
                   node-version: "26.x"
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
+            # pg_dump refuses a server newer than itself: the schema dump tests need the client of the service's version.
+            - name: Install the PostgreSQL 17 client
+              run: |
+                  sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+                  sudo apt-get install -y --no-install-recommends postgresql-client-17
+                  echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
             - run: pnpm test:db
 
     next-node:

@@ -8,6 +8,7 @@ export interface DiscoveryOptions {
     commands?: string | false;
     workflows?: string | false;
     features?: string | false;
+    /** Migrations are only listed at boot, never imported by discovery: a migration's file is imported when it runs. */
     migrations?: string | false;
     seeders?: string | false;
 }

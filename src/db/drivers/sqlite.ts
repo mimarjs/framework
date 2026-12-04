@@ -30,6 +30,8 @@ interface Prepared {
     readonly statement: StatementSync
     readonly families: readonly ValueFamily[] | null
     readonly names: readonly string[]
+    /** The keys a result row has: the names, each once. */
+    readonly keys: ReadonlySet<string>
     /** An insert: its row id is reported. */
     readonly inserts: boolean
     /** An insert, update or delete with `returning`: its rows are the changed rows. */
@@ -52,14 +54,27 @@ export interface SqliteStatement {
     iterate(...values: unknown[]): Iterable<unknown>
 }
 
+/** Counts schema changes made through a pool's connections, so each connection knows when its statements are stale. */
+export interface SchemaGeneration {
+    value: number
+}
+
 export class SqliteConnection implements Connection {
     readonly #handle: SqliteHandle
     readonly #statements = new Map<string, Prepared>()
     readonly #release: (connection: SqliteConnection, broken: boolean) => void
+    readonly #schema: SchemaGeneration
+    #seen: number
 
-    constructor(handle: SqliteHandle, release: (connection: SqliteConnection, broken: boolean) => void) {
+    constructor(
+        handle: SqliteHandle,
+        release: (connection: SqliteConnection, broken: boolean) => void,
+        schema: SchemaGeneration = { value: 0 },
+    ) {
         this.#handle = handle
         this.#release = release
+        this.#schema = schema
+        this.#seen = schema.value
     }
 
     get handle(): SqliteHandle {
@@ -67,6 +82,15 @@ export class SqliteConnection implements Connection {
     }
 
     #prepare(sql: string): Prepared {
+        // A statement prepared before a schema change keeps the old column names and types: start again.
+        if (this.#seen !== this.#schema.value) {
+            this.#statements.clear()
+            this.#seen = this.#schema.value
+        }
+        if (/^\s*(create|alter|drop)\b/i.test(sql)) {
+            this.#schema.value++
+            this.#seen = this.#schema.value
+        }
         const cached = this.#statements.get(sql)
         if (cached !== undefined) {
             this.#statements.delete(sql)
@@ -75,14 +99,7 @@ export class SqliteConnection implements Connection {
         }
         const statement = this.#handle.prepare(sql) as unknown as StatementSync
         statement.setReadBigInts(true)
-        const columns = statement.columns()
-        const prepared: Prepared = {
-            statement,
-            families: columns.length === 0 ? null : columns.map((column) => familyOf(column.type)),
-            names: columns.map((column) => column.name),
-            inserts: /^\s*(insert|replace)\b/i.test(sql),
-            writes: /^\s*(insert|update|delete|replace)\b/i.test(sql),
-        }
+        const prepared = describe(sql, statement)
         this.#statements.set(sql, prepared)
         if (this.#statements.size > statementCacheSize) this.#statements.delete(this.#statements.keys().next().value!)
         return prepared
@@ -100,7 +117,9 @@ export class SqliteConnection implements Connection {
                 insertId: prepared.inserts ? (safeInteger(result.lastInsertRowid) as number | bigint) : null,
             }
         }
-        const rows = (prepared.statement.all(...values) as Row[]).map((row) => convertRow(row, prepared))
+        const raw = prepared.statement.all(...values) as Row[]
+        const current = raw.length > 0 ? this.#current(sql, prepared, raw[0]!) : prepared
+        const rows = raw.map((row) => convertRow(row, current))
         return { rows, affected: prepared.writes ? rows.length : 0, insertId: null }
     }
 
@@ -108,10 +127,24 @@ export class SqliteConnection implements Connection {
         options.signal?.throwIfAborted()
         const prepared = this.#prepare(sql)
         const values = bindings.map((value, index) => bindValue(value, index, style)) as never[]
+        let current: Prepared | null = null
         for (const row of prepared.statement.iterate(...values) as Iterable<Row>) {
             options.signal?.throwIfAborted()
-            yield convertRow(row, prepared)
+            current ??= this.#current(sql, prepared, row)
+            yield convertRow(row, current)
         }
+    }
+
+    /**
+     * The statement's description, read again when a row's columns are not the ones it was prepared with: another
+     * connection or process changed the table, and SQLite prepared the statement again when it ran.
+     */
+    #current(sql: string, prepared: Prepared, row: Row): Prepared {
+        const keys = Object.keys(row)
+        if (keys.length === prepared.keys.size && keys.every((key) => prepared.keys.has(key))) return prepared
+        const fresh = describe(sql, prepared.statement)
+        this.#statements.set(sql, fresh)
+        return fresh
     }
 
     /** Runs several statements separated by semicolons, without results (a schema dump). */
@@ -126,6 +159,19 @@ export class SqliteConnection implements Connection {
     close(): void {
         this.#statements.clear()
         this.#handle.close()
+    }
+}
+
+function describe(sql: string, statement: StatementSync): Prepared {
+    const columns = statement.columns()
+    const names = columns.map((column) => column.name)
+    return {
+        statement,
+        families: columns.length === 0 ? null : columns.map((column) => familyOf(column.type)),
+        names,
+        keys: new Set(names),
+        inserts: /^\s*(insert|replace)\b/i.test(sql),
+        writes: /^\s*(insert|update|delete|replace)\b/i.test(sql),
     }
 }
 
@@ -151,6 +197,7 @@ class SqlitePool implements Pool {
     #initialized: Promise<void> | null = null
 
     constructor(config: ResolvedConnection, open: SqliteOpener) {
+        const schema: SchemaGeneration = { value: 0 }
         const memory = config.database === ':memory:' || config.database === ''
         if (!memory) mkdirSync(dirname(config.database), { recursive: true })
         const connect = (readOnly: boolean, pool: () => GenericPool<SqliteConnection>) => async () => {
@@ -164,7 +211,7 @@ class SqlitePool implements Pool {
                 if (!memory) handle.exec('pragma journal_mode = wal')
                 handle.exec('pragma foreign_keys = on')
             }
-            return new SqliteConnection(handle, (connection, broken) => pool().release(connection, broken))
+            return new SqliteConnection(handle, (connection, broken) => pool().release(connection, broken), schema)
         }
         const destroy = (connection: SqliteConnection) => connection.close()
         this.#writer = new GenericPool({

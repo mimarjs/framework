@@ -167,6 +167,14 @@ export function interpolate(file: Readonly<Record<string, string>>, higher: EnvV
     return expanded
 }
 
+/**
+ * The environment of this process, for starting another program with it (`schema:dump` runs `pg_dump`). Configuration
+ * never reads it directly: it goes through `resolveEnvironment()`.
+ */
+export function processEnvironment(): EnvValues {
+    return process.env
+}
+
 export interface EnvironmentSources {
     /** The application's root folder, where `.env` lives. */
     basePath: string

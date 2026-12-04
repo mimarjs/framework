@@ -42,6 +42,13 @@ export interface Registrar {
     head(): {
         defaults(data: HeadData): void;
     };
+    /**
+     * Migrations a package ships: `app.migrations().add(new URL('../database/migrations', import.meta.url))`. They run
+     * with the application's, ordered by name.
+     */
+    migrations(): {
+        add(directory: string | URL): void;
+    };
 }
 /** What a provider's `config` hook receives: the configuration while it can still change, and a way to add sections. */
 export type ConfigDraft = Draft<Config> & {

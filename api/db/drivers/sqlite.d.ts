@@ -19,9 +19,13 @@ export interface SqliteStatement {
     };
     iterate(...values: unknown[]): Iterable<unknown>;
 }
+/** Counts schema changes made through a pool's connections, so each connection knows when its statements are stale. */
+export interface SchemaGeneration {
+    value: number;
+}
 export declare class SqliteConnection implements Connection {
     #private;
-    constructor(handle: SqliteHandle, release: (connection: SqliteConnection, broken: boolean) => void);
+    constructor(handle: SqliteHandle, release: (connection: SqliteConnection, broken: boolean) => void, schema?: SchemaGeneration);
     get handle(): SqliteHandle;
     query(sql: string, bindings: readonly unknown[], options?: QueryOptions): Promise<QueryResult>;
     stream(sql: string, bindings: readonly unknown[], options?: QueryOptions): AsyncIterable<Row>;

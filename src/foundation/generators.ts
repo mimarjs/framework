@@ -2,7 +2,7 @@
 // file unless given --force, never edits another file, and prints the exact lines to add where a second file must
 // change. Names are normalized: the file name in kebab case, the export in camel case (a class-like value, such as a
 // provider, in Pascal case), whatever case the name was typed in.
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { arg, defineCommand, flag, type Io } from '../console/index.ts'
 import { MimarError } from '../errors/index.ts'
@@ -10,7 +10,7 @@ import { currentApplication } from '../scope/index.ts'
 import { camel, kebab, snake, studly } from '../str/index.ts'
 import type { Application } from './application.ts'
 import { type HandlerStub, handlerStub } from './stubs/handler.ts'
-import { commandStub, middlewareStub, providerStub, testStub } from './stubs/others.ts'
+import { commandStub, middlewareStub, migrationStub, providerStub, testStub } from './stubs/others.ts'
 
 function app(): Application {
     return currentApplication('a make: command') as Application
@@ -234,4 +234,68 @@ const makeTest = defineCommand({
     },
 })
 
-export const generators = Object.freeze([makeHandler, makeMiddleware, makeCommand, makeProvider, makeTest])
+/**
+ * What a migration's name says it does, as Laravel reads it: `create_posts_table` creates `posts`;
+ * `add_slug_to_posts_table` (or `…_from_…`, `…_in_…`) changes `posts`. The `_table` suffix is optional.
+ */
+export function guessMigration(name: string): { kind: 'create' | 'alter'; table: string } | null {
+    const create = /^create_(\w+?)(?:_table)?$/.exec(name)
+    if (create !== null) return { kind: 'create', table: create[1]! }
+    const change = /.+_(?:to|from|in)_(\w+?)(?:_table)?$/.exec(name)
+    if (change !== null) return { kind: 'alter', table: change[1]! }
+    return null
+}
+
+const makeMigration = defineCommand({
+    name: 'make:migration',
+    description:
+        'Create a migration in database/migrations. From the name it guesses the table: create_posts_table, add_slug_to_posts_table.',
+    args: { name: arg.string('What the migration does, in snake case: create_posts_table, add_slug_to_posts_table.') },
+    flags: {
+        create: flag.string('The table it creates (instead of the guess from the name).').optional(),
+        table: flag.string('The table it changes (instead of the guess from the name).').optional(),
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const application = app()
+            const folder = application.migrationsFolder
+            if (folder === false) {
+                throw new Refusal(
+                    'Migrations are not discovered in this application (withDiscovery({ migrations: false })), so a new one would never run.',
+                )
+            }
+            if (flags.create !== undefined && flags.table !== undefined) throw new Refusal('A migration is --create or --table, not both.')
+            const name = snake(args.name.replace(/\.ts$/, ''))
+            if (!/^[a-z][a-z0-9_]*$/.test(name)) {
+                throw new Refusal(
+                    `"${args.name}" cannot name a migration. Describe what it does in words: make:migration create_posts_table.`,
+                )
+            }
+            const table = flags.create ?? flags.table
+            if (table !== undefined && !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(table)) {
+                throw new Refusal(`"${table}" is not a table name. Use letters, digits and _.`)
+            }
+            const guess = guessMigration(name)
+            const stub =
+                flags.create !== undefined
+                    ? migrationStub({ kind: 'create', table: flags.create })
+                    : flags.table !== undefined
+                      ? migrationStub({ kind: 'alter', table: flags.table })
+                      : guess !== null
+                        ? migrationStub(guess)
+                        : migrationStub({ kind: 'blank' })
+            const now = application.clock.now().toZonedDateTimeISO(application.timeZone)
+            const pad = (value: number, length = 2) => String(value).padStart(length, '0')
+            const stamp = `${pad(now.year, 4)}_${pad(now.month)}_${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}`
+            const file = `${folder.replace(/\/+$/, '')}/${stamp}_${name}.ts`
+            if (existsSync(application.path(...file.split('/')))) {
+                throw new Refusal(`${file} already exists: a migration of that name was made this second. Run make:migration again.`)
+            }
+            const created = write(file, stub, false)
+            io.line(`Created ${created}`)
+            io.line('Run it: mimar migrate')
+        })
+    },
+})
+
+export const generators = Object.freeze([makeHandler, makeMiddleware, makeCommand, makeProvider, makeTest, makeMigration])

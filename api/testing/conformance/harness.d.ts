@@ -1,0 +1,21 @@
+import type { DatabaseConnectionConfig } from '../../config/index.ts';
+import { type DatabaseConnection, DatabaseManager, type DriverFactory } from '../../db/index.ts';
+export interface ConformanceDatabase {
+    /** Where the test database is: a URL or the separate fields. Every table in it may be dropped by the suite. */
+    connection: DatabaseConnectionConfig;
+    /** The driver under test, when it is not the built-in one for the connection's driver name. */
+    driver?: DriverFactory;
+}
+export interface Harness {
+    readonly basePath: string;
+    readonly manager: DatabaseManager;
+    readonly connection: DatabaseConnection;
+    /** Errors the units of work reported; the suites check it stays empty. */
+    readonly reported: unknown[];
+    /** A second manager on the same database, with pools of its own: another process, as far as locks go. */
+    another(): DatabaseManager;
+    /** Runs `work` as one unit of work of an application whose database manager is `manager` (default: the harness's). */
+    unit<T>(work: () => Promise<T>, manager?: DatabaseManager): Promise<T>;
+    close(): Promise<void>;
+}
+export declare function openHarness(options: ConformanceDatabase, prefix: string): Promise<Harness>;

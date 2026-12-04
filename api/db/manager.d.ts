@@ -46,6 +46,12 @@ export declare class DatabaseConnection {
     get opened(): boolean;
     compile(query: Sql | CompiledSql, helper?: string): CompiledSql;
     inTransaction(): boolean;
+    /**
+     * Runs `work` with every statement of this connection on one connection from the pool, so a session setting
+     * (MySQL's `foreign_key_checks`, a SQLite pragma, a PostgreSQL advisory lock) applies to all of them. A transaction
+     * opened inside runs on that connection too. Inside a transaction `work` simply runs: it is on one connection already.
+     */
+    dedicated<T>(work: () => T | Promise<T>): Promise<T>;
     /** Runs one statement: in the current transaction if there is one, else on a pooled connection. */
     run(query: Sql | CompiledSql, helper?: string): Promise<QueryResult>;
     /** Streams the rows of a query. Inside a transaction the rows are read in one go (the connection is shared). */
@@ -61,6 +67,8 @@ export declare class DatabaseConnection {
     outsideTransaction<T>(work: () => T | Promise<T>): Promise<T>;
     /** A query builder on a table of this connection: `db.connection('reporting').table('orders')`. */
     table<T extends object = Row>(name: string): QueryBuilder<T>;
+    /** Forgets the columns read for `table` (every table when none is named), after the schema changed. */
+    forgetColumns(table?: string): void;
     /** A table's columns, in order. Read once per table and kept: the builder lists them when a query names one that is not there. */
     columns(table: string): Promise<readonly string[]>;
     /** The server's version, for `db:show`. Opens a connection. */

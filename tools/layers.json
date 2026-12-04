@@ -304,6 +304,11 @@
             "from": "http",
             "to": "validation",
             "why": "request.query() hands the query string to validation (types and one lazy import; request.validate() uses a protocol instead)"
+        },
+        {
+            "from": "schema",
+            "to": "db",
+            "why": "the schema builder runs its statements on the database connections"
         }
     ],
     "forbidden": [

@@ -1,4 +1,4 @@
-// The files `make:middleware`, `make:command`, `make:provider` and `make:test` write.
+// The files `make:middleware`, `make:command`, `make:provider`, `make:test` and `make:migration` write.
 
 export function middlewareStub(stub: { readonly name: string }): string {
     return `import { defineMiddleware } from 'mimar/http'
@@ -58,6 +58,27 @@ test('an example', () => {
 test('the home page answers', async (app) => {
     const response = await app.get('/')
     response.assertOk()
+})
+`
+}
+
+export function migrationStub(stub: { readonly kind: 'create' | 'alter' | 'blank'; readonly table?: string }): string {
+    const table = stub.table ?? ''
+    const body =
+        stub.kind === 'create'
+            ? `    await schema.create('${table}', (table) => {
+        table.id()
+        table.timestamps()
+    })`
+            : stub.kind === 'alter'
+              ? `    await schema.alter('${table}', (table) => {
+        //
+    })`
+              : `    //`
+    return `import { defineMigration, schema } from 'mimar/schema'
+
+export default defineMigration(async () => {
+${body}
 })
 `
 }
