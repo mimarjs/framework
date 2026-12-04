@@ -1,5 +1,5 @@
-// SQLite on the `better-sqlite3` package instead of `node:sqlite`: the fallback named in ADR-10 should `node:sqlite`
-// change or stall. It shares everything with the built-in driver except opening the database, and runs the same
+// SQLite on the `better-sqlite3` package instead of `node:sqlite`: the fallback kept in case `node:sqlite` changes or
+// stalls. It shares everything with the built-in driver except opening the database, and runs the same
 // conformance suite. Use it with `sqliteDriver` semantics: `betterSqliteDriver()` where a driver factory is taken.
 import type { Driver } from '../contract.ts'
 import { MissingDriverPackageError } from '../errors.ts'

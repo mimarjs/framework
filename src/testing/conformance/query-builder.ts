@@ -1,4 +1,4 @@
-// The grammar conformance suite (ADR-10): every query builder feature runs against a real database, and its results
+// The grammar conformance suite: every query builder feature runs against a real database, and its results
 // are compared with the same expected values on every database. A grammar passes when the database it writes for
 // returns what the others return; where a database cannot do a feature, the grammar refuses it with
 // UnsupportedByDatabaseError, and the suite checks that too.
