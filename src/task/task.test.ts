@@ -157,7 +157,8 @@ describe('ticks', () => {
             'server',
         )
         runner.start()
-        await wait(60)
+        // Windows timers fire about every 15 ms, so wait for the runs rather than for a fixed time.
+        for (let waited = 0; runs < 3 && waited < 2000; waited += 10) await wait(10)
         const before = runs
         await runner.stop()
         assert.ok(before >= 3, `ran ${before} times`)
