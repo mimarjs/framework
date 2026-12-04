@@ -1,14 +1,31 @@
-// The test harness: one application per test, requests through the kernel without a socket, a clock the test controls.
-import { test as nodeTest } from 'node:test'
+// The test harness: one application per test, requests through the kernel without a socket, a clock the test controls,
+// and with `refreshDatabase` a database whose changes each test rolls back.
+import assert from 'node:assert/strict'
+import { after as nodeAfter, test as nodeTest } from 'node:test'
+import type { Config } from '../config/index.ts'
 import type { CommandDefinition } from '../console/index.ts'
 import { Encrypter, generateKey } from '../crypt/index.ts'
+import type { QueryEvent } from '../db/index.ts'
 import type { EnvValues } from '../env/index.ts'
+import { type Factory, type FactoryOverrides, runSeeder, type Seeder } from '../factory/index.ts'
 import { type Application, type AppOverrides, CommandResult, type Registrar } from '../foundation/index.ts'
-import type { DurationInput, Frozen, Key } from '../support/index.ts'
-import type { Config } from '../config/index.ts'
 import { decryptCookie, encryptCookie } from '../http/index.ts'
+import type { AnyModel, UpdateValues } from '../model/index.ts'
+import { currentScope } from '../scope/index.ts'
 import { type SessionData, SessionManager } from '../session/index.ts'
+import type { DurationInput, Frozen, Key } from '../support/index.ts'
 import { TestClock } from '../time/index.ts'
+import {
+    assertDatabaseCount,
+    assertDatabaseEmpty,
+    assertDatabaseHas,
+    assertDatabaseMissing,
+    assertModelExists,
+    assertModelMissing,
+    describeQuery,
+} from './assert-database.ts'
+import { type TestDatabaseLease, TestDatabases } from './database.ts'
+import { QueryLog } from './query-log.ts'
 import { parseSetCookie, TestResponse } from './response.ts'
 
 export interface RequestOptions {
@@ -269,6 +286,92 @@ export class TestApplication {
     travelBack(): void {
         this.clock.travelBack()
     }
+
+    // ── database ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Runs `work` in a unit of work of this application: the test's own, or a new one outside a test. */
+    #scoped<T>(work: () => Promise<T>): Promise<T> {
+        return currentScope()?.app === this.app ? work() : this.app.scope(work, 'test')
+    }
+
+    /** Inserts a factory's row (or rows, after `count()`): `await app.create(users)`. */
+    create<M extends AnyModel, Many extends boolean>(
+        factory: Factory<M, Many>,
+        overrides?: FactoryOverrides<M>,
+    ): Promise<Many extends true ? InstanceType<M>[] : InstanceType<M>> {
+        return this.#scoped(() => factory.create(overrides))
+    }
+
+    /** Inserts `count` rows of a factory: `await app.createMany(posts, 3, { userId: user.id })`. */
+    createMany<M extends AnyModel>(
+        factory: Factory<M, boolean>,
+        count: number,
+        overrides?: FactoryOverrides<M>,
+    ): Promise<InstanceType<M>[]> {
+        return this.#scoped(() => factory.count(count).create(overrides))
+    }
+
+    /** Runs a seeder as `db:seed` does. Returns the names of the seeders that ran. */
+    seed(seeder: Seeder): Promise<readonly string[]> {
+        return this.#scoped(() => runSeeder(seeder))
+    }
+
+    /** Fails unless a row matches the values: `assertDatabaseHas(Post, { title: 'Hello', userId: user.id })`. */
+    assertDatabaseHas<M extends AnyModel>(model: M, values: UpdateValues<M['columns']>): Promise<void>
+    /** Fails unless a row of the table matches the values, by its column names: `assertDatabaseHas('post_tag', { … })`. */
+    assertDatabaseHas(table: string, values: Readonly<Record<string, unknown>>): Promise<void>
+    assertDatabaseHas(target: AnyModel | string, values: object): Promise<void> {
+        return this.#scoped(() => assertDatabaseHas(target, values))
+    }
+
+    /** Fails when a row matches the values. */
+    assertDatabaseMissing<M extends AnyModel>(model: M, values: UpdateValues<M['columns']>): Promise<void>
+    assertDatabaseMissing(table: string, values: Readonly<Record<string, unknown>>): Promise<void>
+    assertDatabaseMissing(target: AnyModel | string, values: object): Promise<void> {
+        return this.#scoped(() => assertDatabaseMissing(target, values))
+    }
+
+    /** Fails unless the model's table (or the table) has exactly `count` rows. */
+    assertDatabaseCount(target: AnyModel | string, count: number): Promise<void> {
+        return this.#scoped(() => assertDatabaseCount(target, count))
+    }
+
+    /** Fails unless the model's table (or the table) has no rows. */
+    assertDatabaseEmpty(target: AnyModel | string): Promise<void> {
+        return this.#scoped(() => assertDatabaseEmpty(target))
+    }
+
+    /** Fails unless the row is still in its table, by its key. */
+    assertModelExists(row: object): Promise<void> {
+        return this.#scoped(() => assertModelExists(row))
+    }
+
+    /** Fails unless the row is gone from its table, by its key. */
+    assertModelMissing(row: object): Promise<void> {
+        return this.#scoped(() => assertModelMissing(row))
+    }
+
+    /** Every statement this test's application ran, in order. Transaction control (begin, savepoints) is left out. */
+    queryLog(): readonly QueryEvent[] {
+        return [...this.app.resolve(QueryLog).entries]
+    }
+
+    /**
+     * Runs `work` and fails unless it ran exactly `expected` statements, transaction control aside: a guard against
+     * N+1 queries, `await app.expectQueryCount(2, () => app.get('/posts'))`. Returns what `work` returned.
+     */
+    async expectQueryCount<T>(expected: number, work: () => T | Promise<T>): Promise<Awaited<T>> {
+        const log = this.app.resolve(QueryLog)
+        const before = log.entries.length
+        const result = await work()
+        const ran = log.entries.slice(before)
+        if (ran.length !== expected) {
+            const list = ran.map((event, index) => `\n  ${index + 1}. ${describeQuery(event)}`).join('')
+            const counted = (count: number) => (count === 1 ? '1 query' : `${count} queries`)
+            assert.fail(`Expected ${counted(expected)}, but ${ran.length === 0 ? 'none ran' : `${counted(ran.length)} ran:${list}`}`)
+        }
+        return result
+    }
 }
 
 export interface TestOverrides {
@@ -292,14 +395,21 @@ export async function createTestApp(app: Application, overrides: TestOverrides =
         ...(overrides.register ? { register: overrides.register } : {}),
     } satisfies AppOverrides)
     await fresh.boot()
+    fresh.container.instance(QueryLog, new QueryLog(fresh))
     return new TestApplication(fresh, clock)
 }
 
 export interface TestSetup extends TestOverrides {
-    /** Rebuilds the database for each test (with the database layer). */
+    /**
+     * Runs each test in a transaction on a test database, rolled back when the test ends. The database is prepared once
+     * per process: on SQLite one in memory, on PostgreSQL and MySQL a numbered copy of the configured database
+     * (`mimar_test_1`, …) that no other running test process holds, migrated when the migrations changed.
+     */
     refreshDatabase?: boolean
     /** Another runner's `test` function (Vitest), instead of node:test. */
     runner?: (name: string, fn: () => Promise<void>) => unknown
+    /** With `runner`: its hook that runs once after the tests (Vitest's `afterAll`), which closes the test database. */
+    afterAll?: (fn: () => Promise<void>) => unknown
 }
 
 type TestBody = (app: TestApplication) => void | Promise<void>
@@ -323,15 +433,32 @@ export function defineTests(app: Application, setup: TestSetup = {}): TestFuncti
                 overrides.register?.(registrar)
             },
         })
-    const run = (body: TestBody, overrides?: TestOverrides) => async () => {
+    const databases = setup.refreshDatabase === true ? new TestDatabases() : undefined
+    if (databases !== undefined) {
+        const afterAll = setup.afterAll ?? (setup.runner === undefined ? nodeAfter : undefined)
+        afterAll?.(() => databases.close())
+    }
+    const run = (body: TestBody, overrides?: TestOverrides) => async (context?: unknown) => {
         const instance = await prepare(overrides)
+        let lease: TestDatabaseLease | undefined
         try {
+            if (databases !== undefined) {
+                const diagnostic = (context as { diagnostic?: unknown } | undefined)?.diagnostic
+                lease = await databases.hold(
+                    instance.app,
+                    typeof diagnostic === 'function' ? (message) => diagnostic.call(context, message) : undefined,
+                )
+            }
             await instance.app.scope(() => body(instance), 'test')
         } finally {
-            await instance.app.close()
+            try {
+                await lease?.release()
+            } finally {
+                await instance.app.close()
+            }
         }
     }
-    const runner = setup.runner ?? ((name: string, fn: () => Promise<void>) => nodeTest(name, fn))
+    const runner = setup.runner ?? ((name: string, fn: (context?: unknown) => Promise<void>) => nodeTest(name, fn))
     const test = ((name: string, second: TestBody | TestOverrides, third?: TestBody) => {
         const body = (typeof second === 'function' ? second : third) as TestBody
         const overrides = typeof second === 'function' ? undefined : second

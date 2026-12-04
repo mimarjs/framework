@@ -282,6 +282,7 @@ export function pgsqlDriver(): Driver {
         name: 'pgsql',
         grammar: new PgsqlGrammar(),
         packageName: 'pg',
+        failureAbortsTransaction: true,
         connect: async (config) => new PgPool(config, await loadPg()),
         classify: classifyPgsql,
         async version(connection) {

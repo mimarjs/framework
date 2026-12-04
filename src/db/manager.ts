@@ -59,8 +59,11 @@ export const databaseQueryChannel = diagnostics.tracingChannel<QueryEvent>('mima
 /** The connection named by `db.usingConnection()` for the current unit of work. */
 const connectionSlot = scopeSlot<string>('db.connection')
 
-/** The open transactions of the current unit of work, by connection name. */
-const transactionsSlot = scopeSlot<ReadonlyMap<string, Transaction>>('db.transactions')
+/**
+ * The open transactions of the current unit of work, by connection name. `null`: outside every transaction, the
+ * connection's held test transaction included (`outsideTransaction()`).
+ */
+const transactionsSlot = scopeSlot<ReadonlyMap<string, Transaction | null>>('db.transactions')
 
 /** The name of the connection the current unit of work uses when none is named. */
 export function ambientConnection(): string | undefined {
@@ -79,24 +82,44 @@ export interface TransactionOptions {
     isolation?: IsolationLevel
 }
 
+/** An open savepoint, and what settles when it ends. */
+interface OpenSavepoint {
+    readonly name: string
+    readonly ended: PromiseWithResolvers<void>
+}
+
+/** The statements of one pooled connection, in order, and the savepoints open on it. */
+interface Line {
+    tail: Promise<unknown>
+    /** How many savepoints were made on the connection: each gets a name of its own. */
+    made: number
+    /** The open savepoints, innermost last. */
+    readonly open: OpenSavepoint[]
+}
+
+function newLine(): Line {
+    return { tail: Promise.resolve(), made: 0, open: [] }
+}
+
 /**
  * One open transaction (or savepoint) on one connection. Statements are queued: queries started in parallel inside a
  * transaction run one after another on its connection.
  */
 class Transaction {
     readonly connection: Connection
-    readonly depth: number
     /** Not a transaction: a connection held by `dedicated()`, whose statements run in autocommit. */
     readonly pinned: boolean
+    /** The savepoint this transaction is, inside another one: `mimar_savepoint_2`. */
+    readonly savepoint: string | undefined
     readonly afterCommit: (() => unknown)[] = []
-    readonly #queue: { tail: Promise<unknown> }
+    readonly line: Line
     #closed = false
 
-    constructor(connection: Connection, depth: number, queue: { tail: Promise<unknown> }, pinned = false) {
+    constructor(connection: Connection, line: Line, pinned = false, savepoint?: string) {
         this.connection = connection
-        this.depth = depth
-        this.#queue = queue
+        this.line = line
         this.pinned = pinned
+        this.savepoint = savepoint
     }
 
     get closed(): boolean {
@@ -108,12 +131,12 @@ class Transaction {
     }
 
     child(): Transaction {
-        return new Transaction(this.connection, this.depth + 1, this.#queue)
+        return new Transaction(this.connection, this.line, false, `mimar_savepoint_${++this.line.made}`)
     }
 
     /** A transaction on a pinned connection, sharing its queue. */
     root(): Transaction {
-        return new Transaction(this.connection, 0, this.#queue)
+        return new Transaction(this.connection, this.line)
     }
 
     /** Queues a statement of the work. Fails once the transaction has finished. */
@@ -124,10 +147,23 @@ class Transaction {
 
     /** Queues a statement of the framework's own (begin, commit, savepoints), allowed after closing. */
     control<T>(operation: () => Promise<T>): Promise<T> {
-        const next = this.#queue.tail.then(operation, operation)
-        this.#queue.tail = next.catch(() => {})
+        const next = this.line.tail.then(operation, operation)
+        this.line.tail = next.catch(() => {})
         return next
     }
+}
+
+/** A transaction `hold()` opened for a test. */
+export interface HeldTransaction {
+    /** Runs a statement in it, unpublished. */
+    run(query: Sql | CompiledSql): Promise<QueryResult>
+    /** Rolls back everything written in it and returns its connection to the pool. */
+    rollback(): Promise<void>
+}
+
+export interface DatabaseConnectionOptions {
+    /** A pool opened elsewhere, used instead of opening one. Closing the connection leaves it open. */
+    readonly pool?: Pool
 }
 
 function operationOf(text: string): string {
@@ -151,15 +187,21 @@ export class DatabaseConnection {
     readonly config: ResolvedConnection
     readonly driver: Driver
     readonly #debug: boolean
+    /** Whether the pool was opened elsewhere (and is closed there). */
+    readonly #shared: boolean
     #pool: Promise<Pool> | null = null
     /** Each table's columns, read once for UnknownColumnError messages. */
     readonly #columns = new Map<string, Promise<readonly string[]>>()
+    /** The transaction a test holds open (`hold()`): every statement without a transaction of its own joins it. */
+    #held: Transaction | undefined
 
-    constructor(name: string, config: ResolvedConnection, driver: Driver, debug: boolean) {
+    constructor(name: string, config: ResolvedConnection, driver: Driver, debug: boolean, options: DatabaseConnectionOptions = {}) {
         this.name = name
         this.config = config
         this.driver = driver
         this.#debug = debug
+        this.#shared = options.pool !== undefined
+        if (options.pool !== undefined) this.#pool = Promise.resolve(options.pool)
     }
 
     get grammar(): Grammar {
@@ -187,11 +229,55 @@ export class DatabaseConnection {
     }
 
     #transaction(): Transaction | undefined {
-        return transactionsSlot.get()?.get(this.name)
+        const open = transactionsSlot.get()
+        if (open?.has(this.name)) return open.get(this.name) ?? undefined
+        return this.#held
     }
 
+    /** Whether the current unit of work is in a transaction of this connection (a test's held one does not count). */
     inTransaction(): boolean {
-        return this.#transaction()?.pinned === false
+        const transaction = this.#transaction()
+        return transaction !== undefined && !transaction.pinned && transaction !== this.#held
+    }
+
+    /**
+     * For tests (`refreshDatabase`): opens a transaction that every statement of this connection joins, from any unit
+     * of work, until `rollback()`. Inside it `transaction()` makes a savepoint, whose after-commit callbacks run when it
+     * is released, as they would after a commit. On PostgreSQL each other statement gets a savepoint of its own, so
+     * that a failed one leaves the transaction usable, as it would leave the database outside one.
+     */
+    async hold(): Promise<HeldTransaction> {
+        if (this.#held !== undefined) {
+            throw new MimarError('E_TRANSACTION_HELD', `The connection "${this.name}" already holds a test transaction.`)
+        }
+        const pool = await this.pool()
+        const connection = await pool.acquire({ write: true })
+        const held = new Transaction(connection, newLine())
+        try {
+            for (const statement of this.grammar.begin()) await held.control(() => this.#query(connection, statement, []))
+        } catch (error) {
+            connection.release(true)
+            throw error
+        }
+        this.#held = held
+        return {
+            run: (query) => {
+                const { sql, bindings } = this.compile(query, 'hold().run()')
+                return held.run(() => this.#query(connection, sql, bindings))
+            },
+            rollback: async () => {
+                if (held.closed) return
+                held.close()
+                if (this.#held === held) this.#held = undefined
+                let broken = false
+                try {
+                    await held.control(() => this.#query(connection, 'rollback', []))
+                } catch {
+                    broken = true
+                }
+                connection.release(broken)
+            },
+        }
     }
 
     /**
@@ -204,7 +290,7 @@ export class DatabaseConnection {
         const pool = await this.pool()
         const signal = currentScope()?.signal
         const connection = await pool.acquire({ ...(signal ? { signal } : {}), write: true })
-        const pin = new Transaction(connection, 0, { tail: Promise.resolve() }, true)
+        const pin = new Transaction(connection, newLine(), true)
         let broken = false
         try {
             return await this.#within(pin, work)
@@ -222,13 +308,19 @@ export class DatabaseConnection {
     async run(query: Sql | CompiledSql, helper = 'db.execute()'): Promise<QueryResult> {
         const { sql, bindings } = this.compile(query, helper)
         const transaction = this.#transaction()
+        const held = transaction !== undefined && transaction === this.#held
+        const guarded = held && this.driver.failureAbortsTransaction === true
         const signal = currentScope()?.signal
-        const event = this.#event(sql, bindings, transaction !== undefined)
+        const event = this.#event(sql, bindings, transaction !== undefined && !held)
         const execute = async (): Promise<QueryResult> => {
             const started = performance.now()
             try {
                 const result = transaction
-                    ? await transaction.run(() => this.#query(transaction.connection, sql, bindings, signal))
+                    ? await transaction.run(() =>
+                          guarded
+                              ? this.#guarded(transaction.connection, sql, bindings, signal)
+                              : this.#query(transaction.connection, sql, bindings, signal),
+                      )
                     : await this.#pooled(sql, bindings, signal)
                 event.rows = result.rows.length > 0 ? result.rows.length : result.affected
                 return result
@@ -305,6 +397,25 @@ export class DatabaseConnection {
         }
     }
 
+    /**
+     * A statement on a test's held transaction, in a savepoint of its own: PostgreSQL refuses every statement after a
+     * failed one until a rollback, and outside a transaction a failed statement leaves the next ones alone.
+     */
+    async #guarded(connection: Connection, sql: string, bindings: readonly unknown[], signal?: AbortSignal): Promise<QueryResult> {
+        const name = 'mimar_statement'
+        await this.#query(connection, this.grammar.savepoint(name), [])
+        let result: QueryResult
+        try {
+            result = await this.#query(connection, sql, bindings, signal)
+        } catch (error) {
+            await this.#query(connection, this.grammar.rollbackToSavepoint(name), [])
+            await this.#query(connection, this.grammar.releaseSavepoint(name), [])
+            throw error
+        }
+        await this.#query(connection, this.grammar.releaseSavepoint(name), [])
+        return result
+    }
+
     async #query(connection: Connection, sql: string, bindings: readonly unknown[], signal?: AbortSignal): Promise<QueryResult> {
         try {
             return await connection.query(sql, bindings, signal ? { signal } : {})
@@ -330,6 +441,14 @@ export class DatabaseConnection {
      */
     async transaction<T>(work: () => T | Promise<T>, options: TransactionOptions = {}): Promise<T> {
         const parent = this.#transaction()
+        if (parent !== undefined && parent === this.#held) {
+            // Under a test's held transaction the application's outermost transaction is a savepoint: its after-commit
+            // callbacks run when it is released, as they would after its commit.
+            const committed: (() => unknown)[] = []
+            const result = await this.#savepoint(parent, work, committed)
+            await this.#afterCommitted(committed)
+            return result
+        }
         if (parent !== undefined && !parent.pinned) return this.#savepoint(parent, work)
         const attempts = Math.max(1, Math.floor(options.attempts ?? 1))
         for (let attempt = 1; ; attempt++) {
@@ -349,7 +468,7 @@ export class DatabaseConnection {
             const pool = await this.pool()
             const signal = currentScope()?.signal
             connection = await pool.acquire({ ...(signal ? { signal } : {}), write: true })
-            transaction = new Transaction(connection, 0, { tail: Promise.resolve() })
+            transaction = new Transaction(connection, newLine())
         } else {
             connection = pin.connection
             transaction = pin.root()
@@ -382,32 +501,57 @@ export class DatabaseConnection {
             throw error
         }
         release()
-        for (const callback of transaction.afterCommit) {
+        await this.#afterCommitted(transaction.afterCommit)
+        return result
+    }
+
+    async #afterCommitted(callbacks: readonly (() => unknown)[]): Promise<void> {
+        for (const callback of callbacks) {
             try {
                 await callback()
             } catch (error) {
                 report(error, { during: 'db.afterCommit()', connection: this.name })
             }
         }
+    }
+
+    /** A transaction inside `parent`. Once released, its after-commit callbacks go to `committed`. */
+    async #savepoint<T>(parent: Transaction, work: () => T | Promise<T>, committed: (() => unknown)[] = parent.afterCommit): Promise<T> {
+        const transaction = parent.child()
+        const name = transaction.savepoint as string
+        const open: OpenSavepoint = { name, ended: Promise.withResolvers<void>() }
+        transaction.line.open.push(open)
+        try {
+            await parent.run(() => this.#traced(transaction.connection, this.grammar.savepoint(name), true))
+        } catch (error) {
+            ended(transaction.line, open)
+            throw error
+        }
+        let result: T
+        try {
+            result = await this.#within(transaction, work)
+        } catch (error) {
+            transaction.close()
+            await this.#end(transaction, open, [this.grammar.rollbackToSavepoint(name), this.grammar.releaseSavepoint(name)])
+            throw error
+        }
+        transaction.close()
+        await this.#end(transaction, open, [this.grammar.releaseSavepoint(name)])
+        committed.push(...transaction.afterCommit)
         return result
     }
 
-    async #savepoint<T>(parent: Transaction, work: () => T | Promise<T>): Promise<T> {
-        const transaction = parent.child()
-        const name = `mimar_savepoint_${transaction.depth}`
-        const control = (text: string) => transaction.control(() => this.#traced(transaction.connection, text, true))
-        await parent.run(() => this.#traced(transaction.connection, this.grammar.savepoint(name), true))
+    /**
+     * Ends a savepoint once the savepoints opened after it on the connection have ended. Ending one releases every
+     * savepoint made after it, so transactions that ran side by side end innermost first.
+     */
+    async #end(transaction: Transaction, open: OpenSavepoint, statements: readonly string[]): Promise<void> {
+        const { line } = transaction
+        for (let last = line.open.at(-1); last !== undefined && last !== open; last = line.open.at(-1)) await last.ended.promise
         try {
-            const result = await this.#within(transaction, work)
-            transaction.close()
-            await control(this.grammar.releaseSavepoint(name))
-            parent.afterCommit.push(...transaction.afterCommit)
-            return result
-        } catch (error) {
-            transaction.close()
-            await control(this.grammar.rollbackToSavepoint(name))
-            await control(this.grammar.releaseSavepoint(name))
-            throw error
+            for (const statement of statements) await transaction.control(() => this.#traced(transaction.connection, statement, true))
+        } finally {
+            ended(line, open)
         }
     }
 
@@ -434,7 +578,7 @@ export class DatabaseConnection {
     /** Runs `callback` after the outermost transaction commits, or now when there is none. Never after a rollback. */
     async afterCommit(callback: () => unknown): Promise<void> {
         const transaction = this.#transaction()
-        if (transaction === undefined || transaction.pinned) {
+        if (transaction === undefined || transaction.pinned || transaction === this.#held) {
             await callback()
             return
         }
@@ -442,18 +586,26 @@ export class DatabaseConnection {
         transaction.afterCommit.push(callback)
     }
 
-    /** Runs `work` on connections of its own, outside the open transactions of this unit of work. */
+    /**
+     * Runs `work` on connections of its own, outside the open transactions of this unit of work. Under a test's held
+     * transaction, outside the application's transactions is the held one; inside one of them, PostgreSQL and MySQL
+     * use another connection, which does not see the test's rows.
+     */
     async outsideTransaction<T>(work: () => T | Promise<T>): Promise<T> {
         const open = transactionsSlot.get()
         if (open === undefined || open.size === 0) return work()
-        if (this.driver.singleWriter && open.has(this.name)) {
+        const mine = open.get(this.name)
+        if (this.driver.singleWriter && mine) {
             throw new UnsupportedByDatabaseError(
                 'db.outsideTransaction() while a transaction is open',
                 'SQLite',
                 'SQLite has one writer connection, and the open transaction holds it. Use db.afterCommit() to write once the transaction ends.',
             )
         }
-        return transactionsSlot.with(new Map(), async () => work())
+        // Under a test's held transaction, leaving an application transaction (or staying outside, nested) skips the held one too.
+        const outside = new Map<string, Transaction | null>()
+        if (this.#held !== undefined && open.has(this.name)) outside.set(this.name, null)
+        return transactionsSlot.with(outside, async () => work())
     }
 
     /** A query builder on a table of this connection: `db.connection('reporting').table('orders')`. */
@@ -488,6 +640,8 @@ export class DatabaseConnection {
 
     /** The server's version, for `db:show`. Opens a connection. */
     async version(): Promise<string> {
+        const held = this.#held
+        if (held !== undefined) return held.run(() => this.driver.version(held.connection))
         const pool = await this.pool()
         const connection = await pool.acquire({ write: false })
         try {
@@ -497,11 +651,20 @@ export class DatabaseConnection {
         }
     }
 
+    /** Closes the pool, unless it was opened elsewhere. */
     async close(): Promise<void> {
+        if (this.#shared) return
         const pool = this.#pool
         this.#pool = null
         if (pool !== null) await (await pool.catch(() => null))?.close()
     }
+}
+
+/** Marks an open savepoint as ended. */
+function ended(line: Line, open: OpenSavepoint): void {
+    const index = line.open.indexOf(open)
+    if (index >= 0) line.open.splice(index, 1)
+    open.ended.resolve()
 }
 
 /** Checks a table name given to `table()`. */
@@ -704,6 +867,20 @@ export class DatabaseManager {
             }
         }
         return found
+    }
+
+    /**
+     * Makes the connection `name` run on `pool`, opened and closed by someone else, with `settings` over its own: the
+     * test harness shares one database among a process's tests this way. Returns the new connection.
+     */
+    async usePool(name: string, pool: Pool, settings: Partial<ResolvedConnection> = {}): Promise<DatabaseConnection> {
+        const current = this.connection(name)
+        const connection = new DatabaseConnection(name, { ...current.config, ...settings }, current.driver, this.#options.debug ?? false, {
+            pool,
+        })
+        this.#connections.set(name, connection)
+        await current.close()
+        return connection
     }
 
     async close(): Promise<void> {

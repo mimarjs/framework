@@ -32,20 +32,39 @@ export interface TransactionOptions {
     /** Where the database supports one. SQLite transactions are always serializable. */
     isolation?: IsolationLevel;
 }
+/** A transaction `hold()` opened for a test. */
+export interface HeldTransaction {
+    /** Runs a statement in it, unpublished. */
+    run(query: Sql | CompiledSql): Promise<QueryResult>;
+    /** Rolls back everything written in it and returns its connection to the pool. */
+    rollback(): Promise<void>;
+}
+export interface DatabaseConnectionOptions {
+    /** A pool opened elsewhere, used instead of opening one. Closing the connection leaves it open. */
+    readonly pool?: Pool;
+}
 /** One named connection: its settings, its driver and, once used, its pool. */
 export declare class DatabaseConnection {
     #private;
     readonly name: string;
     readonly config: ResolvedConnection;
     readonly driver: Driver;
-    constructor(name: string, config: ResolvedConnection, driver: Driver, debug: boolean);
+    constructor(name: string, config: ResolvedConnection, driver: Driver, debug: boolean, options?: DatabaseConnectionOptions);
     get grammar(): Grammar;
     /** The pool, created on first use. */
     pool(): Promise<Pool>;
     /** Whether the pool has been created (`db:show` reports connections that were never used). */
     get opened(): boolean;
     compile(query: Sql | CompiledSql, helper?: string): CompiledSql;
+    /** Whether the current unit of work is in a transaction of this connection (a test's held one does not count). */
     inTransaction(): boolean;
+    /**
+     * For tests (`refreshDatabase`): opens a transaction that every statement of this connection joins, from any unit
+     * of work, until `rollback()`. Inside it `transaction()` makes a savepoint, whose after-commit callbacks run when it
+     * is released, as they would after a commit. On PostgreSQL each other statement gets a savepoint of its own, so
+     * that a failed one leaves the transaction usable, as it would leave the database outside one.
+     */
+    hold(): Promise<HeldTransaction>;
     /**
      * Runs `work` with every statement of this connection on one connection from the pool, so a session setting
      * (MySQL's `foreign_key_checks`, a SQLite pragma, a PostgreSQL advisory lock) applies to all of them. A transaction
@@ -63,7 +82,11 @@ export declare class DatabaseConnection {
     transaction<T>(work: () => T | Promise<T>, options?: TransactionOptions): Promise<T>;
     /** Runs `callback` after the outermost transaction commits, or now when there is none. Never after a rollback. */
     afterCommit(callback: () => unknown): Promise<void>;
-    /** Runs `work` on connections of its own, outside the open transactions of this unit of work. */
+    /**
+     * Runs `work` on connections of its own, outside the open transactions of this unit of work. Under a test's held
+     * transaction, outside the application's transactions is the held one; inside one of them, PostgreSQL and MySQL
+     * use another connection, which does not see the test's rows.
+     */
     outsideTransaction<T>(work: () => T | Promise<T>): Promise<T>;
     /** A query builder on a table of this connection: `db.connection('reporting').table('orders')`. */
     table<T extends object = Row>(name: string): QueryBuilder<T>;
@@ -73,6 +96,7 @@ export declare class DatabaseConnection {
     columns(table: string): Promise<readonly string[]>;
     /** The server's version, for `db:show`. Opens a connection. */
     version(): Promise<string>;
+    /** Closes the pool, unless it was opened elsewhere. */
     close(): Promise<void>;
 }
 /** Checks a table name given to `table()`. */
@@ -104,5 +128,10 @@ export declare class DatabaseManager {
     connection(name?: string): DatabaseConnection;
     /** Checks every connection without connecting: settings, drivers, driver packages. Returns the problems. */
     problems(): string[];
+    /**
+     * Makes the connection `name` run on `pool`, opened and closed by someone else, with `settings` over its own: the
+     * test harness shares one database among a process's tests this way. Returns the new connection.
+     */
+    usePool(name: string, pool: Pool, settings?: Partial<ResolvedConnection>): Promise<DatabaseConnection>;
     close(): Promise<void>;
 }

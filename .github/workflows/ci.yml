@@ -78,6 +78,9 @@ jobs:
                   sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
                   sudo apt-get install -y --no-install-recommends postgresql-client-17
                   echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+            # refreshDatabase gives each test process a numbered copy of mimar_test (mimar_test_1, …), created when missing.
+            - name: Let the mimar user create the test database copies
+              run: mysql -h 127.0.0.1 -P 53306 -u root -pmimar -e 'GRANT ALL PRIVILEGES ON `mimar\_test%`.* TO `mimar`@`%`'
             - run: pnpm test:db
 
     next-node:

@@ -89,6 +89,8 @@ export interface Driver {
     readonly grammar: Grammar;
     /** One connection writes at a time (SQLite): a second connection cannot write while a transaction is open. */
     readonly singleWriter?: boolean;
+    /** After a failed statement the transaction refuses every other one until it is rolled back (PostgreSQL). */
+    readonly failureAbortsTransaction?: boolean;
     /** The package the driver needs (`pg`, `mysql2`), checked at startup. */
     readonly packageName?: string;
     connect(config: ResolvedConnection): Promise<Pool>;

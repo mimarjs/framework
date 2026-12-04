@@ -1,9 +1,12 @@
-import type { CommandDefinition } from '../console/index.ts';
-import type { EnvValues } from '../env/index.ts';
-import { type Application, CommandResult, type Registrar } from '../foundation/index.ts';
-import type { DurationInput, Frozen, Key } from '../support/index.ts';
 import type { Config } from '../config/index.ts';
+import type { CommandDefinition } from '../console/index.ts';
+import type { QueryEvent } from '../db/index.ts';
+import type { EnvValues } from '../env/index.ts';
+import { type Factory, type FactoryOverrides, type Seeder } from '../factory/index.ts';
+import { type Application, CommandResult, type Registrar } from '../foundation/index.ts';
+import type { AnyModel, UpdateValues } from '../model/index.ts';
 import { type SessionData } from '../session/index.ts';
+import type { DurationInput, Frozen, Key } from '../support/index.ts';
 import { TestClock } from '../time/index.ts';
 import { TestResponse } from './response.ts';
 export interface RequestOptions {
@@ -85,6 +88,34 @@ export declare class TestApplication {
     /** Stops the application's clock at the current instant (or at `instant`). */
     freezeTime(instant?: Temporal.Instant): Temporal.Instant;
     travelBack(): void;
+    /** Inserts a factory's row (or rows, after `count()`): `await app.create(users)`. */
+    create<M extends AnyModel, Many extends boolean>(factory: Factory<M, Many>, overrides?: FactoryOverrides<M>): Promise<Many extends true ? InstanceType<M>[] : InstanceType<M>>;
+    /** Inserts `count` rows of a factory: `await app.createMany(posts, 3, { userId: user.id })`. */
+    createMany<M extends AnyModel>(factory: Factory<M, boolean>, count: number, overrides?: FactoryOverrides<M>): Promise<InstanceType<M>[]>;
+    /** Runs a seeder as `db:seed` does. Returns the names of the seeders that ran. */
+    seed(seeder: Seeder): Promise<readonly string[]>;
+    /** Fails unless a row matches the values: `assertDatabaseHas(Post, { title: 'Hello', userId: user.id })`. */
+    assertDatabaseHas<M extends AnyModel>(model: M, values: UpdateValues<M['columns']>): Promise<void>;
+    /** Fails unless a row of the table matches the values, by its column names: `assertDatabaseHas('post_tag', { … })`. */
+    assertDatabaseHas(table: string, values: Readonly<Record<string, unknown>>): Promise<void>;
+    /** Fails when a row matches the values. */
+    assertDatabaseMissing<M extends AnyModel>(model: M, values: UpdateValues<M['columns']>): Promise<void>;
+    assertDatabaseMissing(table: string, values: Readonly<Record<string, unknown>>): Promise<void>;
+    /** Fails unless the model's table (or the table) has exactly `count` rows. */
+    assertDatabaseCount(target: AnyModel | string, count: number): Promise<void>;
+    /** Fails unless the model's table (or the table) has no rows. */
+    assertDatabaseEmpty(target: AnyModel | string): Promise<void>;
+    /** Fails unless the row is still in its table, by its key. */
+    assertModelExists(row: object): Promise<void>;
+    /** Fails unless the row is gone from its table, by its key. */
+    assertModelMissing(row: object): Promise<void>;
+    /** Every statement this test's application ran, in order. Transaction control (begin, savepoints) is left out. */
+    queryLog(): readonly QueryEvent[];
+    /**
+     * Runs `work` and fails unless it ran exactly `expected` statements, transaction control aside: a guard against
+     * N+1 queries, `await app.expectQueryCount(2, () => app.get('/posts'))`. Returns what `work` returned.
+     */
+    expectQueryCount<T>(expected: number, work: () => T | Promise<T>): Promise<Awaited<T>>;
 }
 export interface TestOverrides {
     /** Environment values for the test application. */
@@ -98,10 +129,16 @@ export interface TestOverrides {
  */
 export declare function createTestApp(app: Application, overrides?: TestOverrides): Promise<TestApplication>;
 export interface TestSetup extends TestOverrides {
-    /** Rebuilds the database for each test (with the database layer). */
+    /**
+     * Runs each test in a transaction on a test database, rolled back when the test ends. The database is prepared once
+     * per process: on SQLite one in memory, on PostgreSQL and MySQL a numbered copy of the configured database
+     * (`mimar_test_1`, …) that no other running test process holds, migrated when the migrations changed.
+     */
     refreshDatabase?: boolean;
     /** Another runner's `test` function (Vitest), instead of node:test. */
     runner?: (name: string, fn: () => Promise<void>) => unknown;
+    /** With `runner`: its hook that runs once after the tests (Vitest's `afterAll`), which closes the test database. */
+    afterAll?: (fn: () => Promise<void>) => unknown;
 }
 type TestBody = (app: TestApplication) => void | Promise<void>;
 export interface TestFunction {

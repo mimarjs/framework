@@ -10,7 +10,7 @@ export { BaseGrammar, concat } from './grammars/grammar.ts';
 export { MariadbGrammar, MysqlGrammar } from './grammars/mysql.ts';
 export { PgsqlGrammar } from './grammars/pgsql.ts';
 export { SqliteGrammar } from './grammars/sqlite.ts';
-export { ambientConnection, builtInDriver, DatabaseConnection, DatabaseManager, type DatabaseManagerOptions, databaseQueryChannel, InvalidConnectionError, type QueryEvent, resolveConnection, type TransactionOptions, withConnection, } from './manager.ts';
+export { ambientConnection, builtInDriver, DatabaseConnection, type DatabaseConnectionOptions, DatabaseManager, type DatabaseManagerOptions, databaseQueryChannel, type HeldTransaction, InvalidConnectionError, type QueryEvent, resolveConnection, type TransactionOptions, withConnection, } from './manager.ts';
 export { GenericPool, PoolClosedError, type PoolOptions } from './pool.ts';
 export { type FullTextOptions, JoinClause, type LikeOptions, QueryBuilder, type QueryRunner, type QuerySource, type Subqueryable, } from './query/builder.ts';
 export { type AggregateFunction, type Conjunction, type DatePart, emptyState, type From, type InsertOptions, type Join, type JsonPath, type Lock, type Operator, type Order, operators, type QueryState, type SelectItem, Subquery, type Union, type Values, type Where, } from './query/state.ts';
