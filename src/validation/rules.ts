@@ -1,9 +1,12 @@
 // Rules: `v.string().required().max(255)`. Each rule is immutable; every method returns a new rule. One implementation
 // (RuleImpl) sits behind typed interfaces per kind, so `v.number()` offers number methods and its output is a number.
+import { MimarError } from '../errors/index.ts'
 import { Password } from '../hash/index.ts'
 import { UploadedFile } from '../http/index.ts'
 import { parseSizeBytes, type SizeInput, type Simplify } from '../support/index.ts'
+import type { AnyModel, ColumnName, Query } from '../model/index.ts'
 import { attributeName, english, fill, type Messages } from './messages.ts'
+import { presenceOf, type UniqueOptions } from './presence.ts'
 import type { StandardSchemaV1 } from './standard.ts'
 
 declare const outputType: unique symbol
@@ -68,6 +71,10 @@ export interface StringRule<R extends boolean = false, S extends boolean = false
     timezone(): this
     hexColor(): this
     json(): this
+    /** No row of the model holds the value: `.unique(User, 'email')`, `.unique(User, 'email', { ignore: user })`. */
+    unique<M extends AnyModel>(model: M, column: ColumnName<M>, options?: UniqueOptions<M>): this
+    /** A row of the model holds the value in `column` (default: the primary key), among the rows `constrain` leaves. */
+    exists<M extends AnyModel>(model: M, column?: ColumnName<M>, constrain?: (query: Query<M>) => Query<M>): this
 }
 
 export interface NumberRule<R extends boolean = false, S extends boolean = false> extends Rule<number, R, S> {
@@ -85,6 +92,10 @@ export interface NumberRule<R extends boolean = false, S extends boolean = false
     lte(field: string): this
     digits(count: number): this
     in(...values: number[]): this
+    /** No row of the model holds the value: `.unique(Team, 'number')`. */
+    unique<M extends AnyModel>(model: M, column: ColumnName<M>, options?: UniqueOptions<M>): this
+    /** A row of the model holds the value in `column` (default: the primary key): `v.number().exists(Category)`. */
+    exists<M extends AnyModel>(model: M, column?: ColumnName<M>, constrain?: (query: Query<M>) => Query<M>): this
 }
 
 export interface BooleanRule<R extends boolean = false, S extends boolean = false> extends Rule<boolean, R, S> {
@@ -205,6 +216,8 @@ interface Check {
     readonly name: string
     readonly params: Readonly<Record<string, unknown>>
     readonly test: (value: never, context: Context, path: string) => boolean | Verdict | Promise<boolean>
+    /** A query: runs after the field's other checks, and only when they passed. */
+    readonly database: boolean
 }
 type Condition =
     | { readonly kind: 'requiredIf' | 'requiredUnless' | 'prohibitedIf' | 'excludeIf'; readonly field: string; readonly value: unknown }
@@ -290,8 +303,8 @@ export class RuleImpl {
         return new RuleImpl({ ...this.state, ...change }) as this
     }
 
-    #check(name: string, params: Record<string, unknown>, test: Check['test']): this {
-        return this.#with({ checks: [...this.state.checks, { name, params, test }] })
+    #check(name: string, params: Record<string, unknown>, test: Check['test'], database = false): this {
+        return this.#with({ checks: [...this.state.checks, { name, params, test, database }] })
     }
 
     required() {
@@ -520,6 +533,27 @@ export class RuleImpl {
     image() {
         return this.#check('image', {}, (value: UploadedFile) => value.isImage())
     }
+    unique(model: unknown, column: unknown, options: { ignore?: unknown; where?: unknown } = {}) {
+        const presence = presenceOf(model, column, 'unique()')
+        if (options === null || typeof options !== 'object' || (options.where !== undefined && typeof options.where !== 'function')) {
+            throw new MimarError('E_INVALID_RULE', 'unique() takes its options third: { ignore: row, where: (query) => query.where(…) }.')
+        }
+        const constrain = options.where as ((query: never) => unknown) | undefined
+        return this.#check(
+            'unique',
+            {},
+            async (value: unknown) => !(await presence.exists(value, { ignore: options.ignore, constrain })),
+            true,
+        )
+    }
+    exists(model: unknown, column?: unknown, constrain?: unknown) {
+        const presence = presenceOf(model, column, 'exists()')
+        if (constrain !== undefined && typeof constrain !== 'function') {
+            throw new MimarError('E_INVALID_RULE', 'exists() takes a function third, which narrows the query: (query) => query.where(…).')
+        }
+        const narrow = constrain as ((query: never) => unknown) | undefined
+        return this.#check('exists', {}, (value: unknown) => presence.exists(value, { constrain: narrow }), true)
+    }
     dimensions(limits: { minWidth?: number; maxWidth?: number; minHeight?: number; maxHeight?: number; width?: number; height?: number }) {
         return this.#check('dimensions', {}, (value: UploadedFile) => {
             const size = value.dimensions()
@@ -642,8 +676,14 @@ export class RuleImpl {
         }
         if (typeof result === 'string' && state.transform !== null) result = state.transform(result)
 
-        for (const check of state.checks) {
+        // The field's own checks first; then the queries, only when the field passed them, so a malformed value never
+        // reaches the database and a failing field costs no query.
+        const checks = state.checks.some((check) => check.database)
+            ? [...state.checks.filter((check) => !check.database), ...state.checks.filter((check) => check.database)]
+            : state.checks
+        for (const check of checks) {
             if (context.stopOnFirstFailure && context.errors.size > 0) break
+            if (check.database && context.errors.has(path)) break
             const outcome = await check.test(result as never, context, path)
             if (outcome === true || outcome === null) continue
             if (typeof outcome === 'string') {

@@ -1,6 +1,7 @@
 // Type proofs ported from the validation spike: inferred outputs, mandatory authorization, passwords, `fills`.
 import type { Password } from '../../src/hash/index.ts'
 import type { HttpRequest } from '../../src/http/index.ts'
+import { column, Model } from '../../src/model/index.ts'
 import { assertTrue, type Equal } from '../../src/support/index.ts'
 import { anyone, authenticated, input } from '../../src/validation/input.ts'
 import { type Output, v } from '../../src/validation/rules.ts'
@@ -71,3 +72,25 @@ input({ fills: Post }, { title: v.string(), isAdmin: v.boolean() })
 v.number().integer()
 // @ts-expect-error — numbers have no email rule
 v.number().email()
+
+// database rules name the model's columns, and their constraints get the model's query
+class Member extends Model('members', { id: column.id(), email: column.string(), teamId: column.foreignId() }) {}
+declare const member: Member
+const unique = v
+    .string()
+    .required()
+    .unique(Member, 'email', { ignore: member, where: (query) => query.where('teamId', 1) })
+assertTrue<Equal<Output<{ email: typeof unique }>, { email: string }>>()
+v.string().unique(Member, 'email', { ignore: 5 })
+v.number().exists(Member)
+v.number()
+    .exists(Member, 'teamId', (query) => query.where('email', 'a@example.com'))
+    .sometimes()
+// @ts-expect-error — not a column of Member
+v.string().unique(Member, 'mail')
+// @ts-expect-error — unique() names the column
+v.string().unique(Member)
+// @ts-expect-error — the constraint's query is Member's: no title column
+v.number().exists(Member, 'id', (query) => query.where('title', 'x'))
+// @ts-expect-error — booleans are not looked up
+v.boolean().exists(Member)

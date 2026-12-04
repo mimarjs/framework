@@ -1,7 +1,9 @@
 import { Password } from '../hash/index.ts';
 import { UploadedFile } from '../http/index.ts';
 import { type SizeInput, type Simplify } from '../support/index.ts';
+import type { AnyModel, ColumnName, Query } from '../model/index.ts';
 import { type Messages } from './messages.ts';
+import { type UniqueOptions } from './presence.ts';
 import type { StandardSchemaV1 } from './standard.ts';
 declare const outputType: unique symbol;
 /** A message for one rule, or messages by rule name: `.message('Pick a title.')`, `.message({ max: 'Too long.' })`. */
@@ -60,6 +62,10 @@ export interface StringRule<R extends boolean = false, S extends boolean = false
     timezone(): this;
     hexColor(): this;
     json(): this;
+    /** No row of the model holds the value: `.unique(User, 'email')`, `.unique(User, 'email', { ignore: user })`. */
+    unique<M extends AnyModel>(model: M, column: ColumnName<M>, options?: UniqueOptions<M>): this;
+    /** A row of the model holds the value in `column` (default: the primary key), among the rows `constrain` leaves. */
+    exists<M extends AnyModel>(model: M, column?: ColumnName<M>, constrain?: (query: Query<M>) => Query<M>): this;
 }
 export interface NumberRule<R extends boolean = false, S extends boolean = false> extends Rule<number, R, S> {
     required(): NumberRule<true, S>;
@@ -76,6 +82,10 @@ export interface NumberRule<R extends boolean = false, S extends boolean = false
     lte(field: string): this;
     digits(count: number): this;
     in(...values: number[]): this;
+    /** No row of the model holds the value: `.unique(Team, 'number')`. */
+    unique<M extends AnyModel>(model: M, column: ColumnName<M>, options?: UniqueOptions<M>): this;
+    /** A row of the model holds the value in `column` (default: the primary key): `v.number().exists(Category)`. */
+    exists<M extends AnyModel>(model: M, column?: ColumnName<M>, constrain?: (query: Query<M>) => Query<M>): this;
 }
 export interface BooleanRule<R extends boolean = false, S extends boolean = false> extends Rule<boolean, R, S> {
     required(): BooleanRule<true, S>;
@@ -169,6 +179,8 @@ interface Check {
     readonly name: string;
     readonly params: Readonly<Record<string, unknown>>;
     readonly test: (value: never, context: Context, path: string) => boolean | Verdict | Promise<boolean>;
+    /** A query: runs after the field's other checks, and only when they passed. */
+    readonly database: boolean;
 }
 type Condition = {
     readonly kind: 'requiredIf' | 'requiredUnless' | 'prohibitedIf' | 'excludeIf';
@@ -259,6 +271,11 @@ export declare class RuleImpl {
     mimes(...types: string[]): this;
     extensions(...extensions: string[]): this;
     image(): this;
+    unique(model: unknown, column: unknown, options?: {
+        ignore?: unknown;
+        where?: unknown;
+    }): this;
+    exists(model: unknown, column?: unknown, constrain?: unknown): this;
     dimensions(limits: {
         minWidth?: number;
         maxWidth?: number;

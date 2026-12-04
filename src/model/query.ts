@@ -554,6 +554,19 @@ function routeValue(column: ColumnMeta, text: string): unknown {
     }
 }
 
+/**
+ * A value a database rule looks up, as a value of the column, or undefined when it cannot be one: `abc` or `1.5` for
+ * an integer column, a malformed UUID. The rule then fails without a query.
+ */
+export function lookupValue(column: ColumnMeta, value: unknown): unknown {
+    if (typeof value === 'string') return routeValue(column, value)
+    if (typeof value === 'number' && ['id', 'foreignId', 'integer', 'bigint'].includes(column.options.kind)) {
+        if (!Number.isSafeInteger(value)) return undefined
+        return column.options.asBigInt ? BigInt(value) : value
+    }
+    return value
+}
+
 /** The column kinds a route parameter can name a row by. */
 const routeKinds: readonly string[] = ['id', 'foreignId', 'integer', 'bigint', 'uuid', 'ulid', 'string', 'text', 'enum']
 

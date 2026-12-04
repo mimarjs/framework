@@ -73,6 +73,8 @@ export const english: Messages = Object.freeze({
     image: 'The :attribute field must be an image.',
     dimensions: 'The :attribute field has invalid image dimensions.',
     prohibited: 'The :attribute field is prohibited.',
+    unique: 'The :attribute has already been taken.',
+    exists: 'The selected :attribute is invalid.',
     unauthorized: 'This action is unauthorized.',
     summary: ':message (and :count more error)',
     summaryPlural: ':message (and :count more errors)',

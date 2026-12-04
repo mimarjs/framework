@@ -8,6 +8,7 @@ import { db, sql } from '../../db/index.ts'
 import { Password } from '../../hash/index.ts'
 import { toWire } from '../../http/index.ts'
 import { formatJson, formatText, redact } from '../../log/index.ts'
+import { anyone, input, v, ValidationError } from '../../validation/index.ts'
 import {
     column,
     InvalidModelValueError,
@@ -675,6 +676,72 @@ export function testModels(name: string, options: ConformanceDatabase): void {
                 await assert.rejects(Author.fromRoute(routed({ author: 'x' }), 'author', 'password'), {
                     message: 'Author.fromRoute() finds a row by a key or a text column, and password is hidden.',
                 })
+            })
+        })
+
+        test('unique() and exists() ask the database, inside the ambient transaction', async () => {
+            await unit(async () => {
+                const errors = async (form: { validate(data: unknown): Promise<unknown> }, data: unknown) => {
+                    try {
+                        await form.validate(data)
+                        return {}
+                    } catch (error) {
+                        if (error instanceof ValidationError) return { ...error.errors }
+                        throw error
+                    }
+                }
+                const ada = await author()
+                const grace = await Author.create({ name: 'Grace', email: 'grace@example.com', password: new Password('x') })
+                await article(ada.id, { slug: 'ada-post' })
+                const signUp = input({ email: v.string().required().unique(Author, 'email'), mentor: v.number().exists(Author) }).authorize(
+                    anyone,
+                )
+                assert.deepEqual(await errors(signUp, { email: 'linus@example.com', mentor: ada.id }), {})
+                assert.deepEqual(await errors(signUp, { email: 'ada@example.com', mentor: 987654 }), {
+                    email: ['The email has already been taken.'],
+                    mentor: ['The selected mentor is invalid.'],
+                })
+                // The row being updated may keep its value; another row may not take it.
+                const profile = (row: Author) => input({ email: v.string().unique(Author, 'email', { ignore: row }) }).authorize(anyone)
+                assert.deepEqual(await errors(profile(ada), { email: 'ada@example.com' }), {})
+                assert.deepEqual(await errors(profile(grace), { email: 'ada@example.com' }), {
+                    email: ['The email has already been taken.'],
+                })
+                const byKey = input({ email: v.string().unique(Author, 'email', { ignore: grace.id }) }).authorize(anyone)
+                assert.deepEqual(await errors(byKey, { email: 'grace@example.com' }), {})
+                // A constraint narrows the rows; a value that cannot be the column's fails without a database error.
+                const own = (authorId: number) =>
+                    input({ slug: v.string().exists(Article, 'slug', (query) => query.where('authorId', authorId)) }).authorize(anyone)
+                assert.deepEqual(await errors(own(ada.id), { slug: 'ada-post' }), {})
+                assert.deepEqual(await errors(own(grace.id), { slug: 'ada-post' }), { slug: ['The selected slug is invalid.'] })
+                const anyKey = input({ author: v.string().exists(Author) }).authorize(anyone)
+                assert.deepEqual(await errors(anyKey, { author: String(ada.id) }), {})
+                assert.deepEqual(await errors(anyKey, { author: 'abc' }), { author: ['The selected author is invalid.'] })
+                const badge = await Badge.create({ label: 'gold' })
+                const badges = input({ badge: v.string().exists(Badge) }).authorize(anyone)
+                assert.deepEqual(await errors(badges, { badge: badge.uuid }), {})
+                assert.deepEqual(await errors(badges, { badge: 'not-a-uuid' }), { badge: ['The selected badge is invalid.'] })
+                // A row created in the transaction counts inside it, and not once it is rolled back.
+                const fresh = input({ email: v.string().unique(Author, 'email') }).authorize(anyone)
+                await assert.rejects(
+                    db.transaction(async () => {
+                        await Author.create({ name: 'Linus', email: 'linus@example.com', password: new Password('x') })
+                        assert.deepEqual(await errors(fresh, { email: 'linus@example.com' }), {
+                            email: ['The email has already been taken.'],
+                        })
+                        throw new Error('roll back')
+                    }),
+                    { message: 'roll back' },
+                )
+                assert.deepEqual(await errors(fresh, { email: 'linus@example.com' }), {})
+            })
+        })
+
+        test('a database rule names a column of the model, and never a hidden one', () => {
+            assert.throws(() => v.string().unique(Author, 'mail' as never), UnknownModelColumnError)
+            assert.throws(() => v.string().unique(Author, 'password'), {
+                code: 'E_INVALID_MODEL_VALUE',
+                message: 'unique() compares stored values, and Author.password is hidden (hashed or encrypted).',
             })
         })
 

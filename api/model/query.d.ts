@@ -1,7 +1,7 @@
 import { type Operator, QueryBuilder, type QuerySource, type QueryState, type Row } from '../db/index.ts';
 import { type CursorOptions, CursorPaginator, type PageOptions, Paginator, SimplePaginator } from '../pagination/index.ts';
 import type { RelationKeys } from './keys.ts';
-import { type ModelMeta } from './meta.ts';
+import { type ColumnMeta, type ModelMeta } from './meta.ts';
 import type { Relation } from './relations.ts';
 /** A relationship of a model, with the related model and the keys resolved. */
 export interface ResolvedRelation {
@@ -137,6 +137,11 @@ export declare function mergeLoads(nodes: readonly LoadNode[], added: readonly L
  * or one name and a function that constrains its query. Each name is checked against the models it passes through.
  */
 export declare function parseLoads(model: QueryModel, helper: string, args: readonly unknown[]): LoadNode[];
+/**
+ * A value a database rule looks up, as a value of the column, or undefined when it cannot be one: `abc` or `1.5` for
+ * an integer column, a malformed UUID. The rule then fails without a query.
+ */
+export declare function lookupValue(column: ColumnMeta, value: unknown): unknown;
 export declare class ModelQuery extends QueryBuilder<object> {
     #private;
     constructor(source: ModelSource, state?: QueryState);

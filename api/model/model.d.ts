@@ -32,6 +32,8 @@ export declare function isModel(value: unknown): value is RuntimeModel;
 export declare function relationsOf(model: RuntimeModel): Readonly<Record<string, Relation>>;
 /** The key `toWire()` (in `mimar/http`) looks for: a row's wire form is its JSON. */
 declare const toWireKey: unique symbol;
+/** The key validation's database rules (`unique`, `exists`) ask a model under, so validation never imports the database. */
+declare const presenceKey: unique symbol;
 /** The base of every model. Its statics act on the model's table; its methods on one row. */
 export declare class ModelBase {
     /** The primary key's property. */
@@ -51,6 +53,17 @@ export declare class ModelBase {
      * ModelNotFoundError (404) when there is none, or when the value cannot be one of the column's.
      */
     static fromRoute(this: RuntimeModel, request: unknown, name: unknown, column?: unknown): Promise<object>;
+    /**
+     * For validation's `unique()` and `exists()`: whether a row holds a value in `column` (default: the primary key).
+     * The column is checked when the rule is declared; the query joins the ambient transaction.
+     */
+    static [presenceKey](this: RuntimeModel, column: string | undefined, helper: string): Readonly<{
+        column: string;
+        exists(value: unknown, options: {
+            ignore?: unknown;
+            constrain?: (query: never) => unknown;
+        }): Promise<boolean>;
+    }>;
     static all(this: RuntimeModel): Promise<object[]>;
     /** Loads relationships onto rows already read, one query per relationship: `Post.loadMany(posts, 'user')`. */
     static loadMany(this: RuntimeModel, rows: readonly object[], ...args: unknown[]): Promise<object[]>;

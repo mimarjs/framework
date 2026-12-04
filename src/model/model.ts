@@ -26,6 +26,7 @@ import {
     connectionKey,
     guardRow,
     type LoadNode,
+    lookupValue,
     ModelQuery,
     parseLoads,
     type QueryModel,
@@ -389,6 +390,8 @@ async function step(row: ModelBase, helper: string, column: unknown, by: unknown
 
 /** The key `toWire()` (in `mimar/http`) looks for: a row's wire form is its JSON. */
 const toWireKey = Symbol.for('mimar.toWire')
+/** The key validation's database rules (`unique`, `exists`) ask a model under, so validation never imports the database. */
+const presenceKey = Symbol.for('mimar.presence')
 
 /** The base of every model. Its statics act on the model's table; its methods on one row. */
 export class ModelBase {
@@ -439,6 +442,52 @@ export class ModelBase {
      */
     static fromRoute(this: RuntimeModel, request: unknown, name: unknown, column?: unknown): Promise<object> {
         return ModelQuery.for(infoOf(this), undefined).fromRoute(request, name, column)
+    }
+
+    /**
+     * For validation's `unique()` and `exists()`: whether a row holds a value in `column` (default: the primary key).
+     * The column is checked when the rule is declared; the query joins the ambient transaction.
+     */
+    static [presenceKey](this: RuntimeModel, column: string | undefined, helper: string) {
+        const info = infoOf(this)
+        const property = column ?? this.primaryKey
+        const meta = info.meta.byProperty.get(property)
+        if (meta === undefined) {
+            throw new UnknownModelColumnError(
+                info.displayName,
+                property,
+                info.meta.columns.map((each) => each.property),
+            )
+        }
+        if (meta.options.hidden) {
+            throw new InvalidModelValueError(
+                `${helper} compares stored values, and ${info.displayName}.${property} is hidden (hashed or encrypted).`,
+            )
+        }
+        const model = this
+        return Object.freeze({
+            column: meta.property,
+            async exists(value: unknown, options: { ignore?: unknown; constrain?: (query: never) => unknown }): Promise<boolean> {
+                const lookup = lookupValue(meta, value)
+                if (lookup === undefined || lookup === null) return false
+                let query = ModelQuery.for(info, undefined).where(meta.property, lookup)
+                const ignored = options.ignore
+                if (ignored !== undefined && ignored !== null) {
+                    const key = typeof ignored === 'object' ? (ignored as Values)[model.primaryKey] : ignored
+                    if (key !== undefined && key !== null) query = query.where(model.primaryKey, '!=', key)
+                }
+                if (options.constrain !== undefined) {
+                    const narrowed = options.constrain(query as never)
+                    if (!(narrowed instanceof ModelQuery)) {
+                        throw new InvalidModelValueError(
+                            `The function given to ${helper} must return the query it was given, with its clauses added.`,
+                        )
+                    }
+                    query = narrowed
+                }
+                return query.exists()
+            },
+        })
     }
 
     static all(this: RuntimeModel): Promise<object[]> {
