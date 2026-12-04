@@ -73,7 +73,9 @@ describe('schema dumps', () => {
     test('findExecutable() looks through PATH in order', () => {
         const first = temporary()
         const second = temporary()
-        const name = process.platform === 'win32' ? 'pg_dump.cmd' : 'pg_dump'
+        // On Windows the extension is spelled as PATHEXT spells it: the file system ignores case, so the path found
+        // carries PATHEXT's spelling.
+        const name = process.platform === 'win32' ? 'pg_dump.CMD' : 'pg_dump'
         writeFileSync(join(second, name), '')
         chmodSync(join(second, name), 0o755)
         const environment = { PATH: [first, second].join(delimiter), PATHEXT: '.CMD' }
