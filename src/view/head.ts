@@ -63,23 +63,66 @@ export class HeadManager {
     }
 }
 
-function render(data: HeadData, url: URL | null): Html {
+/** A head tag and what it sets: `title`, `name:description`, `property:og:title` or `link:canonical`. */
+interface Tag {
+    readonly key: string
+    readonly html: Html
+}
+
+function tags(data: HeadData, url: URL | null): Tag[] {
     const title = data.title === undefined ? undefined : (data.titleTemplate ?? '%s').replace('%s', data.title)
     const canonical = data.canonical === true ? (url === null ? undefined : `${url.origin}${url.pathname}`) : data.canonical || undefined
     const og = { title, description: data.description, url: canonical, ...data.og }
-    const property = (name: string, content: string | undefined) =>
-        content === undefined ? null : html`<meta property="${name}" content="${content}">\n`
-    const named = (name: string, content: string | undefined) =>
-        content === undefined ? null : html`<meta name="${name}" content="${content}">\n`
-    return html`${title === undefined ? null : html`<title>${title}</title>\n`}${named('description', data.description)}${named('robots', data.robots)}${
-        canonical === undefined ? null : html`<link rel="canonical" href="${canonical}">\n`
-    }${property('og:type', og.type)}${property('og:title', og.title)}${property('og:description', og.description)}${property('og:url', og.url)}${property(
-        'og:image',
-        og.image,
-    )}${property('og:site_name', og.siteName)}${named('twitter:card', data.twitter?.card)}${named('twitter:site', data.twitter?.site)}${named(
-        'twitter:creator',
-        data.twitter?.creator,
-    )}${(data.meta ?? []).map((tag) => ('property' in tag ? property(tag.property, tag.content) : named(tag.name, tag.content)))}`
+    const list: Tag[] = []
+    const property = (name: string, content: string | undefined) => {
+        if (content !== undefined) list.push({ key: `property:${name}`, html: html`<meta property="${name}" content="${content}">\n` })
+    }
+    const named = (name: string, content: string | undefined) => {
+        if (content !== undefined) list.push({ key: `name:${name}`, html: html`<meta name="${name}" content="${content}">\n` })
+    }
+    if (title !== undefined) list.push({ key: 'title', html: html`<title>${title}</title>\n` })
+    named('description', data.description)
+    named('robots', data.robots)
+    if (canonical !== undefined) list.push({ key: 'link:canonical', html: html`<link rel="canonical" href="${canonical}">\n` })
+    property('og:type', og.type)
+    property('og:title', og.title)
+    property('og:description', og.description)
+    property('og:url', og.url)
+    property('og:image', og.image)
+    property('og:site_name', og.siteName)
+    named('twitter:card', data.twitter?.card)
+    named('twitter:site', data.twitter?.site)
+    named('twitter:creator', data.twitter?.creator)
+    for (const tag of data.meta ?? []) {
+        if ('property' in tag) property(tag.property, tag.content)
+        else named(tag.name, tag.content)
+    }
+    return list
+}
+
+/** What each tag of `markup` sets, by the keys `tags()` gives. */
+function keysOf(markup: string): Set<string> {
+    const keys = new Set<string>()
+    for (const [tag] of markup.matchAll(/<(?:title|meta|link)\b[^>]*>/gi)) {
+        const attribute = (name: string) => new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(tag)
+        const value = (match: RegExpExecArray | null) => (match === null ? undefined : (match[1] ?? match[2] ?? '').toLowerCase())
+        const element = /^<(\w+)/.exec(tag)![1]!.toLowerCase()
+        if (element === 'title') keys.add('title')
+        else if (element === 'link' && value(attribute('rel')) === 'canonical') keys.add('link:canonical')
+        else if (element === 'meta') {
+            const name = value(attribute('name'))
+            const property = value(attribute('property'))
+            if (name !== undefined) keys.add(`name:${name}`)
+            if (property !== undefined) keys.add(`property:${property}`)
+        }
+    }
+    return keys
+}
+
+function render(data: HeadData, url: URL | null, without: ReadonlySet<string> = new Set()): Html {
+    return html`${tags(data, url)
+        .filter((tag) => !without.has(tag.key.toLowerCase()))
+        .map((tag) => tag.html)}`
 }
 
 function manager(helper: string): HeadManager {
@@ -93,6 +136,11 @@ export const head: {
     merge(data: HeadData): void
     /** The head data this request would render. */
     data(): HeadData
+    /**
+     * The head tags followed by `markup`, such as the tags of a page rendered on the server. A title, a meta tag of the
+     * same name or property, or a canonical link in `markup` replaces the one `head()` would render.
+     */
+    with(markup: Html): Html
 } = Object.assign(
     (): Html => {
         const request = requestSlot.get()
@@ -109,5 +157,9 @@ export const head: {
             manager('head.merge()').merge(request, data)
         },
         data: (): HeadData => manager('head.data()').resolve(requestSlot.get()),
+        with(markup: Html): Html {
+            const request = requestSlot.get()
+            return html`${render(manager('head.with()').resolve(request), request?.url ?? null, keysOf(markup.toString()))}${markup}`
+        },
     },
 )

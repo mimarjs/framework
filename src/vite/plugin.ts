@@ -1,9 +1,10 @@
 // The Vite plugin for vite.config.ts. laravel-vite-plugin does the rest (the hot file, the manifest, the inputs); this
-// plugin reloads the browser after a change to the server's own files, once the restarted server answers again, and
-// keeps the browser's generated routes (`.mimar/routes.ts`) up to date by running `mimar types`.
+// plugin reloads the browser after a change to the server's own files, once the restarted server answers again, keeps
+// the browser's generated routes (`.mimar/routes.ts`) up to date by running `mimar types`, and renders Inertia pages
+// for the server while it runs (the `/__inertia_ssr` endpoint Inertia's own plugin serves too).
 import { type ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { type IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { join, matchesGlob, relative, sep } from 'node:path'
 import type { Logger, Plugin, ViteDevServer } from 'vite'
@@ -28,6 +29,13 @@ export interface MimarViteOptions {
      * globs from the project root. It is also written when the development server starts. `false` turns it off.
      */
     types?: readonly string[] | false
+    /**
+     * The server-rendering entry, from the project root: its default export renders a page object to
+     * `{ head, body }`. While the development server runs, the application has first visits rendered by it, at
+     * `/__inertia_ssr`. Default: the first of `resources/js/ssr.tsx`, `ssr.ts`, `ssr.jsx` and `ssr.js` that exists.
+     * `false` turns the endpoint off. With Inertia's own Vite plugin in the config, that plugin serves the endpoint.
+     */
+    ssr?: string | false
 }
 
 /** The server's files: a change to one of them restarts the server. */
@@ -46,6 +54,25 @@ export const serverFiles: readonly string[] = Object.freeze([
 /** The files that decide the routes: a change to one of them writes the browser's generated routes again. */
 export const routeFiles: readonly string[] = Object.freeze(['app/http/handlers/**', 'routes/**', 'bootstrap/**'])
 
+/** Where the server-rendering entry is looked for, in this order. */
+export const ssrEntries: readonly string[] = Object.freeze([
+    'resources/js/ssr.tsx',
+    'resources/js/ssr.ts',
+    'resources/js/ssr.jsx',
+    'resources/js/ssr.js',
+])
+
+/** Where the application posts a page to have it rendered while the development server runs. */
+const ssrEndpoint = '/__inertia_ssr'
+
+/**
+ * Inertia's `createServer()` starts an HTTP server for the page renderer. Mimar renders in its own process, so in a
+ * server build (and in development) it gives back the render function and starts nothing: the bundle's default export
+ * is all the application needs. Inertia's own Vite plugin turns the entry into a `createServer()` call for production.
+ */
+const inertiaServer = /^@inertiajs\/(?:core|react|vue3|svelte)\/server$/
+const inertiaServerId = '\0mimar:inertia-server'
+
 /**
  * The Vite plugin, beside laravel-vite-plugin in vite.config.ts:
  *
@@ -56,9 +83,28 @@ export const routeFiles: readonly string[] = Object.freeze(['app/http/handlers/*
 export function mimar(options: MimarViteOptions = {}): Plugin {
     return {
         name: 'mimar',
-        apply: 'serve',
+        // Before Vite's own resolver, which would leave Inertia's server module to Node in a server build.
+        enforce: 'pre',
+        config() {
+            // An alias, since Vite leaves other server imports of a package to Node in development, unseen by plugins.
+            return { resolve: { alias: [{ find: inertiaServer, replacement: inertiaServerId }] } }
+        },
+        resolveId(source) {
+            return source === inertiaServerId ? source : null
+        },
+        load(id) {
+            return id === inertiaServerId ? 'export default function createServer(render) {\n    return render\n}\n' : null
+        },
         configureServer(server: ViteDevServer) {
             const root = server.config.root
+            const entry = options.ssr === false ? undefined : (options.ssr ?? ssrEntries.find((path) => existsSync(join(root, path))))
+            const inertiaPlugin = server.config.plugins.some((plugin) => plugin.name === '@inertiajs/vite')
+            if (entry !== undefined && !inertiaPlugin) {
+                server.middlewares.use(ssrEndpoint, (request, response, next) => {
+                    if (request.method !== 'POST') return next()
+                    void renderPage(server, entry, request, response)
+                })
+            }
             const patterns = options.watch ?? serverFiles
             const health = new URL(options.health ?? '/up', options.url ?? serverUrl(root))
             const stopWindow = options.stopWindow ?? 1000
@@ -103,6 +149,36 @@ export function mimar(options: MimarViteOptions = {}): Plugin {
                 generation++
             })
         },
+    }
+}
+
+/** Renders the posted page object with the entry's default export, as Inertia's Vite plugin does. */
+async function renderPage(server: ViteDevServer, entry: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const send = (status: number, body: unknown) => {
+        response.statusCode = status
+        response.setHeader('content-type', 'application/json')
+        response.end(JSON.stringify(body))
+    }
+    let component = 'a page'
+    try {
+        let text = ''
+        request.setEncoding('utf8')
+        for await (const chunk of request) text += chunk
+        const page = JSON.parse(text) as { component?: unknown }
+        if (typeof page.component === 'string') component = page.component
+        const module = await server.ssrLoadModule(entry)
+        const render = await (module.default as unknown)
+        if (typeof render !== 'function') {
+            throw new TypeError(`${entry} has no default export that renders a page: \`export default function render(page) { … }\`.`)
+        }
+        send(200, await render(page))
+    } catch (caught) {
+        const error = caught instanceof Error ? caught : new Error(String(caught))
+        server.ssrFixStacktrace(error)
+        server.config.logger.error(`mimar: rendering ${component} on the server failed.\n${error.stack ?? error.message}`, {
+            timestamp: true,
+        })
+        send(500, { error: error.message })
     }
 }
 

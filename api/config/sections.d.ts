@@ -86,6 +86,14 @@ export interface ViteConfig {
 export interface InertiaConfig {
     /** Encrypt every page's entry in the browser history (INERTIA_ENCRYPT_HISTORY). */
     encryptHistory: boolean;
+    /** Render a first visit's page on the server (INERTIA_SSR). */
+    ssr: boolean;
+    /** How many worker threads render pages (INERTIA_SSR_WORKERS). Default: one less than the cores, from 1 to 4. */
+    ssrWorkers: number;
+    /** How long a render may take before the page goes out for the browser to render (INERTIA_SSR_TIMEOUT). */
+    ssrTimeout: Temporal.Duration;
+    /** The server bundle, from the project root (INERTIA_SSR_BUNDLE). Null: the first of bootstrap/ssr/ssr.js and the like. */
+    ssrBundle: string | null;
 }
 export interface AuthConfig {
     /** How long a "remember me" cookie keeps a user signed in. */

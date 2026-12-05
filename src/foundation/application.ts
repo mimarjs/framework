@@ -490,6 +490,15 @@ export class Application implements ScopeApplication, Services {
                     debug: config.app.debug,
                     locale: config.app.locale,
                     encryptHistory: config.inertia.encryptHistory,
+                    ssr: {
+                        enabled: config.inertia.ssr,
+                        workers: config.inertia.ssrWorkers,
+                        timeoutMs: milliseconds(config.inertia.ssrTimeout),
+                        bundle: config.inertia.ssrBundle,
+                        basePath: this.basePath,
+                        hotUrl: () => container.resolve(Vite).hotUrl(),
+                        report: (error) => this.report(error),
+                    },
                 }),
             { internal: true },
         )

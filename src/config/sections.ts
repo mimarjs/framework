@@ -1,5 +1,6 @@
 // The framework's configuration sections and how each is read from the environment. Every setting has a default and
 // a variable, and the defaults boot with no infrastructure. Later subsystems add their sections here.
+import { availableParallelism } from 'node:os'
 import type { Env, EnvProblem } from '../env/index.ts'
 import { slug } from '../str/index.ts'
 
@@ -95,6 +96,14 @@ export interface ViteConfig {
 export interface InertiaConfig {
     /** Encrypt every page's entry in the browser history (INERTIA_ENCRYPT_HISTORY). */
     encryptHistory: boolean
+    /** Render a first visit's page on the server (INERTIA_SSR). */
+    ssr: boolean
+    /** How many worker threads render pages (INERTIA_SSR_WORKERS). Default: one less than the cores, from 1 to 4. */
+    ssrWorkers: number
+    /** How long a render may take before the page goes out for the browser to render (INERTIA_SSR_TIMEOUT). */
+    ssrTimeout: Temporal.Duration
+    /** The server bundle, from the project root (INERTIA_SSR_BUNDLE). Null: the first of bootstrap/ssr/ssr.js and the like. */
+    ssrBundle: string | null
 }
 
 export interface AuthConfig {
@@ -278,7 +287,15 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         },
         inertia: {
             encryptHistory: env.boolean('INERTIA_ENCRYPT_HISTORY', false),
+            ssr: env.boolean('INERTIA_SSR', false),
+            ssrWorkers: env.number('INERTIA_SSR_WORKERS', Math.max(1, Math.min(4, availableParallelism() - 1))),
+            ssrTimeout: env.duration('INERTIA_SSR_TIMEOUT', '2s'),
+            ssrBundle: env.string('INERTIA_SSR_BUNDLE') || null,
         },
+    }
+    const ssrWorkers = config.inertia.ssrWorkers
+    if (!Number.isInteger(ssrWorkers) || ssrWorkers < 1) {
+        problems.push({ key: 'INERTIA_SSR_WORKERS', message: `INERTIA_SSR_WORKERS is ${ssrWorkers}. Use a whole number of at least 1.` })
     }
     if (config.session.sameSite === 'none' && !config.session.secure) {
         problems.push({

@@ -39,6 +39,7 @@ import {
 } from './props.ts'
 import { type PageMetadata, PropsResolver } from './resolve.ts'
 import { InertiaResponse } from './response.ts'
+import { ServerRenderer, type ServerRenderingSettings } from './ssr.ts'
 
 /** The page object the client receives: the component to show, its props, and what the client needs to manage them. */
 export interface InertiaPage extends PageMetadata {
@@ -59,9 +60,12 @@ export interface InertiaPage extends PageMetadata {
 export interface RootView {
     /** The page object, for the title or a `lang` attribute. */
     readonly page: InertiaPage
-    /** The element the client mounts on, with the page embedded: put it in `<body>`. */
+    /** The element the client mounts on, with the page embedded (and rendered, on the server): put it in `<body>`. */
     readonly body: Html
-    /** Tags for `<head>` from server-side rendering; empty without it. */
+    /**
+     * The tags for `<head>`: `head()`'s, and those of the page when it is rendered on the server, which replace a
+     * title or meta tag `head()` would give.
+     */
     readonly head: Html
 }
 
@@ -90,6 +94,11 @@ export interface InertiaOptions<Shared extends object = object> {
      * component that has no file there is an error. `false` turns the check off. Default `resources/js/pages`.
      */
     pages?: string | false
+    /**
+     * Whether a first visit's page is rendered on the server, when INERTIA_SSR is on: `false`, or a function that says
+     * so per request, leaves pages to the browser. Default true.
+     */
+    ssr?: boolean | ((request: HttpRequest) => boolean)
 }
 
 declare const sharedType: unique symbol
@@ -104,6 +113,8 @@ export interface InertiaSettings {
     readonly locale: string
     /** INERTIA_ENCRYPT_HISTORY: encrypt every page's history entry. */
     readonly encryptHistory: boolean
+    /** Server-side rendering: INERTIA_SSR and its settings. Without it, pages are never rendered on the server. */
+    readonly ssr?: ServerRenderingSettings
 }
 
 interface RequestState {
@@ -127,9 +138,16 @@ export class Inertia {
     readonly #settings: InertiaSettings
     readonly #shares: Lazy<object>[] = []
     readonly #requests = new WeakMap<object, RequestState>()
+    readonly #renderer: ServerRenderer | null
 
     constructor(settings: InertiaSettings) {
         this.#settings = settings
+        this.#renderer = settings.ssr?.enabled ? new ServerRenderer(settings.ssr) : null
+    }
+
+    /** Stops the render workers of server-side rendering. */
+    async close(): Promise<void> {
+        await this.#renderer?.close()
     }
 
     /** Adds props to every page, for a package: called from a provider's `boot`. Pages and `share` can replace them. */
@@ -248,11 +266,20 @@ export class Inertia {
             return new HttpResponse(response.statusCode, body.body, { ...body.headers, ...response.headers, 'x-inertia': 'true' }, extras)
         }
         const id = 'app'
-        const root: RootView = {
-            page,
-            body: html`<script data-page="${id}" type="application/json">${toWire(page)}</script><div id="${id}"></div>`,
-            head: html``,
-        }
+        const wire = toWire(page)
+        const ssr = options.ssr ?? true
+        const rendered =
+            this.#renderer !== null && (typeof ssr === 'function' ? ssr(request as HttpRequest) : ssr)
+                ? await this.#renderer.render(wire, page.component)
+                : null
+        const root: RootView =
+            rendered === null
+                ? {
+                      page,
+                      body: html`<script data-page="${id}" type="application/json">${wire}</script><div id="${id}"></div>`,
+                      head: head(),
+                  }
+                : { page, body: html.raw(rendered.body), head: head.with(html.raw(rendered.head.join('\n'))) }
         const body = htmlResponse((options.rootView ?? ((view) => defaultRootView(view, this.#settings.locale)))(root))
         return new HttpResponse(response.statusCode, body.body, { ...body.headers, ...response.headers }, extras)
     }
@@ -421,7 +448,6 @@ function defaultRootView(root: RootView, locale: string): Html {
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        ${head()}
         ${root.head}
         ${viteReactRefresh()}
         ${vite('resources/js/app.tsx')}

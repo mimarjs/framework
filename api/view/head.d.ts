@@ -51,4 +51,9 @@ export declare const head: {
     merge(data: HeadData): void;
     /** The head data this request would render. */
     data(): HeadData;
+    /**
+     * The head tags followed by `markup`, such as the tags of a page rendered on the server. A title, a meta tag of the
+     * same name or property, or a canonical link in `markup` replaces the one `head()` would render.
+     */
+    with(markup: Html): Html;
 };

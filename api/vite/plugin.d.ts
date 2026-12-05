@@ -18,11 +18,20 @@ export interface MimarViteOptions {
      * globs from the project root. It is also written when the development server starts. `false` turns it off.
      */
     types?: readonly string[] | false;
+    /**
+     * The server-rendering entry, from the project root: its default export renders a page object to
+     * `{ head, body }`. While the development server runs, the application has first visits rendered by it, at
+     * `/__inertia_ssr`. Default: the first of `resources/js/ssr.tsx`, `ssr.ts`, `ssr.jsx` and `ssr.js` that exists.
+     * `false` turns the endpoint off. With Inertia's own Vite plugin in the config, that plugin serves the endpoint.
+     */
+    ssr?: string | false;
 }
 /** The server's files: a change to one of them restarts the server. */
 export declare const serverFiles: readonly string[];
 /** The files that decide the routes: a change to one of them writes the browser's generated routes again. */
 export declare const routeFiles: readonly string[];
+/** Where the server-rendering entry is looked for, in this order. */
+export declare const ssrEntries: readonly string[];
 /**
  * The Vite plugin, beside laravel-vite-plugin in vite.config.ts:
  *

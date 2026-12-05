@@ -73,6 +73,15 @@ describe('the production build', () => {
         const { render } = (await import(pathToFileURL(bundle).href)) as { render(): string }
         assert.equal(render(), '<a href="/">Hello, home</a>')
     })
+
+    test("with the mimar plugin, Inertia's createServer() in a server build hands back the render function and starts nothing", async () => {
+        await build({ ...quiet, plugins: [laravel({ input, ssr: 'resources/js/inertia-ssr.ts' }), mimar()], build: { ssr: true } })
+        const bundle = join(root, 'bootstrap/ssr/inertia-ssr.js')
+        // Nothing is left to import from @inertiajs (this copy has no node_modules, so importing it would fail).
+        assert.doesNotMatch(readFileSync(bundle, 'utf8'), /@inertiajs/)
+        const { default: render } = (await import(pathToFileURL(bundle).href)) as { default(page: object): Promise<unknown> }
+        assert.deepEqual(await render({ component: 'Home' }), { head: [], body: '<div id="app">Home</div>' })
+    })
 })
 
 describe('the development server', () => {
@@ -166,6 +175,44 @@ describe('the development server', () => {
     test('a change that restarts nothing reloads after the stop window', async () => {
         const seen = await messages(() => touch('routes/web.ts'), 900)
         assert.equal(seen.filter((message) => message.type === 'full-reload').length, 1, JSON.stringify(seen))
+    })
+
+    /** Posts a page object to the server-rendering endpoint, as the application does. */
+    async function renderOn(base: string, page: object): Promise<{ status: number; body: unknown }> {
+        const response = await fetch(`${base}/__inertia_ssr`, {
+            method: 'POST',
+            body: JSON.stringify(page),
+            headers: { 'content-type': 'application/json' },
+        })
+        const text = await response.text()
+        return { status: response.status, body: text === '' ? null : (JSON.parse(text) as unknown) }
+    }
+
+    test('the mimar plugin renders posted pages with the default export of resources/js/ssr.ts', async () => {
+        assert.deepEqual(await renderOn(hot, { component: 'Home', props: {} }), {
+            status: 200,
+            body: {
+                head: ['<title data-inertia="">Home</title>'],
+                body: '<div data-server-rendered="true" id="app"><a href="/">Hello, home</a></div>',
+            },
+        })
+        assert.deepEqual(await renderOn(hot, { component: 'Broken', props: {} }), { status: 500, body: { error: 'window is not defined' } })
+    })
+
+    test("with Inertia's own Vite plugin in the config, its endpoint is left to it", async () => {
+        const other = await createServer({
+            ...quiet,
+            server: { host: '127.0.0.1', port: 0 },
+            optimizeDeps: { noDiscovery: true, include: [] },
+            plugins: [{ name: '@inertiajs/vite' }, mimar({ url: appUrl, types: false })],
+        })
+        await other.listen()
+        try {
+            const base = other.resolvedUrls!.local[0]!.replace(/\/$/, '')
+            assert.equal((await renderOn(base, { component: 'Home', props: {} })).status, 404)
+        } finally {
+            await other.close()
+        }
     })
 
     test('a change to browser code is left to Vite', async () => {
