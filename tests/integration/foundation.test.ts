@@ -88,7 +88,7 @@ describe('boot', () => {
                 /^Mimar could not start\. 6 problems were found:\n\n {2}1\. SERVER_PORT is "eighty", which is not a number\./,
             )
             assert.match(error.message, /The "billing" provider failed in register\(\): BILLING_KEY is missing\./)
-            assert.match(error.message, /APP_KEY is missing\. Generate one with: mimar key:generate/)
+            assert.match(error.message, /APP_KEY is missing\. Generate one with: npx mimar key:generate/)
             return true
         })
     })
@@ -402,7 +402,7 @@ describe('the mimar binary', () => {
         assert.equal(result.status, 1)
         assert.equal(
             result.stderr,
-            'Mimar could not start. 1 problem was found:\n\n  1. APP_KEY is missing. Generate one with: mimar key:generate\n',
+            'Mimar could not start. 1 problem was found:\n\n  1. APP_KEY is missing. Generate one with: npx mimar key:generate\n',
         )
     })
 })

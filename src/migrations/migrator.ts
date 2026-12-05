@@ -112,7 +112,7 @@ export class MigrationFailedError extends MimarError {
                 `The ${details.ran.length === 1 ? 'migration' : `${details.ran.length} migrations`} before it in this run ${details.ran.length === 1 ? 'is' : 'are'} applied and recorded.`,
             )
         }
-        lines.push(`Fix ${details.where}, then run: mimar migrate`)
+        lines.push(`Fix ${details.where}, then run: npx mimar migrate`)
         super('E_MIGRATION_FAILED', lines.join('\n'), { cause: details.cause })
         this.migration = details.migration
         this.rolledBack = details.rolledBack

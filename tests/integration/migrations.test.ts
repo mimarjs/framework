@@ -52,7 +52,7 @@ describe('migration commands', () => {
         ;(await instance.command('make:migration create_posts_table'))
             .assertSuccessful()
             .assertOutputContains('Created database/migrations/2026_12_10_093000_create_posts_table.ts')
-            .assertOutputContains('Run it: mimar migrate')
+            .assertOutputContains('Run it: npx mimar migrate')
         assert.equal(
             readFileSync(join(root, 'database', 'migrations', '2026_12_10_093000_create_posts_table.ts'), 'utf8'),
             [
@@ -155,7 +155,7 @@ describe('migration commands', () => {
             .assertErrorOutputContains('The migration 2026_01_02_000000_broken failed: ')
             .assertErrorOutputContains('Its changes were rolled back')
             .assertErrorOutputContains('The migration before it in this run is applied and recorded.')
-            .assertErrorOutputContains('Fix database/migrations/2026_01_02_000000_broken.ts, then run: mimar migrate')
+            .assertErrorOutputContains('Fix database/migrations/2026_01_02_000000_broken.ts, then run: npx mimar migrate')
         ;(await instance.command('migrate:status --pending')).assertExitCode(1).assertOutputContains('2026_01_02_000000_broken')
     })
 
@@ -197,7 +197,7 @@ describe('migration commands', () => {
         ;(await instance.command('schema:dump'))
             .assertExitCode(1)
             .assertErrorOutputContains(
-                'The migrations table does not exist on "default", so there is nothing to dump. Run mimar migrate first.',
+                'The migrations table does not exist on "default", so there is nothing to dump. Run npx mimar migrate first.',
             )
         ;(await instance.command('migrate')).assertSuccessful()
         ;(await instance.command('schema:dump --prune'))

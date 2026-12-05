@@ -193,7 +193,7 @@ describe('install:api', () => {
                 'Created tests/feature/api/tokens.test.ts',
                 'Created tests/feature/api/user.test.ts',
                 'Mounted routes/api.ts under /api in bootstrap/app.ts',
-                'Next: mimar migrate. POST /api/tokens with an email, a password and a deviceName answers with a token; send it as Authorization: Bearer <token>.',
+                'Next: npx mimar migrate. POST /api/tokens with an email, a password and a deviceName answers with a token; send it as Authorization: Bearer <token>.',
                 '',
             ].join('\n'),
         )

@@ -196,7 +196,7 @@ const makeCommand = defineCommand({
             const module = `app/console/commands/${[...name.folders, base].join('/')}`
             const created = write(`${module}.ts`, commandStub({ name: exported, command, description: `${sentence(base)}.` }), flags.force)
             io.line(`Created ${created}`)
-            io.line(`Commands in app/console/commands are found when the application starts. Run it: mimar ${command}`)
+            io.line(`Commands in app/console/commands are found when the application starts. Run it: npx mimar ${command}`)
         })
     },
 })
@@ -240,7 +240,7 @@ const makeTest = defineCommand({
             const file = `tests/${kind}/${[...name.folders, base].join('/')}.test.ts`
             const created = write(file, testStub({ kind }), flags.force)
             io.line(`Created ${created}`)
-            io.line(`Run it: mimar test ${created}`)
+            io.line(`Run it: npx mimar test ${created}`)
         })
     },
 })
@@ -296,7 +296,7 @@ const makeMigration = defineCommand({
                         ? migrationStub(guess)
                         : migrationStub({ kind: 'blank' })
             io.line(`Created ${write(migrationFile(application, folder, name), stub, false)}`)
-            io.line('Run it: mimar migrate')
+            io.line('Run it: npx mimar migrate')
         })
     },
 })
@@ -356,8 +356,8 @@ const makeModel = defineCommand({
             }
             if (migration !== undefined) {
                 io.line(`Created ${write(migration, migrationStub({ kind: 'create', table }), false)}`)
-                io.line('Run it: mimar migrate')
-            } else io.line(`Create the table: mimar make:migration create_${table.toLowerCase()}_table`)
+                io.line('Run it: npx mimar migrate')
+            } else io.line(`Create the table: npx mimar make:migration create_${table.toLowerCase()}_table`)
             if (flags.policy) io.line(`Created ${writePolicy(application, exported, name, false).created}`)
         })
     },
@@ -483,7 +483,7 @@ const makePolicy = defineCommand({
             const { created, exported } = writePolicy(application, modelName, name, flags.force)
             io.line(`Created ${created}`)
             if (modelImport(application, modelName, []).model === undefined)
-                io.line(`No model is named ${modelName} yet: make it with mimar make:model ${modelName}`)
+                io.line(`No model is named ${modelName} yet: make it with npx mimar make:model ${modelName}`)
             io.line(`Use it in a handler: await authorize(${exported}.update, ${modelName === 'User' ? 'user' : camel(name.parts[0]!)})`)
         })
     },
@@ -526,7 +526,7 @@ const makeSeeder = defineCommand({
             const base = name.parts[0]!.replace(/-seeder$/, '') || 'database'
             const created = write(`database/seeders/${[...name.folders, base].join('/')}.ts`, seederStub({ name: base }), flags.force)
             io.line(`Created ${created}`)
-            io.line(`Run it: mimar db:seed${base === 'database' ? '' : ` ${base}`}`)
+            io.line(`Run it: npx mimar db:seed${base === 'database' ? '' : ` ${base}`}`)
             if (base !== 'database')
                 io.line(
                     `Or from the database seeder: await seed(${identifier(camel(base))}), importing it from app/${created.slice(0, -3)}`,

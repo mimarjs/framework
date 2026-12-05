@@ -152,13 +152,13 @@ describe('make:*', () => {
             .assertOutputContains('.middleware(ensureTeamMember())')
         ;(await instance.command('make:command SendEmails'))
             .assertOutputContains('Created app/console/commands/send-emails.ts')
-            .assertOutputContains('Run it: mimar app:send-emails')
+            .assertOutputContains('Run it: npx mimar app:send-emails')
         ;(await instance.command('make:provider BillingServiceProvider'))
             .assertOutputContains('Created app/providers/billing-service-provider.ts')
             .assertOutputContains('.withProviders([AppServiceProvider, BillingServiceProvider])')
         ;(await instance.command('make:test PostsTest'))
             .assertOutputContains('Created tests/feature/posts.test.ts')
-            .assertOutputContains('Run it: mimar test tests/feature/posts.test.ts')
+            .assertOutputContains('Run it: npx mimar test tests/feature/posts.test.ts')
         ;(await instance.command('make:test money.test.ts --unit')).assertOutputContains('Created tests/unit/money.test.ts')
         await instance.app.close()
     })
@@ -202,7 +202,7 @@ describe('make:*', () => {
             'Its table is blog_posts: the name in snake case, plus s. Pass --table to name another.',
         ])
         assert.match(lines[2]!, /^Created database\/migrations\/\d{4}_\d{2}_\d{2}_\d{6}_create_blog_posts_table\.ts$/)
-        assert.equal(lines[3], 'Run it: mimar migrate')
+        assert.equal(lines[3], 'Run it: npx mimar migrate')
         assert.equal(
             readFileSync(join(root, 'app/models/blog-post.ts'), 'utf8'),
             [
@@ -220,7 +220,7 @@ describe('make:*', () => {
             .assertSuccessful()
             .assertOutputContains('Created app/models/admin/audit-log.ts')
             .assertOutputContains('Its table is audit_trail.')
-            .assertOutputContains('Create the table: mimar make:migration create_audit_trail_table')
+            .assertOutputContains('Create the table: npx mimar make:migration create_audit_trail_table')
         assert.match(
             readFileSync(join(root, 'app/models/admin/audit-log.ts'), 'utf8'),
             /export class AuditLog extends Model\('audit_trail', \{/,
@@ -243,7 +243,7 @@ describe('make:*', () => {
         ;(await instance.command('make:policy BlogPost'))
             .assertSuccessful()
             .assertOutputContains('Created app/policies/blog-post-policy.ts')
-            .assertOutputContains('No model is named BlogPost yet: make it with mimar make:model BlogPost')
+            .assertOutputContains('No model is named BlogPost yet: make it with npx mimar make:model BlogPost')
             .assertOutputContains('Use it in a handler: await authorize(BlogPostPolicy.update, blogPost)')
         assert.equal(
             readFileSync(join(root, 'app/policies/blog-post-policy.ts'), 'utf8'),

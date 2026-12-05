@@ -20,7 +20,7 @@ export class DecryptError extends MimarError {
 
 export class MissingKeyError extends MimarError {
     constructor() {
-        super('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: mimar key:generate')
+        super('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: npx mimar key:generate')
     }
 }
 
@@ -36,7 +36,7 @@ export function parseKey(text: string, variable = 'APP_KEY'): Buffer {
     if (bytes === null || bytes.length !== 32) {
         throw new MimarError(
             'E_INVALID_APP_KEY',
-            `${variable} must be "base64:" followed by 32 random bytes in base64. Generate one with: mimar key:generate`,
+            `${variable} must be "base64:" followed by 32 random bytes in base64. Generate one with: npx mimar key:generate`,
         )
     }
     return bytes

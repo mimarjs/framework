@@ -108,7 +108,7 @@ export class ConsoleKernel {
                 .filter((one) => !one.hidden && (distance(one.name, name!) <= 2 || one.name.startsWith(`${name}:`)))
                 .map((one) => one.name)
             stderr(
-                `The command "${name}" does not exist.${close.length > 0 ? ` Did you mean ${formatList(close, 5)}?` : ''} Run "mimar list" to see every command.\n`,
+                `The command "${name}" does not exist.${close.length > 0 ? ` Did you mean ${formatList(close, 5)}?` : ''} Run "npx mimar list" to see every command.\n`,
             )
             return 1
         }
@@ -235,7 +235,7 @@ export class ConsoleKernel {
     listing(): string {
         const visible = this.all().filter((command) => !command.hidden)
         const width = Math.max(...visible.map((command) => command.name.length))
-        const lines = [`Mimar ${this.#version}`, '', 'Usage:', '  mimar <command> [options] [arguments]', '', 'Available commands:']
+        const lines = [`Mimar ${this.#version}`, '', 'Usage:', '  npx mimar <command> [options] [arguments]', '', 'Available commands:']
         let group = ''
         for (const command of visible) {
             const prefix = command.name.includes(':') ? command.name.split(':')[0]! : ''

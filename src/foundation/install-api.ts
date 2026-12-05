@@ -51,7 +51,7 @@ export const installApi = defineCommand({
             const application = currentApplication('install:api') as Application
             if (!existsSync(application.path('app', 'models', 'user.ts'))) {
                 throw new Refusal(
-                    'install:api gives tokens to the users of app/models/user.ts, which this application does not have. Create it first: mimar make:model User --migration',
+                    'install:api gives tokens to the users of app/models/user.ts, which this application does not have. Create it first: npx mimar make:model User --migration',
                 )
             }
             const migrations = application.migrationsFolder
@@ -102,7 +102,7 @@ export const installApi = defineCommand({
             }
             if (!testable) io.line('No tests written: they use tests/setup.ts and the users factory in database/factories/user.ts.')
             io.line(
-                'Next: mimar migrate. POST /api/tokens with an email, a password and a deviceName answers with a token; send it as Authorization: Bearer <token>.',
+                'Next: npx mimar migrate. POST /api/tokens with an email, a password and a deviceName answers with a token; send it as Authorization: Bearer <token>.',
             )
         })
     },

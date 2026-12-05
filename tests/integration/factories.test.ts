@@ -150,7 +150,9 @@ describe('factories and seeders in an application', () => {
         ;(await instance.command('db:seed demo')).assertSuccessful().assertOutputContains('Seeded the database with the demo seeder')
         ;(await instance.command('db:seed missing'))
             .assertExitCode(1)
-            .assertErrorOutputContains('No seeder is named "missing". The seeders are: database, demo. Make one: mimar make:seeder missing')
+            .assertErrorOutputContains(
+                'No seeder is named "missing". The seeders are: database, demo. Make one: npx mimar make:seeder missing',
+            )
         const failed = await instance.command('db:seed')
         failed.assertFailed()
         assert.equal(await instance.app.scope(() => db.table('users').count()), 7, 'the failed run (a duplicate email) left nothing behind')
@@ -221,8 +223,8 @@ export const posts = defineFactory(Post, (fake) => ({
         ;(await instance.command('make:seeder DemoContentSeeder'))
             .assertSuccessful()
             .assertOutputContains('Created database/seeders/demo-content.ts')
-            .assertOutputContains('Run it: mimar db:seed demo-content')
-        ;(await instance.command('make:seeder database')).assertSuccessful().assertOutputContains('Run it: mimar db:seed\n')
+            .assertOutputContains('Run it: npx mimar db:seed demo-content')
+        ;(await instance.command('make:seeder database')).assertSuccessful().assertOutputContains('Run it: npx mimar db:seed\n')
         writeFileSync(
             join(root, 'database/seeders/database.ts'),
             readFileSync(join(root, 'database/seeders/database.ts'), 'utf8')

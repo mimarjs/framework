@@ -167,7 +167,7 @@ async function runSeederNamed(io: Io, app: Application, name: string, connection
     if (seeder === undefined) {
         const names = app.seeders.map((each) => each.name)
         io.error(
-            `No seeder is named "${name}". ${names.length === 0 ? 'There are none in database/seeders/.' : `The seeders are: ${names.join(', ')}.`} Make one: mimar make:seeder ${name}`,
+            `No seeder is named "${name}". ${names.length === 0 ? 'There are none in database/seeders/.' : `The seeders are: ${names.join(', ')}.`} Make one: npx mimar make:seeder ${name}`,
         )
         return 1
     }
@@ -298,7 +298,7 @@ const dump = defineCommand({
         const { connection } = migrator
         if (!(await migrator.repositoryExists())) {
             io.error(
-                `The ${migrator.table} table does not exist on "${connection.name}", so there is nothing to dump. Run mimar migrate first.`,
+                `The ${migrator.table} table does not exist on "${connection.name}", so there is nothing to dump. Run npx mimar migrate first.`,
             )
             return 1
         }

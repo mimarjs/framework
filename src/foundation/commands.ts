@@ -41,7 +41,7 @@ const help = defineCommand({
         const kernel = app().console
         const command = args.command === undefined ? kernel.get('help') : kernel.get(args.command)
         if (command === undefined) {
-            io.error(`The command "${args.command}" does not exist. Run "mimar list" to see every command.`)
+            io.error(`The command "${args.command}" does not exist. Run "npx mimar list" to see every command.`)
             return 1
         }
         io.write(kernel.help(command))
@@ -178,7 +178,7 @@ const types = defineCommand({
                 io.success(`${routeTypesPath} is up to date.`)
                 return 0
             }
-            io.error(`${routeTypesPath} is missing or out of date. Run mimar types.`)
+            io.error(`${routeTypesPath} is missing or out of date. Run npx mimar types.`)
             return 1
         }
         io.success(writeRouteTypes(application, source) ? `Wrote ${routeTypesPath}.` : `${routeTypesPath} is up to date.`)
@@ -198,7 +198,7 @@ const modelShow = defineCommand({
         if (model === undefined) {
             io.error(
                 models.length === 0
-                    ? 'This application has no models. Create one: mimar make:model Post'
+                    ? 'This application has no models. Create one: npx mimar make:model Post'
                     : `No model is named "${args.model}". The models are: ${models.map(displayName).join(', ')}.`,
             )
             return 1
@@ -282,7 +282,7 @@ const keyGenerate = defineCommand({
 
 const evaluate = defineCommand({
     name: 'eval',
-    description: 'Evaluate one expression inside the application and print the result. Example: mimar eval "config().app.name"',
+    description: 'Evaluate one expression inside the application and print the result. Example: npx mimar eval "config().app.name"',
     args: {
         expression: arg.string(
             "The expression; it may use await, app, config, resolve, now, log and the application's files: (await import('app/models/user')).User.query().count().",
@@ -331,7 +331,7 @@ const docs = defineCommand({
                 )
                 return 1
             }
-            io.error(`There is no guide named "${args.topic}". Run "mimar docs" for the list.`)
+            io.error(`There is no guide named "${args.topic}". Run "npx mimar docs" for the list.`)
             return 1
         }
         io.write(readFileSync(file, 'utf8'))
@@ -340,7 +340,7 @@ const docs = defineCommand({
 
 const down = defineCommand({
     name: 'down',
-    description: 'Put the application into maintenance mode: every request gets 503 until "mimar up".',
+    description: 'Put the application into maintenance mode: every request gets 503 until "npx mimar up".',
     flags: {
         secret: flag.string('A path segment that lets a browser in while the application is down (visit /<secret>).').optional(),
         withSecret: flag.boolean('Generate the secret and print it.'),

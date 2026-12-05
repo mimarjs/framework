@@ -855,7 +855,7 @@ export class Application implements ScopeApplication, Services {
             )
         }
         if (!config.app.key)
-            problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: mimar key:generate', { fix: 'mimar key:generate' })
+            problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: npx mimar key:generate', { fix: 'npx mimar key:generate' })
         else {
             try {
                 Encrypter.fromConfig(config.app)

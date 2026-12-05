@@ -116,7 +116,7 @@ describe('outcomes', () => {
         assert.equal(result.exitCode, 1)
         assert.equal(
             result.errorOutput,
-            'The command "posts:publsh" does not exist. Did you mean posts:publish? Run "mimar list" to see every command.\n',
+            'The command "posts:publsh" does not exist. Did you mean posts:publish? Run "npx mimar list" to see every command.\n',
         )
     })
 
@@ -170,7 +170,7 @@ describe('help and listing', () => {
                 'Mimar 0.1.0',
                 '',
                 'Usage:',
-                '  mimar <command> [options] [arguments]',
+                '  npx mimar <command> [options] [arguments]',
                 '',
                 'Available commands:',
                 '  hello          Says hello.',

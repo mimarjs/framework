@@ -71,7 +71,7 @@ export function readMigrationDirectory(
         const match = migrationFileName.exec(entry)
         if (match === null) {
             problems.push(
-                `${where} is not named like a migration. Migration files are named YYYY_MM_DD_HHMMSS_snake_name.ts (2026_12_10_093000_create_posts_table.ts); create one with: mimar make:migration create_posts_table`,
+                `${where} is not named like a migration. Migration files are named YYYY_MM_DD_HHMMSS_snake_name.ts (2026_12_10_093000_create_posts_table.ts); create one with: npx mimar make:migration create_posts_table`,
             )
             continue
         }

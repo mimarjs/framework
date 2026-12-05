@@ -11,7 +11,7 @@ test('a generated key is base64: and 32 bytes', () => {
     assert.equal(parseKey(generated).length, 32)
     assert.throws(() => parseKey('not-a-key'), {
         code: 'E_INVALID_APP_KEY',
-        message: 'APP_KEY must be "base64:" followed by 32 random bytes in base64. Generate one with: mimar key:generate',
+        message: 'APP_KEY must be "base64:" followed by 32 random bytes in base64. Generate one with: npx mimar key:generate',
     })
     assert.throws(() => parseKey(`base64:${randomBytes(16).toString('base64')}`), { code: 'E_INVALID_APP_KEY' })
 })
@@ -91,7 +91,7 @@ test('signatures verify, and a wrong one does not', () => {
 test('fromConfig needs a key', () => {
     assert.throws(() => Encrypter.fromConfig({ key: '', previousKeys: [] }), {
         code: 'E_MISSING_APP_KEY',
-        message: 'APP_KEY is missing. Generate one with: mimar key:generate',
+        message: 'APP_KEY is missing. Generate one with: npx mimar key:generate',
     })
     assert.throws(() => Encrypter.fromConfig({ key: generateKey(), previousKeys: ['bad'] }), { message: /^APP_PREVIOUS_KEYS must be/ })
 })

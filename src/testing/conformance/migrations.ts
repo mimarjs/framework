@@ -189,7 +189,7 @@ export function testMigrator(name: string, options: ConformanceDatabase): void {
                 assert.equal(failure.migration, '2026_03_02_000000_broken')
                 assert.deepEqual(failure.ran, ['2026_03_01_000000_ok'])
                 assert.match(failure.message, /^The migration 2026_03_02_000000_broken failed: /)
-                assert.match(failure.message, /Fix database\/migrations\/2026_03_02_000000_broken\.ts, then run: mimar migrate$/)
+                assert.match(failure.message, /Fix database\/migrations\/2026_03_02_000000_broken\.ts, then run: npx mimar migrate$/)
                 const builder = new SchemaBuilder(connection)
                 if (mysql()) {
                     assert.equal(failure.rolledBack, false)

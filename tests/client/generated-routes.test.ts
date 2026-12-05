@@ -151,7 +151,7 @@ describe('mimar types', () => {
         writeFileSync(join(root, '.mimar/routes.ts'), 'export const routes = {}\n')
         const stale = await app.command('types --check')
         stale.assertExitCode(1)
-        assert.match(stale.errorOutput + stale.output, /\.mimar\/routes\.ts is missing or out of date\. Run mimar types\./)
+        assert.match(stale.errorOutput + stale.output, /\.mimar\/routes\.ts is missing or out of date\. Run npx mimar types\./)
         assert.equal(readFileSync(join(root, '.mimar/routes.ts'), 'utf8'), 'export const routes = {}\n')
     })
 

@@ -61,7 +61,7 @@ describe('migration files', () => {
         assert.equal(problems.length, 6)
         assert.ok(
             problems.includes(
-                `${folderName}/create_posts_table.ts is not named like a migration. Migration files are named YYYY_MM_DD_HHMMSS_snake_name.ts (2026_12_10_093000_create_posts_table.ts); create one with: mimar make:migration create_posts_table`,
+                `${folderName}/create_posts_table.ts is not named like a migration. Migration files are named YYYY_MM_DD_HHMMSS_snake_name.ts (2026_12_10_093000_create_posts_table.ts); create one with: npx mimar make:migration create_posts_table`,
             ),
         )
         assert.ok(

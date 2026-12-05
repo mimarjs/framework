@@ -56,7 +56,7 @@ test('abortIf and abortUnless', () => {
 
 test('StartupError lists every problem, numbered, with continuation lines indented', () => {
     const error = new StartupError([
-        { code: 'E_ENV', message: 'APP_KEY is missing. Generate one with: mimar key:generate' },
+        { code: 'E_ENV', message: 'APP_KEY is missing. Generate one with: npx mimar key:generate' },
         {
             code: 'E_ROUTE_CONFLICT',
             message: 'routes/web.ts registers two routes for GET /posts/{post}:\n  app/http/handlers/posts.ts show\nRemove one.',
@@ -67,7 +67,7 @@ test('StartupError lists every problem, numbered, with continuation lines indent
         [
             'Mimar could not start. 2 problems were found:',
             '',
-            '  1. APP_KEY is missing. Generate one with: mimar key:generate',
+            '  1. APP_KEY is missing. Generate one with: npx mimar key:generate',
             '  2. routes/web.ts registers two routes for GET /posts/{post}:',
             '       app/http/handlers/posts.ts show',
             '     Remove one.',

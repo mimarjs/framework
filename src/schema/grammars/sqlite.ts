@@ -174,7 +174,7 @@ export class SqliteSchemaGrammar extends SchemaGrammar {
             const referencing = await this.#referencing(connection, plan.table)
             if (referencing.length > 0) {
                 throw new SchemaDefinitionError(
-                    `SQLite changes "${plan.table}" by rebuilding it, and ${referencing.map((name) => `"${name}"`).join(', ')} reference${referencing.length === 1 ? 's' : ''} it. With foreign keys on, dropping the old table would delete or orphan their rows, and SQLite cannot switch foreign keys off inside a transaction. Make the change in a migration: mimar migrate switches them off around each one.`,
+                    `SQLite changes "${plan.table}" by rebuilding it, and ${referencing.map((name) => `"${name}"`).join(', ')} reference${referencing.length === 1 ? 's' : ''} it. With foreign keys on, dropping the old table would delete or orphan their rows, and SQLite cannot switch foreign keys off inside a transaction. Make the change in a migration: npx mimar migrate switches them off around each one.`,
                 )
             }
             await rebuild()
