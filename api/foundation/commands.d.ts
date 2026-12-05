@@ -43,6 +43,13 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
+    readonly files: import("../console/command.ts").Arg<string[]>;
+}, {
+    readonly filter: import("../console/command.ts").Flag<string | undefined>;
+    readonly watch: import("../console/command.ts").Flag<boolean>;
+    readonly concurrency: import("../console/command.ts").Flag<number | undefined>;
+    readonly coverage: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly command: import("../console/command.ts").Arg<string | undefined>;
 }, {}> | import("../console/command.ts").CommandDefinition<{
     readonly model: import("../console/command.ts").Arg<string>;

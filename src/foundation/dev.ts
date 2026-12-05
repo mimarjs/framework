@@ -393,7 +393,7 @@ function lines(stream: Readable, each: (line: string) => void): void {
  * This process's Node flags, for the processes it starts, less those two processes cannot share: a debugger's port
  * and watch mode.
  */
-function nodeFlags(execArgv: readonly string[]): string[] {
+export function nodeFlags(execArgv: readonly string[]): string[] {
     const withValue = ['--inspect-port', '--inspect-publish-uid', '--watch-path', '--watch-kill-signal']
     const flags: string[] = []
     for (let index = 0; index < execArgv.length; index++) {

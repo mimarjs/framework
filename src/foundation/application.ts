@@ -88,7 +88,7 @@ interface Setup {
 }
 
 /** Commands that must work on a fresh clone, before the environment is complete. */
-const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev']
+const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test']
 
 /** The framework's version, read from its own package.json. */
 export function frameworkVersion(): string {
