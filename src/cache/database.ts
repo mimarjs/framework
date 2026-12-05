@@ -6,7 +6,7 @@
 // Expiry times are epoch milliseconds read from the application's clock.
 import { createHash } from 'node:crypto'
 import { ConfigRepository } from '../config/index.ts'
-import type { DatabaseConnection } from '../db/index.ts'
+import { type DatabaseConnection, QueryError } from '../db/index.ts'
 import type { Blueprint } from '../schema/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Clock } from '../support/index.ts'
@@ -73,10 +73,21 @@ export class DatabaseCacheStore implements CacheStore {
      * Runs lock queries where other processes see them at once: outside the transactions of this unit of work. SQLite
      * has one writer, which an open transaction holds, so there they run inside it.
      */
-    #locks<T>(work: (connection: DatabaseConnection) => Promise<T>): Promise<T> {
+    /**
+     * Runs a lock's statements outside any transaction. MySQL may pick one of several processes racing for a lock
+     * as a deadlock victim; its statement was undone, so the work runs again (three times in all).
+     */
+    async #locks<T>(work: (connection: DatabaseConnection) => Promise<T>): Promise<T> {
         const connection = this.#connection()
         if (connection.driver.singleWriter) return work(connection)
-        return connection.outsideTransaction(() => work(connection))
+        for (let attempt = 1; ; attempt++) {
+            try {
+                return await connection.outsideTransaction(() => work(connection))
+            } catch (error) {
+                const retry = error instanceof QueryError && (error.kind === 'deadlock' || error.kind === 'serialization')
+                if (!retry || attempt >= 3) throw error
+            }
+        }
     }
 
     async get(key: string): Promise<string | null> {
