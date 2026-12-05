@@ -75,13 +75,13 @@ describe('email verification', () => {
         })
     })
 
-    test('opening the link verifies the address, once and for all', async () => {
+    test('opening the link verifies the address, once and for all, and goes back to the page asked for', async () => {
         await withApp(async ({ app, sent, ada }) => {
             await signIn(app, 'ada@example.com')
-            ;(await app.get('/dashboard')).assertRedirect('/verify-email')
+            ;(await app.get('/dashboard?tab=posts')).assertRedirect('/verify-email')
             await app.post('/email/verification-notification')
             const link = lastLink(sent)
-            ;(await app.get(link)).assertRedirect('/home')
+            ;(await app.get(link)).assertRedirect('/dashboard?tab=posts')
             const verified = (await reload(app, ada)).emailVerifiedAt
             assert.ok(verified !== null)
             assert.equal(verified.epochMilliseconds, app.clock.now().epochMilliseconds)

@@ -159,6 +159,11 @@ describe('the rule catalogue', () => {
         assert.ok(result.ok && result.value instanceof Password)
         assert.equal((result.value as Password).expose(), '  long enough  ')
         assert.equal((await check(v.password().required(), 'short')).message, 'The field field must be at least 8 characters.')
+        // A later bound replaces the default: a sign-in form takes a password of any length.
+        assert.equal((await check(v.password().required().min(1), 'x')).ok, true)
+        assert.equal((await check(v.string().min(5).min(2), 'abc')).ok, true)
+        assert.equal((await check(v.string().max(2).max(5), 'abcd')).ok, true)
+        assert.equal((await check(v.number().min(1).max(10).min(3), 2)).message, 'The field field must be at least 3.')
         assert.equal(
             (await check(v.password().required().mixedCase(), 'all lower case')).message,
             'The field field must contain at least one uppercase and one lowercase letter.',

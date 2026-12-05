@@ -1,6 +1,7 @@
-// The `database` session driver: one row per session in the table `session.createTable()` makes. A session expires
-// SESSION_LIFETIME after its last request, counted from the row's `last_activity`, so shortening the lifetime applies to
-// sessions already stored. Saves from several processes are serialized with a lock on the session's row.
+// The `database` session driver: one row per session in the table `session.createTable()` makes, with the signed-in
+// user's id and the client's address and browser. A session expires SESSION_LIFETIME after its last request, counted
+// from the row's `last_activity`, so shortening the lifetime applies to sessions already stored. Saves from several
+// processes are serialized with a lock on the session's row.
 import { ConfigRepository } from '../config/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { requestSlot } from '../http/index.ts'
@@ -9,7 +10,7 @@ import { schema } from '../schema/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Clock } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
-import type { SessionData } from './session.ts'
+import { type SessionData, userSessionKey } from './session.ts'
 import type { SessionStore } from './stores.ts'
 
 export interface DatabaseSessionStoreOptions {
@@ -23,6 +24,13 @@ export interface DatabaseSessionStoreOptions {
 
 /** The `user_agent` column keeps at most this many characters of the header. */
 const userAgentLimit = 1000
+
+/** The signed-in user's id, for the user_id column: a whole number, as the column holds; null for a guest or another kind of key. */
+function userIdOf(data: SessionData): number | null {
+    const login = data[userSessionKey]
+    const id = login !== null && typeof login === 'object' ? (login as { id?: unknown }).id : undefined
+    return typeof id === 'number' && Number.isSafeInteger(id) ? id : null
+}
 
 /** Sessions in a database table, shared by every process that uses the database. */
 export class DatabaseSessionStore implements SessionStore {
@@ -65,12 +73,13 @@ export class DatabaseSessionStore implements SessionStore {
         const request = requestSlot.get()
         const values = {
             id,
+            user_id: userIdOf(data),
             payload: JSON.stringify(data),
             last_activity: this.#now(),
             ip_address: request?.ip ?? null,
             user_agent: request?.header('user-agent')?.slice(0, userAgentLimit) ?? null,
         }
-        await this.#rows().upsert(values, 'id', ['payload', 'last_activity', 'ip_address', 'user_agent'])
+        await this.#rows().upsert(values, 'id', ['user_id', 'payload', 'last_activity', 'ip_address', 'user_agent'])
     }
 
     async destroy(id: string): Promise<void> {

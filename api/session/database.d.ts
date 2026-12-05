@@ -1,7 +1,7 @@
 import type { DatabaseConnection } from '../db/index.ts';
 import type { Blueprint } from '../schema/index.ts';
 import type { Clock } from '../support/index.ts';
-import type { SessionData } from './session.ts';
+import { type SessionData } from './session.ts';
 import type { SessionStore } from './stores.ts';
 export interface DatabaseSessionStoreOptions {
     /** The connection to use, looked up on every call (tests point a connection at another database between them). */

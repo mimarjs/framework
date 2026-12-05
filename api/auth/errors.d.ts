@@ -6,6 +6,8 @@ export declare const intendedKey = "_intended";
 export declare function wantsJson(request: HttpRequest<unknown>): boolean;
 /** The path of a page of `auth.pages`, which takes no route parameters. */
 export declare function pagePath(handler: Handler<any>): string;
+/** Keeps the page a GET asked for, so `auth.redirectIntended()` goes back to it once the user has signed in or verified. */
+export declare function rememberIntended(request: HttpRequest<unknown>): void;
 /**
  * Thrown when a signed-in user is needed and there is none. JSON clients get 401; a browser is sent to the login page of
  * `auth.pages` and, after signing in, back to the page it asked for (`auth.redirectIntended()`). Without `auth.pages` it

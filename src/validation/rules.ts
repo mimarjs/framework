@@ -307,6 +307,13 @@ export class RuleImpl {
         return this.#with({ checks: [...this.state.checks, { name, params, test, database }] })
     }
 
+    /** A bound replaces an earlier one of its kind: `v.password().min(1)` lifts the default minimum of 8. */
+    #bound(name: string, params: Record<string, unknown>, test: Check['test']): this {
+        return this.#with({
+            checks: [...this.state.checks.filter((check) => check.name !== name), { name, params, test, database: false }],
+        })
+    }
+
     required() {
         return this.#with({ required: true })
     }
@@ -343,10 +350,10 @@ export class RuleImpl {
 
     // sizes: strings and passwords by length, numbers by value, lists by count
     min(limit: number) {
-        return this.#check(`min.${this.state.kind}`, { min: limit }, (value: unknown) => sizeOf(value) >= limit)
+        return this.#bound(`min.${this.state.kind}`, { min: limit }, (value: unknown) => sizeOf(value) >= limit)
     }
     max(limit: number) {
-        return this.#check(`max.${this.state.kind}`, { max: limit }, (value: unknown) => sizeOf(value) <= limit)
+        return this.#bound(`max.${this.state.kind}`, { max: limit }, (value: unknown) => sizeOf(value) <= limit)
     }
     length(size: number) {
         return this.#check(`length.${this.state.kind}`, { size }, (value: unknown) => sizeOf(value) === size)

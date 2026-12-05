@@ -3,5 +3,7 @@
     "compilerOptions": {
         "noEmit": true
     },
-    "include": ["src", "tests", "tools"]
+    "include": ["src", "tests", "tools"],
+    // The docs fixture is an application of its own (named `app`): tools/check-docs.ts compiles it with the guides' samples.
+    "exclude": ["tests/fixtures/docs-app"]
 }

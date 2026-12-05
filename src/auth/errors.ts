@@ -18,6 +18,11 @@ export function pagePath(handler: Handler<any>): string {
     return route(handler as Handler<Record<string, never>>)
 }
 
+/** Keeps the page a GET asked for, so `auth.redirectIntended()` goes back to it once the user has signed in or verified. */
+export function rememberIntended(request: HttpRequest<unknown>): void {
+    if (request.method === 'GET') sessionSlot.get()?.put(intendedKey, `${request.path}${request.url.search}`)
+}
+
 /**
  * Thrown when a signed-in user is needed and there is none. JSON clients get 401; a browser is sent to the login page of
  * `auth.pages` and, after signing in, back to the page it asked for (`auth.redirectIntended()`). Without `auth.pages` it
@@ -32,7 +37,7 @@ export class AuthenticationError extends MimarError {
         if (wantsJson(request)) return json({ message: this.message }, 401)
         const login = currentApplication('AuthenticationError').resolve(AuthManager).pages?.login
         if (login === undefined) return null
-        if (request.method === 'GET') sessionSlot.get()?.put(intendedKey, `${request.path}${request.url.search}`)
+        rememberIntended(request)
         return redirect(pagePath(login))
     }
 }

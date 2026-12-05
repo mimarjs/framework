@@ -11,6 +11,12 @@ export type SessionData = { [key: string]: JsonValue }
 /** The format of a session id: 40 characters from 30 random bytes. Anything else is ignored and replaced. */
 export const sessionIdPattern = /^[A-Za-z0-9_-]{40}$/
 
+/**
+ * The key under which authentication keeps the signed-in user in the session: `{ id, password }`, the id and a digest of
+ * the password hash. The `database` driver copies the id to the row's user_id.
+ */
+export const userSessionKey = '_auth'
+
 export function newSessionId(): string {
     return randomBytes(30).toString('base64url')
 }

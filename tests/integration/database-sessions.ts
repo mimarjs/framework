@@ -7,7 +7,7 @@ import { Encrypter } from 'mimar/crypt'
 import { DatabaseManager, db } from 'mimar/db'
 import { HttpResponse, json } from 'mimar/http'
 import { schema } from 'mimar/schema'
-import { DatabaseSessionStore, SessionManager, session, sessionIdPattern } from 'mimar/session'
+import { DatabaseSessionStore, SessionManager, session, sessionIdPattern, userSessionKey } from 'mimar/session'
 import { createTestApp, type TestApplication } from 'mimar/testing'
 import { testSessionDriver } from 'mimar/testing/conformance'
 import { setup } from '../fixtures/app/bootstrap.ts'
@@ -20,6 +20,16 @@ const application = setup
                 return json(session.get('cart'))
             })
             route.get('/cart', () => json(session.get('cart') ?? null))
+            // What authentication keeps in the session for a signed-in user, written here without it.
+            route.post('/sign-in/{id}', (request) => {
+                const id = request.param('id')
+                session.put(userSessionKey, { id: /^\d+$/.test(id) ? Number(id) : id, password: 'digest' })
+                return json(true)
+            })
+            route.post('/sign-out', () => {
+                session.forget(userSessionKey)
+                return json(true)
+            })
         })
     })
     .create()
@@ -76,6 +86,20 @@ export function testDatabaseSessions(name: string, env: Record<string, string>):
                 assert.equal(row!.user_id, null)
                 assert.deepEqual(JSON.parse(row!.payload).cart, [1, 1])
             })
+        })
+
+        test("the row holds the signed-in user's id while the session has one", async () => {
+            await unit(() => db.table('sessions').all().delete())
+            const userId = () => unit(async () => (await db.table('sessions').first())?.user_id ?? null)
+            await instance.post('/cart')
+            assert.equal(await userId(), null)
+            await instance.post('/sign-in/42')
+            assert.equal(Number(await userId()), 42)
+            await instance.post('/sign-out')
+            assert.equal(await userId(), null)
+            // A key the column cannot hold, a UUID, leaves it empty.
+            await instance.post('/sign-in/9b2f6c1e-5f43-4d0a-9a51-1c2d3e4f5a6b')
+            assert.equal(await userId(), null)
         })
 
         test('prune() removes the sessions idle for longer than the lifetime, and only those', async () => {

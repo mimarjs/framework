@@ -21,6 +21,7 @@ import { infoOf } from '../../src/model/model.ts'
 import { hydrateRow } from '../../src/model/query.ts'
 import { openScope } from '../../src/scope/index.ts'
 import { systemClock } from '../../src/support/index.ts'
+import { v } from '../../src/validation/index.ts'
 
 const check = (...models: unknown[]) =>
     checkModels(models.map((model, index) => ({ model: model as RuntimeModel, source: `app/models/${index}.ts` })))
@@ -157,6 +158,18 @@ describe('model declarations', () => {
             message: `Model('posts') declares two properties for the column "title" of "posts": title and heading. Give one of them another column with .named('…').`,
         })
         assert.throws(() => new Post(), ModelDefinitionError)
+    })
+})
+
+describe('database rules on a model', () => {
+    test('a hidden column is only kept out of JSON: unique() and exists() still compare it', () => {
+        class Member extends Model('members', { id: column.id(), email: column.string().hidden(), password: column.password() }) {}
+        assert.doesNotThrow(() => v.string().unique(Member, 'email'))
+        assert.doesNotThrow(() => v.string().exists(Member, 'email'))
+        assert.throws(() => v.string().unique(Member, 'password'), {
+            code: 'E_INVALID_MODEL_VALUE',
+            message: 'unique() compares stored values, and Member.password is hashed.',
+        })
     })
 })
 

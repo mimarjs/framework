@@ -11,7 +11,8 @@ export declare const authenticate: import("../http/middleware.ts").MiddlewareFac
 export declare const guest: import("../http/middleware.ts").MiddlewareFactory<[]>;
 /**
  * Lets through users whose email address is verified (`emailVerifiedAt` is set). Others get 403, or the
- * verificationNotice page of `auth.pages`; a guest gets AuthenticationError.
+ * verificationNotice page of `auth.pages`, and come back to the page they asked for once verified
+ * (`auth.redirectIntended()`); a guest gets AuthenticationError.
  */
 export declare const verified: import("../http/middleware.ts").MiddlewareFactory<[]>;
 /** Finds the user a request authenticates as (by its bearer token), or null for a guest. */

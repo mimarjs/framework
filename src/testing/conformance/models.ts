@@ -738,11 +738,15 @@ export function testModels(name: string, options: ConformanceDatabase): void {
             })
         })
 
-        test('a database rule names a column of the model, and never a hidden one', () => {
+        test('a database rule names a column of the model, and never a hashed or encrypted one', () => {
             assert.throws(() => v.string().unique(Author, 'mail' as never), UnknownModelColumnError)
             assert.throws(() => v.string().unique(Author, 'password'), {
                 code: 'E_INVALID_MODEL_VALUE',
-                message: 'unique() compares stored values, and Author.password is hidden (hashed or encrypted).',
+                message: 'unique() compares stored values, and Author.password is hashed.',
+            })
+            assert.throws(() => v.string().exists(Author, 'secret' as never), {
+                code: 'E_INVALID_MODEL_VALUE',
+                message: 'exists() compares stored values, and Author.secret is encrypted.',
             })
         })
 

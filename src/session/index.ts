@@ -18,5 +18,6 @@ export {
     session,
     sessionIdPattern,
     sessionSlot,
+    userSessionKey,
 } from './session.ts'
 export { FileSessionStore, MemorySessionStore, type SessionStore } from './stores.ts'

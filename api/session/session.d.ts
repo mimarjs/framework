@@ -4,6 +4,11 @@ export type SessionData = {
 };
 /** The format of a session id: 40 characters from 30 random bytes. Anything else is ignored and replaced. */
 export declare const sessionIdPattern: RegExp;
+/**
+ * The key under which authentication keeps the signed-in user in the session: `{ id, password }`, the id and a digest of
+ * the password hash. The `database` driver copies the id to the row's user_id.
+ */
+export declare const userSessionKey = "_auth";
 export declare function newSessionId(): string;
 /** What saving a session writes: everything (a new or replaced session) or only what changed since it was loaded. */
 export interface SessionChanges {

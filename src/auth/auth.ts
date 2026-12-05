@@ -5,7 +5,7 @@ import { Hasher, Password, type PasswordHash } from '../hash/index.ts'
 import { type Handler, type HttpResponse, redirect } from '../http/index.ts'
 import { type RouteArgs, route } from '../routing/index.ts'
 import { currentApplication, userSlot } from '../scope/index.ts'
-import { type Session, sessionSlot } from '../session/index.ts'
+import { type Session, sessionSlot, userSessionKey } from '../session/index.ts'
 import type { Register } from '../support/index.ts'
 import { ValidationError } from '../validation/index.ts'
 import { AuthenticationError, intendedKey } from './errors.ts'
@@ -19,7 +19,7 @@ export type AuthUser = Register extends { user: infer U } ? U : { readonly id: n
 export type Credentials = { readonly password: Password } & { readonly [column: string]: unknown }
 
 /** The session key that holds the signed-in user's id and password digest. */
-export const sessionKey = '_auth'
+export const sessionKey = userSessionKey
 
 /** What the session holds for a signed-in user. */
 export interface SessionLogin {

@@ -7,7 +7,7 @@ import { currentApplication, userSlot } from '../scope/index.ts'
 import { type Session, sessionSlot } from '../session/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { type AuthUser, loginRecord, type SessionLogin, sessionKey } from './auth.ts'
-import { AuthenticationError, pagePath, wantsJson } from './errors.ts'
+import { AuthenticationError, pagePath, rememberIntended, wantsJson } from './errors.ts'
 import { AuthManager, passwordDigest, type SessionGuard, sameText } from './manager.ts'
 import { AuthState } from './state.ts'
 
@@ -119,7 +119,8 @@ export const guest = defineMiddleware(
 
 /**
  * Lets through users whose email address is verified (`emailVerifiedAt` is set). Others get 403, or the
- * verificationNotice page of `auth.pages`; a guest gets AuthenticationError.
+ * verificationNotice page of `auth.pages`, and come back to the page they asked for once verified
+ * (`auth.redirectIntended()`); a guest gets AuthenticationError.
  */
 export const verified = defineMiddleware(
     (): Middleware => async (request, next) => {
@@ -138,6 +139,7 @@ export const verified = defineMiddleware(
             if (wantsJson(request)) return json({ message: 'Your email address is not verified.' }, 403)
             throw new HttpError(403, 'Your email address is not verified.')
         }
+        rememberIntended(request)
         return redirect(pagePath(notice))
     },
     'verified',

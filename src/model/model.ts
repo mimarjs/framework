@@ -459,9 +459,10 @@ export class ModelBase {
                 info.meta.columns.map((each) => each.property),
             )
         }
-        if (meta.options.hidden) {
+        // A hidden column is only kept out of JSON; a hashed or encrypted one stores what no value compares equal to.
+        if (meta.options.kind === 'password' || meta.options.kind === 'encrypted') {
             throw new InvalidModelValueError(
-                `${helper} compares stored values, and ${info.displayName}.${property} is hidden (hashed or encrypted).`,
+                `${helper} compares stored values, and ${info.displayName}.${property} is ${meta.options.kind === 'password' ? 'hashed' : 'encrypted'}.`,
             )
         }
         const model = this
