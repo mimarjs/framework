@@ -136,6 +136,13 @@ assertTrue<Equal<PageProps<typeof articles.reply>, never>>()
 // The shared props, as every page receives them.
 assertTrue<Equal<SharedProps, { auth: { user: AuthorWire | null }; flash: { status: string | null }; appName: string }>>()
 
+// A page rendered without props of its own still has the shared props and the errors.
+function bare(_request: HttpRequest) {
+    return inertia.render('Bare')
+}
+assertTrue<Equal<keyof PageProps<typeof bare>, 'errors' | keyof SharedProps>>()
+assertTrue<Equal<PageProps<typeof bare>['flash'], { status: string | null }>>()
+
 // ── prop kinds ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 declare const page: Paginator<Reply>

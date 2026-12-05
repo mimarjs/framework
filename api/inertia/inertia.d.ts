@@ -111,7 +111,7 @@ export declare const inertia: Readonly<{
      * Renders a page component with its props: `inertia.render('Posts/Show', { post })`. Functions are props evaluated
      * only when the response includes them.
      */
-    render<const Component extends string, Props extends object = Record<string, never>>(component: Component, props?: Props): InertiaResponse<Component, Props>;
+    render<const Component extends string, Props extends object = {}>(component: Component, props?: Props): InertiaResponse<Component, Props>;
     /**
      * The middleware that turns rendered pages into responses, with the props every page shares. The application's is
      * `HandleInertiaRequests` in app/http/middleware, appended to the web stack.

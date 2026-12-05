@@ -500,7 +500,7 @@ export const inertia = Object.freeze({
      * Renders a page component with its props: `inertia.render('Posts/Show', { post })`. Functions are props evaluated
      * only when the response includes them.
      */
-    render<const Component extends string, Props extends object = Record<string, never>>(
+    render<const Component extends string, Props extends object = {}>(
         component: Component,
         props: Props = {} as Props,
     ): InertiaResponse<Component, Props> {
