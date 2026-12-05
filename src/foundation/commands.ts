@@ -1,5 +1,5 @@
-// The built-in commands of this version: list, help, serve, about, route:list, model:show, model:check, env, key:generate, eval,
-// docs, down, up, the database commands and the make: generators.
+// The built-in commands of this version: list, help, serve, about, route:list, types, model:show, model:check, env,
+// key:generate, eval, docs, down, up, the database commands and the make: generators.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,6 +16,7 @@ import { now } from '../time/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
 import { databaseCommands } from './database-commands.ts'
 import { generators } from './generators.ts'
+import { routeTypes, routeTypesCurrent, routeTypesPath, writeRouteTypes } from './route-types.ts'
 
 function app(): Application {
     return currentApplication('a built-in command') as Application
@@ -152,6 +153,33 @@ const routeList = defineCommand({
                 return flags.middleware ? [...base, [row.group ?? '', ...row.middleware].filter(Boolean).join(', ')] : base
             }),
         )
+    },
+})
+
+const types = defineCommand({
+    name: 'types',
+    description: 'Write .mimar/routes.ts, the typed links browser code imports from app/generated/routes.',
+    flags: {
+        check: flag.boolean('Write nothing; fail when the file is missing or out of date (for CI).'),
+        verbose: flag.boolean('List the routes left out, whose handlers are not exports of the handlers folder.'),
+    },
+    async run({ flags, io }) {
+        const application = app()
+        const { source, skipped } = await routeTypes(application)
+        if (flags.verbose && skipped.length > 0) {
+            io.line(`Left out, because their handlers are not exports of ${application.handlersFolder || 'the handlers folder'}:`)
+            io.list(skipped.map((route) => `${route.method} ${route.path} → ${route.handler}`))
+        }
+        if (flags.check) {
+            if (routeTypesCurrent(application, source)) {
+                io.success(`${routeTypesPath} is up to date.`)
+                return 0
+            }
+            io.error(`${routeTypesPath} is missing or out of date. Run mimar types.`)
+            return 1
+        }
+        io.success(writeRouteTypes(application, source) ? `Wrote ${routeTypesPath}.` : `${routeTypesPath} is up to date.`)
+        return 0
     },
 })
 
@@ -367,6 +395,7 @@ export const builtInCommands = Object.freeze([
     serve,
     about,
     routeList,
+    types,
     modelShow,
     modelCheck,
     environment,

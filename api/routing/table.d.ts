@@ -21,6 +21,12 @@ export declare class RouteTable implements RouteMatcher {
     match(method: Method, path: string, _host: string): MatchResult;
     /** The routes for `route:list`, sorted by path. */
     list(): RouteListing[];
+    /** The routes `route()` can link to, in the order they were registered: what `mimar types` writes for the browser. */
+    linkable(): readonly {
+        readonly methods: readonly Method[];
+        readonly path: string;
+        readonly handler: Handler<never>;
+    }[];
     /** The route `handler` is registered on, for URL generation. */
     routeOf(handler: Handler<any>, helper: string): RouteDefinition;
 }

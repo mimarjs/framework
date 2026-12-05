@@ -1,6 +1,6 @@
 import type { CompiledSql, FullTextOptions, LikeOptions, Operator, Sql, Subqueryable } from '../db/index.ts';
 import type { CursorOptions, CursorPaginator, PageOptions, Paginator, SimplePaginator } from '../pagination/index.ts';
-import type { Columns, CreateValues, NumericColumn, ReadValue, Row, UpdateValues } from './columns.ts';
+import type { Columns, CreateValues, HiddenColumn, NumericColumn, ReadValue, Row, UpdateValues } from './columns.ts';
 import type { RelatedKey, SyncChanges, ToggleChanges } from './related.ts';
 import type { BelongsToMany, Relation } from './relations.ts';
 /** The static side of any model class. */
@@ -348,8 +348,18 @@ export interface ModelHooks<M extends AnyModel> {
     /** Before a row is deleted: throw to refuse. */
     deleting?(row: InstanceType<M>): unknown;
 }
+declare const modelRow: unique symbol;
+/**
+ * What marks a model row for the wire types in mimar/client: `Hidden` names the columns its JSON leaves out. Type only;
+ * no row carries it at run time.
+ */
+export interface HidesColumns<Hidden extends PropertyKey = PropertyKey> {
+    readonly [modelRow]: {
+        readonly hidden: Hidden;
+    };
+}
 /** The methods every row has. `this` is the row's own type, with whatever is loaded on it. */
-export interface ModelInstance<C extends Columns> {
+export interface ModelInstance<C extends Columns> extends HidesColumns<HiddenColumn<C>> {
     /**
      * Override to declare the relationships. The framework calls it once at boot, without a row, so it must only
      * return the map: `override relations() { return { user: belongsTo(() => User) } }`.

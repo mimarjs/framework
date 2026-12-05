@@ -86,7 +86,7 @@ export function route<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>)
 }
 
 /** A redirect to `handler`'s route: 303 after a non-GET request, else 302. */
-export function redirectRoute<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): HttpResponse {
+export function redirectRoute<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): HttpResponse<null> {
     return redirect(build('redirectRoute()', handler, args[0] as Record<string, unknown> | undefined, args[1]))
 }
 

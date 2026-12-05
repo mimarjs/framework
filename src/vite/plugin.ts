@@ -1,9 +1,12 @@
 // The Vite plugin for vite.config.ts. laravel-vite-plugin does the rest (the hot file, the manifest, the inputs); this
-// plugin reloads the browser after a change to the server's own files, once the restarted server answers again.
+// plugin reloads the browser after a change to the server's own files, once the restarted server answers again, and
+// keeps the browser's generated routes (`.mimar/routes.ts`) up to date by running `mimar types`.
+import { type ChildProcess, spawn } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { matchesGlob, relative, sep } from 'node:path'
-import type { Plugin, ViteDevServer } from 'vite'
+import { join, matchesGlob, relative, sep } from 'node:path'
+import type { Logger, Plugin, ViteDevServer } from 'vite'
 import { createEnv, resolveEnvironment } from '../env/index.ts'
 
 export interface MimarViteOptions {
@@ -20,6 +23,11 @@ export interface MimarViteOptions {
     stopWindow?: number
     /** How long to wait for the new server to answer before reloading anyway. Default 30 000 ms. */
     startTimeout?: number
+    /**
+     * The files whose change writes `.mimar/routes.ts` again (`mimar types`, run with the application's main.ts), as
+     * globs from the project root. It is also written when the development server starts. `false` turns it off.
+     */
+    types?: readonly string[] | false
 }
 
 /** The server's files: a change to one of them restarts the server. */
@@ -34,6 +42,9 @@ export const serverFiles: readonly string[] = Object.freeze([
     'main.ts',
     '.env',
 ])
+
+/** The files that decide the routes: a change to one of them writes the browser's generated routes again. */
+export const routeFiles: readonly string[] = Object.freeze(['app/http/handlers/**', 'routes/**', 'bootstrap/**'])
 
 /**
  * The Vite plugin, beside laravel-vite-plugin in vite.config.ts:
@@ -52,12 +63,21 @@ export function mimar(options: MimarViteOptions = {}): Plugin {
             const health = new URL(options.health ?? '/up', options.url ?? serverUrl(root))
             const stopWindow = options.stopWindow ?? 1000
             const startTimeout = options.startTimeout ?? 30_000
+            const typePatterns = options.types ?? routeFiles
+            const types = typePatterns === false ? null : routeTypes(root, server.config.logger)
             let generation = 0
             let timer: NodeJS.Timeout | undefined
+            let typesTimer: NodeJS.Timeout | undefined
+            types?.run()
 
             const changed = (file: string) => {
                 const path = relative(root, file).split(sep).join('/')
-                if (path.startsWith('..') || !patterns.some((pattern) => matchesGlob(path, pattern))) return
+                if (path.startsWith('..')) return
+                if (types !== null && typePatterns !== false && typePatterns.some((pattern) => matchesGlob(path, pattern))) {
+                    clearTimeout(typesTimer)
+                    typesTimer = setTimeout(() => types.run(), 50)
+                }
+                if (!patterns.some((pattern) => matchesGlob(path, pattern))) return
                 clearTimeout(timer)
                 // Several files saved together (a formatter, a branch switch) wait for one restart.
                 timer = setTimeout(() => {
@@ -78,8 +98,53 @@ export function mimar(options: MimarViteOptions = {}): Plugin {
             server.watcher.on('unlink', changed)
             server.httpServer?.once('close', () => {
                 clearTimeout(timer)
+                clearTimeout(typesTimer)
+                types?.stop()
                 generation++
             })
+        },
+    }
+}
+
+/**
+ * Runs `node main.ts types` in the project, one at a time: a change during a run runs it once more after. A failure is
+ * a warning in Vite's output; the last file written stays. Does nothing in a project without main.ts.
+ */
+function routeTypes(root: string, logger: Logger): { run(): void; stop(): void } {
+    let child: ChildProcess | null = null
+    let again = false
+    let stopped = false
+    const run = (): void => {
+        if (stopped || !existsSync(join(root, 'main.ts'))) return
+        if (child !== null) {
+            again = true
+            return
+        }
+        let errors = ''
+        const current = spawn(process.execPath, [join(root, 'main.ts'), 'types'], { cwd: root, stdio: ['ignore', 'ignore', 'pipe'] })
+        child = current
+        current.stderr?.on('data', (chunk: Buffer) => {
+            errors += chunk.toString()
+        })
+        current.on('error', (error) => {
+            errors += error.message
+        })
+        current.on('close', (code) => {
+            child = null
+            if (code !== 0 && !stopped) {
+                logger.warn(`mimar: mimar types failed, so app/generated/routes is not up to date.\n${errors.trim()}`, { timestamp: true })
+            }
+            if (again) {
+                again = false
+                run()
+            }
+        })
+    }
+    return {
+        run,
+        stop(): void {
+            stopped = true
+            child?.kill()
         },
     }
 }

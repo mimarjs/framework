@@ -6,7 +6,8 @@ export interface WireSerializable {
 /**
  * Converts a value to what JSON.stringify will send:
  * - `Temporal.Instant` → ISO 8601 string; `PlainDate` → `YYYY-MM-DD`; other Temporal values → their ISO string
- * - `bigint` → string; `undefined` keys dropped; functions dropped
+ * - `bigint` → string; `Uint8Array` → base64 string; `Float32Array` (a vector column) → array of numbers
+ * - `undefined` keys dropped; functions dropped
  * - objects with `[toWireSymbol]()` or `toJSON()` use it
  * - `Password` is refused, naming where it was
  */

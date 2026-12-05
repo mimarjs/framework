@@ -13,9 +13,16 @@ export interface MimarViteOptions {
     stopWindow?: number;
     /** How long to wait for the new server to answer before reloading anyway. Default 30 000 ms. */
     startTimeout?: number;
+    /**
+     * The files whose change writes `.mimar/routes.ts` again (`mimar types`, run with the application's main.ts), as
+     * globs from the project root. It is also written when the development server starts. `false` turns it off.
+     */
+    types?: readonly string[] | false;
 }
 /** The server's files: a change to one of them restarts the server. */
 export declare const serverFiles: readonly string[];
+/** The files that decide the routes: a change to one of them writes the browser's generated routes again. */
+export declare const routeFiles: readonly string[];
 /**
  * The Vite plugin, beside laravel-vite-plugin in vite.config.ts:
  *

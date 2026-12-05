@@ -56,10 +56,16 @@ export interface ScrollOptions<T> {
     metadata?: (value: T) => ScrollMetadata;
 }
 declare const brand: unique symbol;
-/** The base of every prop kind; `T` is the value the page receives. */
-export declare abstract class InertiaProp<T> {
-    /** Type only: what the page receives. */
-    readonly [brand]: T;
+/**
+ * The base of every prop kind. `T` is the value the page receives; `Absent` is true for the kinds a page's first render
+ * can be without (optional and deferred props), which `PageProps` in mimar/client makes optional.
+ */
+export declare abstract class InertiaProp<T, Absent extends boolean = false> {
+    /** Type only: what the page receives, and whether it can be absent. */
+    readonly [brand]: {
+        readonly value: T;
+        readonly absent: Absent;
+    };
 }
 /** Sent with every response, even a partial reload that leaves it out. */
 export declare class AlwaysProp<T> extends InertiaProp<T> {
@@ -67,7 +73,7 @@ export declare class AlwaysProp<T> extends InertiaProp<T> {
     constructor(value: T | Lazy<T>);
 }
 /** Sent only when a partial reload asks for it by name. */
-export declare class OptionalProp<T> extends InertiaProp<T> {
+export declare class OptionalProp<T> extends InertiaProp<T, true> {
     readonly load: Lazy<T>;
     readonly onceSettings: OnceSettings | null;
     constructor(load: Lazy<T>, onceSettings?: OnceSettings | null);
@@ -75,7 +81,7 @@ export declare class OptionalProp<T> extends InertiaProp<T> {
     once(options?: OnceOptions): OptionalProp<T>;
 }
 /** Left out of the first response and fetched by the client right after, with the other props of its group. */
-export declare class DeferProp<T> extends InertiaProp<T> {
+export declare class DeferProp<T> extends InertiaProp<T, true> {
     #private;
     readonly load: Lazy<T>;
     readonly group: string;
@@ -111,8 +117,11 @@ export declare class OnceProp<T> extends InertiaProp<T> {
     readonly onceSettings: OnceSettings;
     constructor(load: Lazy<T>, settings: OnceSettings);
 }
-/** A page of a list for `<InfiniteScroll>`: its items are appended (or prepended) as the visitor scrolls. */
-export declare class ScrollProp<T> extends InertiaProp<T> {
+/**
+ * A page of a list for `<InfiniteScroll>`: its items are appended (or prepended) as the visitor scrolls. `Deferred` is
+ * true once `.defer()` leaves it out of the first render.
+ */
+export declare class ScrollProp<T, Deferred extends boolean = false> extends InertiaProp<T, Deferred> {
     readonly value: T | Lazy<T>;
     readonly wrapper: string;
     readonly matchOn: readonly string[];
@@ -121,7 +130,7 @@ export declare class ScrollProp<T> extends InertiaProp<T> {
     readonly deferGroup: string | null;
     constructor(value: T | Lazy<T>, options: ScrollOptions<T>, deferGroup?: string | null);
     /** Loads the first page after the page itself, with the deferred props of `group`. */
-    defer(group?: string): ScrollProp<T>;
+    defer(group?: string): ScrollProp<T, true>;
 }
 export declare function mergeSettings(mode: MergeSettings['mode'], options: MergeOptions): MergeSettings;
 export declare function onceSettings(options: OnceOptions): OnceSettings;

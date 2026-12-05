@@ -218,7 +218,7 @@ export function userOrFail(): AuthUser {
 }
 
 /** Where the guest was going when they were sent to sign in, else `fallback`'s route. */
-function redirectIntended<H extends Handler<any>>(fallback: H, ...args: RouteArgs<H>): HttpResponse {
+function redirectIntended<H extends Handler<any>>(fallback: H, ...args: RouteArgs<H>): HttpResponse<null> {
     const intended = sessionSlot.get()?.pull<string>(intendedKey)
     if (typeof intended === 'string' && intended.startsWith('/') && !intended.startsWith('//')) return redirect(intended)
     return redirect(route(fallback, ...args))

@@ -20,7 +20,8 @@ class PasswordFound extends Error {}
 /**
  * Converts a value to what JSON.stringify will send:
  * - `Temporal.Instant` → ISO 8601 string; `PlainDate` → `YYYY-MM-DD`; other Temporal values → their ISO string
- * - `bigint` → string; `undefined` keys dropped; functions dropped
+ * - `bigint` → string; `Uint8Array` → base64 string; `Float32Array` (a vector column) → array of numbers
+ * - `undefined` keys dropped; functions dropped
  * - objects with `[toWireSymbol]()` or `toJSON()` use it
  * - `Password` is refused, naming where it was
  */
@@ -49,6 +50,7 @@ function walk(value: unknown): unknown {
     }
     if (isTemporal(value)) return (value as Temporal.Instant).toString()
     if (value instanceof Uint8Array) return Buffer.from(value).toString('base64')
+    if (value instanceof Float32Array) return walk(Array.from(value))
     if (value instanceof Map) return walk(Object.fromEntries(value))
     if (value instanceof Set) return walk([...value])
     if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return walk((value as { toJSON(): unknown }).toJSON())
@@ -83,7 +85,7 @@ function locate(value: unknown, path: string): string | undefined {
     if (toWireSymbol in value && typeof (value as WireSerializable)[toWireSymbol] === 'function') {
         return locate((value as WireSerializable)[toWireSymbol](), path)
     }
-    if (isTemporal(value) || value instanceof Uint8Array) return undefined
+    if (isTemporal(value) || value instanceof Uint8Array || value instanceof Float32Array) return undefined
     if (value instanceof Map) return locate(Object.fromEntries(value), path)
     if (value instanceof Set) return locate([...value], path)
     if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return locate((value as { toJSON(): unknown }).toJSON(), path)

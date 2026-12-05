@@ -372,6 +372,26 @@
             "from": "inertia",
             "to": "vite",
             "why": "the root view loads the assets, and the asset version is the build manifest hash"
+        },
+        {
+            "from": "client",
+            "to": "http",
+            "why": "page and wire types are read from requests, responses and uploads (types only)"
+        },
+        {
+            "from": "client",
+            "to": "inertia",
+            "why": "page props are typed from inertia.render() and the prop kinds (types only)"
+        },
+        {
+            "from": "client",
+            "to": "routing",
+            "why": "browser links take the same arguments as route() (types only)"
+        },
+        {
+            "from": "client",
+            "to": "validation",
+            "why": "form types are read from inputs (types only)"
         }
     ],
     "forbidden": [
@@ -397,5 +417,6 @@
         }
     ],
     "foundationImporters": ["testing"],
-    "mutableStateAllowed": ["scope/scope.ts"]
+    "mutableStateAllowed": ["scope/scope.ts"],
+    "browserSafe": ["client"]
 }

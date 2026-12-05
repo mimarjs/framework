@@ -1,7 +1,10 @@
 import type { CookieOptions } from '../http/index.ts';
 import { HttpResponse } from '../http/index.ts';
 import type { JsonValue } from '../support/index.ts';
-export declare class InertiaResponse<Component extends string = string, Props extends object = object> extends HttpResponse {
+export declare class InertiaResponse<Component extends string = string, Props extends object = object> extends HttpResponse<{
+    readonly component: Component;
+    readonly props: Props;
+}> {
     #private;
     /** The page component, as the client resolves it: `Posts/Show`. */
     readonly component: Component;

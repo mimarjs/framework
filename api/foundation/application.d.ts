@@ -99,6 +99,8 @@ export declare class Application implements ScopeApplication, Services {
     modelSource(model: RuntimeModel): string | undefined;
     /** The application's models folder, relative to its root, or false when discovery of models is off. */
     get modelsFolder(): string | false;
+    /** The application's handlers folder, relative to its root, or false when discovery of handlers is off. */
+    get handlersFolder(): string | false;
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
     get migrationsFolder(): string | false;
     /** The migrations of the application and its packages, in the order they run. Found at boot; imported only to run. */

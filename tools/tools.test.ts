@@ -68,6 +68,31 @@ describe('check-layers', () => {
         assert.match(checkLayers(root)[0]!, /an index\.ts holds only re-exports\. Move `export const helper = 1`/)
     })
 
+    test('a browser-safe module imports other modules with import type only', () => {
+        const root = makeRepository({
+            'src/client/routes.ts': [
+                "import type { Handler } from '../http/index.ts'",
+                "import type * as http from '../http/index.ts'",
+                "export type { Method } from '../http/index.ts'",
+                "import { build } from './build.ts'",
+                "import { type Request } from '../http/index.ts'",
+                "export { json } from '../http/index.ts'",
+                "import 'busboy'",
+                "const later = () => import('../errors/index.ts')",
+                '// import { not } from "../db/index.ts"',
+                'export const message = \'import x from "../db/index.ts"\'',
+                '',
+            ].join('\n'),
+            'src/client/build.ts': 'export const build = 1\n',
+        })
+        const problems = checkLayers(root).filter((problem) => problem.includes('runs in the browser'))
+        assert.deepEqual(
+            problems.map((problem) => problem.split(':').slice(0, 2).join(':')),
+            ['src/client/routes.ts:5', 'src/client/routes.ts:6', 'src/client/routes.ts:7', 'src/client/routes.ts:8'],
+        )
+        assert.match(problems[0]!, /`client` runs in the browser, so it imports `\.\.\/http\/index\.ts` with `import type` only/)
+    })
+
     test('a test in src/ is a problem: tests live in tests/', () => {
         const root = makeRepository({ 'src/db/pool.test.ts': "import { test } from 'node:test'\n" })
         assert.deepEqual(checkLayers(root), [
@@ -170,6 +195,7 @@ describe('api-snapshot', () => {
             'dist/http/index.d.ts': 'export {};\n',
             'dist/validation/index.d.ts': 'export {};\n',
             'dist/auth/index.d.ts': 'export {};\n',
+            'dist/client/index.d.ts': 'export {};\n',
             'dist/testing/index.d.ts': 'export {};\n',
             'dist/internal/hidden.d.ts': 'export declare const hidden: 1;\n',
         })
@@ -178,7 +204,7 @@ describe('api-snapshot', () => {
 
     test('an up-to-date snapshot passes, and holds only what public entries reach', () => {
         const directory = built()
-        assert.equal(updateSnapshot(directory), 7)
+        assert.equal(updateSnapshot(directory), 8)
         assert.deepEqual(compareSnapshot(directory), [])
         assert.equal(readFileSync(join(directory, 'api', 'db', 'index.d.ts'), 'utf8'), "export { db } from './db.js';\n")
     })

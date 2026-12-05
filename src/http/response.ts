@@ -28,7 +28,18 @@ interface Extras {
     readonly session: readonly SessionIntent[]
 }
 
-export class HttpResponse {
+declare const pageType: unique symbol
+
+/**
+ * A response. Every modifier returns a new one. `Page` is type only: what an Inertia page response renders, and `null`
+ * for every other response. It keeps a handler's `inertia.render()` apart from its redirects in the handler's return
+ * type (TypeScript would otherwise merge a response and its subclass into the response), which is where `PageProps` in
+ * mimar/client reads the page's props.
+ */
+export class HttpResponse<Page = unknown> {
+    /** Type only: the page this response renders; `null` when it is not a page. */
+    declare readonly [pageType]: Page
+
     readonly statusCode: number
     readonly headers: Readonly<Record<string, string>>
     readonly body: ResponseBody
@@ -54,20 +65,20 @@ export class HttpResponse {
         headers?: Readonly<Record<string, string>>
         cookies?: readonly ResponseCookie[]
         session?: readonly SessionIntent[]
-    }): HttpResponse {
-        return new HttpResponse(change.statusCode ?? this.statusCode, change.body ?? this.body, change.headers ?? this.headers, {
+    }): HttpResponse<Page> {
+        return new HttpResponse<Page>(change.statusCode ?? this.statusCode, change.body ?? this.body, change.headers ?? this.headers, {
             cookies: change.cookies ?? this.cookies,
             session: change.session ?? this.session,
         })
     }
 
     /** A copy that sets a cookie. Encrypted by encryptCookies() unless `raw` is set. */
-    cookie(name: string, value: string, options: CookieOptions = {}): HttpResponse {
+    cookie(name: string, value: string, options: CookieOptions = {}): HttpResponse<Page> {
         return this.#copy({ cookies: [...this.cookies.filter((cookie) => cookie.name !== name), { name, value, options }] })
     }
 
     /** A copy that clears a cookie. */
-    withoutCookie(name: string, options: Pick<CookieOptions, 'path' | 'domain'> = {}): HttpResponse {
+    withoutCookie(name: string, options: Pick<CookieOptions, 'path' | 'domain'> = {}): HttpResponse<Page> {
         return this.#copy({
             cookies: [
                 ...this.cookies.filter((cookie) => cookie.name !== name),
@@ -77,12 +88,12 @@ export class HttpResponse {
     }
 
     /** Flashes a value to the session for the next request: `redirect('/').with('status', 'Saved.')`. */
-    with(key: string, value: JsonValue): HttpResponse {
+    with(key: string, value: JsonValue): HttpResponse<Page> {
         return this.#copy({ session: [...this.session, { kind: 'flash', key, value }] })
     }
 
     /** Flashes validation errors for the next request (the form shows them). */
-    withErrors(errors: Readonly<Record<string, string | readonly string[]>>, bag = 'default'): HttpResponse {
+    withErrors(errors: Readonly<Record<string, string | readonly string[]>>, bag = 'default'): HttpResponse<Page> {
         const normalized = Object.fromEntries(
             Object.entries(errors).map(([field, list]) => [field, typeof list === 'string' ? [list] : [...list]]),
         )
@@ -90,17 +101,17 @@ export class HttpResponse {
     }
 
     /** Flashes the request's input for the next request (the form refills itself). Password fields are never flashed. */
-    withInput(except: readonly string[] = []): HttpResponse {
+    withInput(except: readonly string[] = []): HttpResponse<Page> {
         return this.#copy({ session: [...this.session, { kind: 'input', except }] })
     }
 
     /** A copy with another status. */
-    status(code: number): HttpResponse {
+    status(code: number): HttpResponse<Page> {
         return this.#copy({ statusCode: code })
     }
 
     /** A copy with a header set (names are case-insensitive). */
-    header(name: string, value: string): HttpResponse {
+    header(name: string, value: string): HttpResponse<Page> {
         if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) {
             throw new MimarError(
                 'E_INVALID_HEADER',
@@ -111,7 +122,7 @@ export class HttpResponse {
     }
 
     /** A copy with several headers set, in one step. */
-    withHeaders(headers: Readonly<Record<string, string>>): HttpResponse {
+    withHeaders(headers: Readonly<Record<string, string>>): HttpResponse<Page> {
         const merged: Record<string, string> = { ...this.headers }
         for (const [name, value] of Object.entries(headers)) {
             if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) {
@@ -126,13 +137,13 @@ export class HttpResponse {
     }
 
     /** A copy without a header. */
-    withoutHeader(name: string): HttpResponse {
+    withoutHeader(name: string): HttpResponse<Page> {
         const { [name.toLowerCase()]: _removed, ...rest } = this.headers
         return this.#copy({ headers: rest })
     }
 
     /** For a redirect: a copy with query parameters added to the target. */
-    withQuery(query: Readonly<Record<string, string | number | boolean>>): HttpResponse {
+    withQuery(query: Readonly<Record<string, string | number | boolean>>): HttpResponse<Page> {
         const location = this.headers.location
         if (location === undefined) throw new MimarError('E_NOT_A_REDIRECT', 'withQuery() applies to redirects only.')
         const target = new URL(location, 'http://placeholder')
@@ -141,7 +152,7 @@ export class HttpResponse {
     }
 
     /** For a redirect: a copy with a fragment on the target. */
-    withFragment(fragment: string): HttpResponse {
+    withFragment(fragment: string): HttpResponse<Page> {
         const location = this.headers.location
         if (location === undefined) throw new MimarError('E_NOT_A_REDIRECT', 'withFragment() applies to redirects only.')
         return this.header('location', `${location.split('#')[0]}#${fragment.replace(/^#/, '')}`)
@@ -149,31 +160,31 @@ export class HttpResponse {
 }
 
 /** A JSON response. The data goes through the wire rules (`toWire`) when it is sent. */
-export function json(data: unknown, status = 200): HttpResponse {
+export function json(data: unknown, status = 200): HttpResponse<null> {
     return new HttpResponse(status, { kind: 'json', value: data }, { 'content-type': 'application/json; charset=utf-8' })
 }
 
 /** 201 Created, with an optional Location. */
-export function created(data?: unknown, location?: string): HttpResponse {
-    const response = data === undefined ? new HttpResponse(201, { kind: 'empty' }) : json(data, 201)
+export function created(data?: unknown, location?: string): HttpResponse<null> {
+    const response = data === undefined ? new HttpResponse<null>(201, { kind: 'empty' }) : json(data, 201)
     return location === undefined ? response : response.header('location', location)
 }
 
-export function noContent(): HttpResponse {
+export function noContent(): HttpResponse<null> {
     return new HttpResponse(204, { kind: 'empty' })
 }
 
-export function text(body: string, status = 200): HttpResponse {
+export function text(body: string, status = 200): HttpResponse<null> {
     return new HttpResponse(status, { kind: 'text', text: body }, { 'content-type': 'text/plain; charset=utf-8' })
 }
 
 /** Renders a view (a function returning markup) as an HTML response: `view(posts.index, posts)`. */
-export function view<A extends unknown[]>(render: (...args: A) => { toString(): string }, ...args: A): HttpResponse {
+export function view<A extends unknown[]>(render: (...args: A) => { toString(): string }, ...args: A): HttpResponse<null> {
     return html(render(...args))
 }
 
 /** An HTML response. Build the markup with the `html` view helper, which escapes values. */
-export function html(body: string | { toString(): string }, status = 200): HttpResponse {
+export function html(body: string | { toString(): string }, status = 200): HttpResponse<null> {
     return new HttpResponse(status, { kind: 'text', text: String(body) }, { 'content-type': 'text/html; charset=utf-8' })
 }
 
@@ -188,7 +199,7 @@ function sameOriginTarget(to: string): void {
     )
 }
 
-function redirectTo(to: string, status: number): HttpResponse {
+function redirectTo(to: string, status: number): HttpResponse<null> {
     if (![301, 302, 303, 307, 308].includes(status)) {
         throw new MimarError('E_INVALID_STATUS', `A redirect status is 301, 302, 303, 307 or 308, not ${status}.`)
     }
@@ -197,9 +208,9 @@ function redirectTo(to: string, status: number): HttpResponse {
 
 /** A redirect to a path on this site: 302, or 303 after a non-GET request so the browser follows with GET. */
 export const redirect: {
-    (to: string, status?: number): HttpResponse
+    (to: string, status?: number): HttpResponse<null>
     /** A redirect to another site, on purpose. */
-    away(to: string, status?: number): HttpResponse
+    away(to: string, status?: number): HttpResponse<null>
 } = Object.assign(
     (to: string, status?: number) => {
         sameOriginTarget(to)
@@ -213,7 +224,7 @@ export const redirect: {
  * A redirect to the previous page: the Referer when it is on this site, else the last page the session remembers, else
  * `fallback`, else `/`.
  */
-export function back(fallback = '/'): HttpResponse {
+export function back(fallback = '/'): HttpResponse<null> {
     const request = requestSlot.get()
     const referer = request?.header('referer')
     if (request !== undefined && referer && URL.canParse(referer)) {
@@ -229,12 +240,12 @@ export function back(fallback = '/'): HttpResponse {
 export function stream(
     produce: (write: (chunk: string | Uint8Array) => Promise<void>, signal: AbortSignal) => Promise<void>,
     headers: Readonly<Record<string, string>> = { 'content-type': 'application/octet-stream' },
-): HttpResponse {
+): HttpResponse<null> {
     return new HttpResponse(200, { kind: 'stream', produce }, headers)
 }
 
 /** Newline-delimited JSON from an async iterable. */
-export function streamJson(items: AsyncIterable<unknown>): HttpResponse {
+export function streamJson(items: AsyncIterable<unknown>): HttpResponse<null> {
     return stream(
         async (write) => {
             const { toWire } = await import('./wire.ts')
@@ -252,7 +263,7 @@ export interface ServerEvent {
 }
 
 /** Server-sent events from an async iterable. Ends when the iterable ends or the client leaves. */
-export function events(source: AsyncIterable<ServerEvent>): HttpResponse {
+export function events(source: AsyncIterable<ServerEvent>): HttpResponse<null> {
     return stream(
         async (write, signal) => {
             for await (const event of source) {
@@ -271,17 +282,17 @@ export function events(source: AsyncIterable<ServerEvent>): HttpResponse {
 }
 
 /** Sends a file inline. The content type comes from the extension. */
-export function file(path: string): HttpResponse {
+export function file(path: string): HttpResponse<null> {
     return new HttpResponse(200, { kind: 'file', path, downloadName: null })
 }
 
 /** Sends a file as a download, named `name` (default: the file's own name). */
-export function download(path: string, name?: string): HttpResponse {
+export function download(path: string, name?: string): HttpResponse<null> {
     return new HttpResponse(200, { kind: 'file', path, downloadName: name ?? path.split(/[\\/]/).pop() ?? 'download' })
 }
 
 /** Wraps a web-standard Response (from a mounted handler). */
-export function fromWebResponse(response: Response): HttpResponse {
+export function fromWebResponse(response: Response): HttpResponse<null> {
     const headers: Record<string, string> = {}
     response.headers.forEach((value, name) => {
         headers[name] = value

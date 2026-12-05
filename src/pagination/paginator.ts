@@ -235,7 +235,23 @@ export class Paginator<T> implements Iterable<T> {
         return this.data[Symbol.iterator]()
     }
 
-    toJSON(): Record<string, unknown> {
+    /** What the client receives: the rows and the page's links, typed for `Wire` in mimar/client. */
+    toJSON(): Pick<
+        Paginator<T>,
+        | 'data'
+        | 'currentPage'
+        | 'perPage'
+        | 'total'
+        | 'lastPage'
+        | 'from'
+        | 'to'
+        | 'path'
+        | 'firstPageUrl'
+        | 'lastPageUrl'
+        | 'nextPageUrl'
+        | 'prevPageUrl'
+        | 'links'
+    > {
         return {
             data: this.data,
             currentPage: this.currentPage,
@@ -328,7 +344,11 @@ export class SimplePaginator<T> implements Iterable<T> {
         return this.data[Symbol.iterator]()
     }
 
-    toJSON(): Record<string, unknown> {
+    /** What the client receives: the rows and the page's links, typed for `Wire` in mimar/client. */
+    toJSON(): Pick<
+        SimplePaginator<T>,
+        'data' | 'currentPage' | 'perPage' | 'from' | 'to' | 'path' | 'firstPageUrl' | 'nextPageUrl' | 'prevPageUrl' | 'links'
+    > {
         return {
             data: this.data,
             currentPage: this.currentPage,
@@ -510,7 +530,8 @@ export class CursorPaginator<T> implements Iterable<T> {
         return this.data[Symbol.iterator]()
     }
 
-    toJSON(): Record<string, unknown> {
+    /** What the client receives: the rows and the page's links, typed for `Wire` in mimar/client. */
+    toJSON(): Pick<CursorPaginator<T>, 'data' | 'perPage' | 'path' | 'nextCursor' | 'prevCursor' | 'nextPageUrl' | 'prevPageUrl'> {
         return {
             data: this.data,
             perPage: this.perPage,

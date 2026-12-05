@@ -67,10 +67,13 @@ export interface ScrollOptions<T> {
 
 const brand = Symbol('mimar.inertia.prop')
 
-/** The base of every prop kind; `T` is the value the page receives. */
-export abstract class InertiaProp<T> {
-    /** Type only: what the page receives. */
-    declare readonly [brand]: T
+/**
+ * The base of every prop kind. `T` is the value the page receives; `Absent` is true for the kinds a page's first render
+ * can be without (optional and deferred props), which `PageProps` in mimar/client makes optional.
+ */
+export abstract class InertiaProp<T, Absent extends boolean = false> {
+    /** Type only: what the page receives, and whether it can be absent. */
+    declare readonly [brand]: { readonly value: T; readonly absent: Absent }
 }
 
 /** Sent with every response, even a partial reload that leaves it out. */
@@ -84,7 +87,7 @@ export class AlwaysProp<T> extends InertiaProp<T> {
 }
 
 /** Sent only when a partial reload asks for it by name. */
-export class OptionalProp<T> extends InertiaProp<T> {
+export class OptionalProp<T> extends InertiaProp<T, true> {
     readonly load: Lazy<T>
     readonly onceSettings: OnceSettings | null
 
@@ -101,7 +104,7 @@ export class OptionalProp<T> extends InertiaProp<T> {
 }
 
 /** Left out of the first response and fetched by the client right after, with the other props of its group. */
-export class DeferProp<T> extends InertiaProp<T> {
+export class DeferProp<T> extends InertiaProp<T, true> {
     readonly load: Lazy<T>
     readonly group: string
     /** When loading it fails, the page goes on without it and the error is reported. */
@@ -179,8 +182,11 @@ export class OnceProp<T> extends InertiaProp<T> {
     }
 }
 
-/** A page of a list for `<InfiniteScroll>`: its items are appended (or prepended) as the visitor scrolls. */
-export class ScrollProp<T> extends InertiaProp<T> {
+/**
+ * A page of a list for `<InfiniteScroll>`: its items are appended (or prepended) as the visitor scrolls. `Deferred` is
+ * true once `.defer()` leaves it out of the first render.
+ */
+export class ScrollProp<T, Deferred extends boolean = false> extends InertiaProp<T, Deferred> {
     readonly value: T | Lazy<T>
     readonly wrapper: string
     readonly matchOn: readonly string[]
@@ -198,8 +204,8 @@ export class ScrollProp<T> extends InertiaProp<T> {
     }
 
     /** Loads the first page after the page itself, with the deferred props of `group`. */
-    defer(group = 'default'): ScrollProp<T> {
-        return new ScrollProp(
+    defer(group = 'default'): ScrollProp<T, true> {
+        return new ScrollProp<T, true>(
             this.value,
             { wrapper: this.wrapper, matchOn: this.matchOn, ...(this.metadata === null ? {} : { metadata: this.metadata }) },
             group,

@@ -297,6 +297,11 @@ export class Application implements ScopeApplication, Services {
         return this.#setup.discovery.models
     }
 
+    /** The application's handlers folder, relative to its root, or false when discovery of handlers is off. */
+    get handlersFolder(): string | false {
+        return this.#setup.discovery.handlers
+    }
+
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
     get migrationsFolder(): string | false {
         return this.#setup.discovery.migrations

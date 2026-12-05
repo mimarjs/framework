@@ -112,6 +112,13 @@ export class RouteTable implements RouteMatcher {
             }))
     }
 
+    /** The routes `route()` can link to, in the order they were registered: what `mimar types` writes for the browser. */
+    linkable(): readonly { readonly methods: readonly Method[]; readonly path: string; readonly handler: Handler<never> }[] {
+        return this.#definitions
+            .filter((definition) => definition.linkable)
+            .map((definition) => ({ methods: definition.methods, path: definition.path, handler: definition.handler }))
+    }
+
     /** The route `handler` is registered on, for URL generation. */
     routeOf(handler: Handler<any>, helper: string): RouteDefinition {
         const routes = this.#byHandler.get(handler)

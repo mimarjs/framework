@@ -82,6 +82,9 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly json: import("../console/command.ts").Flag<boolean>;
     readonly middleware: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly check: import("../console/command.ts").Flag<boolean>;
+    readonly verbose: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly show: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {

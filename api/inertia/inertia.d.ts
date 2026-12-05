@@ -130,7 +130,7 @@ export declare const inertia: Readonly<{
      * A full page load of `url`: another site, or a page the Inertia client cannot show. Inertia visits get a 409 that
      * tells the client to go there; other requests a redirect.
      */
-    location(url: string): HttpResponse;
+    location(url: string): HttpResponse<null>;
     /** Data for the next page the client shows, as `page.flash`, after a redirect too: `inertia.flash({ toast: 'Saved.' })`. */
     flash(key: string | Readonly<Record<string, JsonValue>>, value?: JsonValue): void;
     /** Encrypts this page's entry in the browser history (INERTIA_ENCRYPT_HISTORY does it for every page). */

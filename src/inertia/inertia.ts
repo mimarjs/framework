@@ -525,8 +525,8 @@ export const inertia = Object.freeze({
      * A full page load of `url`: another site, or a page the Inertia client cannot show. Inertia visits get a 409 that
      * tells the client to go there; other requests a redirect.
      */
-    location(url: string): HttpResponse {
-        if (requestSlot.get()?.isInertia()) return new HttpResponse(409, { kind: 'empty' }, { 'x-inertia-location': url })
+    location(url: string): HttpResponse<null> {
+        if (requestSlot.get()?.isInertia()) return new HttpResponse<null>(409, { kind: 'empty' }, { 'x-inertia-location': url })
         return redirect.away(url)
     },
 

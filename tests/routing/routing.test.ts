@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { describe, test } from 'node:test'
 import { Container } from '../../src/container/index.ts'
 import { Encrypter } from '../../src/crypt/index.ts'
-import { type HttpRequest, json, requestSlot } from '../../src/http/index.ts'
+import { type HttpRequest, json, type Middleware, requestSlot } from '../../src/http/index.ts'
 import { openScope } from '../../src/scope/index.ts'
 import { TestClock } from '../../src/time/index.ts'
 import { parsePath } from '../../src/routing/paths.ts'
@@ -127,7 +127,7 @@ describe('matching', () => {
     })
 
     test('groups add prefixes, middleware, constraints and limits', () => {
-        const auth = async (request: HttpRequest, next: (request: HttpRequest) => Promise<ReturnType<typeof json>>) => next(request)
+        const auth: Middleware = async (request, next) => next(request)
         const table = compile(
             (route) =>
                 route.group({ prefix: '/admin', middleware: [auth], limits: { body: '10mb' }, timeout: '5s' }, (admin) => {

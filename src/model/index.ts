@@ -74,6 +74,7 @@ export type {
     AnyModel,
     ColumnName,
     Expression,
+    HidesColumns,
     JsonPath,
     Loaded,
     LoadedRelations,

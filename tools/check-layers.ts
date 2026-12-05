@@ -9,6 +9,8 @@
 //   7. No module-level mutable state (`let`, `var`, or a module-level Map/Set) outside the allowed files.
 //   8. `Date.now()` and `new Date()` only in src/time; `process.env` only in src/env.
 //   9. No tests in src/: they live in tests/<module>/, so src/ holds only what the package ships.
+//  10. A browser-safe module (browserSafe) imports other modules and packages with `import type` only, so its built
+//      code loads nothing from the server.
 import { readFileSync } from 'node:fs'
 import { dirname, join, normalize, relative, sep } from 'node:path'
 import { type LayerConfig, readJson, readLayers, report, repositoryRoot, walk } from './lib.ts'
@@ -107,6 +109,30 @@ export function findImports(source: string): Import[] {
     return found.sort((a, b) => a.line - b.line)
 }
 
+/**
+ * The imports of a browser-safe file that load code at run time: anything but `import type` and `export type` from
+ * outside its own module. `import { type X }` counts, since the module is still loaded for it.
+ */
+function valueImports(source: string, file: string, src: string, own: string): Import[] {
+    const found: Import[] = []
+    const code = codePositions(source)
+    const statements =
+        /\bimport\s+(type\s+)?(?:[\w$*\s{},]+?\s*from\s*)?['"]([^'"]+)['"]|\bexport\s+(type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s*from\s*['"]([^'"]+)['"]|\bimport\(\s*['"]([^'"]+)['"]\s*\)/g
+    for (const match of source.matchAll(statements)) {
+        if (code[match.index] !== 1) continue
+        if (match[1] !== undefined || match[3] !== undefined) continue // import type, export type
+        const specifier = match[2] ?? match[4] ?? match[5]!
+        if (specifier.startsWith('.')) {
+            const target = relative(src, normalize(join(dirname(join(src, file)), specifier)))
+                .split(sep)
+                .join('/')
+            if (moduleOf(target) === own) continue
+        }
+        found.push({ specifier, line: source.slice(0, match.index).split('\n').length })
+    }
+    return found
+}
+
 /** Strips comments and string contents well enough to look at the statements of a file. */
 function withoutComments(source: string): string {
     return source.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' ')).replace(/(^|[^:])\/\/.*$/gm, '$1')
@@ -182,6 +208,14 @@ export function checkLayers(root: string): string[] {
                     problems.push(`${where}:${index + 1}: only src/env reads process.env. Read configuration through config() or an Env.`)
                 }
             })
+
+        if (own !== null && config.browserSafe.includes(own)) {
+            for (const { specifier, line } of valueImports(source, file, src, own)) {
+                problems.push(
+                    `${where}:${line}: \`${own}\` runs in the browser, so it imports \`${specifier}\` with \`import type\` only. Move the code it needs into the module.`,
+                )
+            }
+        }
 
         for (const { specifier, line } of findImports(source)) {
             const at = `${where}:${line}`

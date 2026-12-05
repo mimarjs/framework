@@ -14,7 +14,7 @@ export type RouteArgs<H> = {} extends ParamsOf<H> ? [params?: RouteParams<Params
 /** The path of the route `handler` is registered on: `route(posts.show, { post })` → `/posts/42`. */
 export declare function route<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): string;
 /** A redirect to `handler`'s route: 303 after a non-GET request, else 302. */
-export declare function redirectRoute<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): HttpResponse;
+export declare function redirectRoute<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): HttpResponse<null>;
 /** An absolute URL to `handler`'s route with a signature, for links that must not be changed (unsubscribe links). */
 export declare function signedRoute<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): string;
 /** Like `signedRoute`, valid for `lifetime` from now. */

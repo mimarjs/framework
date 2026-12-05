@@ -51,7 +51,7 @@ export declare function updatePassword(user: object, password: Password): Promis
 declare function user(): AuthUser | null;
 export declare function userOrFail(): AuthUser;
 /** Where the guest was going when they were sent to sign in, else `fallback`'s route. */
-declare function redirectIntended<H extends Handler<any>>(fallback: H, ...args: RouteArgs<H>): HttpResponse;
+declare function redirectIntended<H extends Handler<any>>(fallback: H, ...args: RouteArgs<H>): HttpResponse<null>;
 /** Runs `work` with `user` signed in: for jobs, commands and tests, where no request carries a session. */
 declare function actingAs<T>(user: object | null, work: () => T): T;
 /** The signed-in user, and signing in and out. */

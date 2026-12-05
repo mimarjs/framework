@@ -14,16 +14,21 @@ export const layers = {
         http: { layer: 4, subpath: './http' },
         validation: { layer: 4, subpath: './validation' },
         auth: { layer: 4, subpath: './auth' },
+        client: { layer: 4, subpath: './client' },
         foundation: { layer: 6 },
         testing: { layer: 6, subpath: './testing' },
     },
-    sameLayer: [{ from: 'testing', to: 'foundation', why: 'test' }],
+    sameLayer: [
+        { from: 'testing', to: 'foundation', why: 'test' },
+        { from: 'client', to: 'http', why: 'types only' },
+    ],
     forbidden: [
         { from: 'validation', to: 'db', why: 'database rules are contributed by model' },
         { from: 'http', to: 'auth', why: 'auth is middleware' },
     ],
     foundationImporters: ['testing'],
     mutableStateAllowed: ['scope/scope.ts'],
+    browserSafe: ['client'],
 }
 
 function entry(directory: string) {

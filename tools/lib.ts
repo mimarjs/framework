@@ -10,6 +10,8 @@ export interface LayerConfig {
     forbidden: { from: string; to: string; why: string }[]
     foundationImporters: string[]
     mutableStateAllowed: string[]
+    /** Modules that browser code imports: they import other modules and packages with `import type` only. */
+    browserSafe: string[]
 }
 
 /** The repository root: `--root <dir>` when given (the tools' own tests use it), else the parent of this folder. */
