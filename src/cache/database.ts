@@ -6,7 +6,7 @@
 // Expiry times are epoch milliseconds read from the application's clock.
 import { createHash } from 'node:crypto'
 import { ConfigRepository } from '../config/index.ts'
-import { type DatabaseConnection, QueryError } from '../db/index.ts'
+import type { DatabaseConnection } from '../db/index.ts'
 import type { Blueprint } from '../schema/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Clock } from '../support/index.ts'
@@ -84,7 +84,9 @@ export class DatabaseCacheStore implements CacheStore {
             try {
                 return await connection.outsideTransaction(() => work(connection))
             } catch (error) {
-                const retry = error instanceof QueryError && (error.kind === 'deadlock' || error.kind === 'serialization')
+                // A QueryError, known by its kind: the cache is loaded without the database layer, so it does not import the class.
+                const kind = (error as { kind?: unknown } | null)?.kind
+                const retry = kind === 'deadlock' || kind === 'serialization'
                 if (!retry || attempt >= 3) throw error
             }
         }
