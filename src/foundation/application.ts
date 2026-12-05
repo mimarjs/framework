@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type AuthMailer, AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
-import { CacheManager, type CacheStoreFactory } from '../cache/index.ts'
+import { type Cache, CacheManager, type CacheStoreFactory } from '../cache/index.ts'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
@@ -25,6 +25,7 @@ import {
     MiddlewareConfig,
     maintenance,
     RateLimiter,
+    CacheRateLimitStore,
     securityHeaders,
     spoofMethod,
     statusText,
@@ -231,6 +232,15 @@ export class Application implements ScopeApplication, Services {
             'E_NOT_BOOTED',
             `app.${member} needs a booted application. Call await app.boot() first (app.run() and the test harness do).`,
         )
+    }
+
+    /**
+     * Where rate limits and password reset tokens are kept: the default cache store, or `memory` when that is `null`,
+     * which turns caching off and must not turn off limits and reset links with it.
+     */
+    #stateCache(): Cache {
+        const caches = this.resolve(CacheManager)
+        return caches.config.store === 'null' && !this.#cacheStores.has('null') ? caches.store('memory') : caches.default()
     }
 
     get config(): Frozen<Config> {
@@ -471,7 +481,11 @@ export class Application implements ScopeApplication, Services {
         container.singleton(Hasher, () => new Hasher(config.hash.cost), { internal: true })
         const fakerSeed = env.string('FAKER_SEED')
         container.singleton(Faker, () => new Faker(fakerSeed), { internal: true })
-        container.singleton(RateLimiter, () => new RateLimiter({ clock: this.#clock }), { internal: true })
+        container.singleton(
+            RateLimiter,
+            () => new RateLimiter({ clock: this.#clock, store: new CacheRateLimitStore(() => this.#stateCache()) }),
+            { internal: true },
+        )
         container.singleton(
             Vite,
             () =>
@@ -543,6 +557,7 @@ export class Application implements ScopeApplication, Services {
                         const manager = app.resolve(DatabaseManager)
                         return manager.connection(name ?? manager.defaultName)
                     },
+                    redis: () => app.resolve(RedisManager),
                 }),
             { internal: true },
         )
@@ -616,6 +631,7 @@ export class Application implements ScopeApplication, Services {
                 config: config.auth,
                 session: config.session,
                 clock: this.#clock,
+                cache: () => this.#stateCache(),
                 appUrl: config.app.url,
                 mail: (async (kind: 'reset' | 'verify', user: object, data: object) => {
                     const mailable = (
@@ -852,7 +868,7 @@ export class Application implements ScopeApplication, Services {
         if (!SessionManager.knows(config.session.driver, this.#sessionDrivers)) {
             problem(
                 'E_UNKNOWN_DRIVER',
-                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().`,
+                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file, memory or redis, or register one with app.session().extend().`,
             )
         }
         if (!MailManager.knows(config.mail.mailer, this.#mailTransports)) {
@@ -883,6 +899,26 @@ export class Application implements ScopeApplication, Services {
                 'E_DATABASE_CONFIG',
                 `SESSION_CONNECTION is "${sessionConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
             )
+        }
+        if (config.session.driver === 'redis' && !this.#sessionDrivers.has('redis')) {
+            if (!this.resolve(RedisManager).installed()) {
+                problem(
+                    'E_MISSING_DRIVER_PACKAGE',
+                    'SESSION_DRIVER is "redis", which needs the "redis" package. Install it: npm install redis',
+                    {
+                        fix: 'npm install redis',
+                    },
+                )
+            }
+            const names = Object.keys(config.redis.connections).join(', ')
+            if (config.redis.connections[sessionConnection ?? 'default'] === undefined) {
+                problem(
+                    'E_UNKNOWN_REDIS_CONNECTION',
+                    sessionConnection === null
+                        ? `The redis session driver uses the Redis connection "default", which is not configured. Set SESSION_CONNECTION to one of: ${names}.`
+                        : `SESSION_CONNECTION is "${sessionConnection}", which is not a Redis connection. Use one of: ${names}.`,
+                )
+            }
         }
         if (!CacheManager.knows(config.cache.store, this.#cacheStores)) {
             problem(

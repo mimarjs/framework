@@ -1,13 +1,16 @@
-// Redis against a real server: the connections `redis.connection()` gives, and the `redis` cache store through the
-// conformance suite. Runs when TEST_DATABASES names redis (`pnpm test:db`), against TEST_REDIS_URL (by default CI's
-// Redis service).
+// Redis against a real server: the connections `redis.connection()` gives, the `redis` cache store and session driver
+// through the conformance suites, and rate limits shared by two applications. Runs when TEST_DATABASES names redis
+// (`pnpm test:db`), against TEST_REDIS_URL (by default CI's Redis service).
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { after, before, describe, test } from 'node:test'
-import { cache, RedisCacheStore } from 'mimar/cache'
+import { Cache, type CacheOptions, cache, RedisCacheStore } from 'mimar/cache'
+import { rateLimit } from 'mimar/http'
 import { RedisManager, redis, UnknownRedisConnectionError } from 'mimar/redis'
+import { CacheSessionStore, SessionManager } from 'mimar/session'
 import { createTestApp, type TestApplication } from 'mimar/testing'
-import { testCacheStore } from 'mimar/testing/conformance'
+import { testCacheStore, testSessionDriver } from 'mimar/testing/conformance'
 import { duration } from 'mimar/time'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
@@ -17,18 +20,77 @@ const url = process.env.TEST_REDIS_URL ?? 'redis://127.0.0.1:56379'
 describe('redis', { skip: !databases.has('redis') && 'TEST_DATABASES does not name redis' }, () => {
     let instance: TestApplication
     const unit = <T>(work: () => Promise<T>) => instance.app.scope(work)
+    const env = { LOG_CHANNEL: 'null', REDIS_URL: url, CACHE_STORE: 'redis', CACHE_PREFIX: 'mimar-test-cache:' }
+    /** Sessions on the default connection, under a prefix of the tests' own. */
+    const sessions = (clock: CacheOptions['clock']) =>
+        new Cache({
+            name: 'redis',
+            store: new RedisCacheStore(() => instance.resolve(RedisManager).connection()),
+            prefix: 'mimar-test-session:',
+            clock,
+        })
 
     before(async () => {
-        instance = await createTestApp(fixture, {
-            env: { LOG_CHANNEL: 'null', REDIS_URL: url, CACHE_STORE: 'redis', CACHE_PREFIX: 'mimar-test-cache:' },
-        })
+        instance = await createTestApp(fixture, { env })
     })
     after(async () => {
-        await unit(() => cache.flush())
+        await unit(async () => {
+            await cache.flush()
+            await sessions(instance.clock).flush()
+        })
         await instance.app.close()
     })
 
     testCacheStore('redis', () => new RedisCacheStore(() => instance.resolve(RedisManager).connection('cache')), { clock: 'server' })
+
+    testSessionDriver('redis', (context) => {
+        const store = sessions(context.clock)
+        return new CacheSessionStore({ cache: () => store, clock: context.clock })
+    })
+
+    test('SESSION_DRIVER=redis keeps each session on REDIS_DB under the cookie name, for its lifetime', async () => {
+        const shop = await createTestApp(fixture, {
+            env: { LOG_CHANNEL: 'null', REDIS_URL: url, SESSION_DRIVER: 'redis', APP_NAME: 'Redis Shop' },
+        })
+        try {
+            await shop.app.scope(async () => {
+                const manager = shop.resolve(SessionManager)
+                const { value } = await manager.seed({ cart: [1, 2] })
+                const opened = await manager.open(value)
+                assert.deepEqual(opened.get('cart'), [1, 2])
+                const key = `redis-shop-session:${opened.id()}`
+                const client = redis.connection()
+                const entry = JSON.parse((await client.get(key)) ?? 'null') as { expiresAt: number; data: { cart: number[] } }
+                assert.deepEqual(entry.data.cart, [1, 2])
+                const left = Number(await client.pTTL(key))
+                assert.ok(left > 7_190_000 && left <= 7_200_000, `${left} ms left`)
+                shop.travel('121 minutes')
+                assert.equal((await manager.open(value)).has('cart'), false, "expired by the application's clock")
+                await client.del(key)
+            })
+        } finally {
+            await shop.app.close()
+        }
+    })
+
+    test('two applications on one Redis share a rate limit', async () => {
+        // Two applications, as two processes would be: each has its own Redis client and limiter.
+        const other = await createTestApp(fixture, { env })
+        try {
+            const key = `shared-${randomUUID()}`
+            const limit = { perMinute: 5 }
+            const apps = [instance, other]
+            const attempts = await Promise.all(
+                Array.from({ length: 12 }, (_, index) => apps[index % 2]!.app.scope(() => rateLimit.hit(key, limit))),
+            )
+            assert.equal(attempts.filter((attempt) => attempt.allowed).length, 5)
+            for (const app of apps) assert.equal(await app.app.scope(() => rateLimit.remaining(key, limit)), 0)
+            await other.app.scope(() => rateLimit.clear(key))
+            assert.equal(await unit(() => rateLimit.remaining(key, limit)), 5)
+        } finally {
+            await other.app.close()
+        }
+    })
 
     test('redis.connection() is a node-redis client on REDIS_DB; the cache has its own database', async () => {
         await unit(async () => {

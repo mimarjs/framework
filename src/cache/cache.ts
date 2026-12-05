@@ -468,9 +468,12 @@ export class Lock {
     async block<R>(waitFor: DurationInput, work?: () => R | Promise<R>): Promise<Awaited<R> | true> {
         const limit = ttlOf(waitFor)
         const started = performance.now()
+        // Short waits first, since most locks are held briefly, growing to the poll interval.
+        let delay = 5
         while (!(await this.acquire())) {
             if (performance.now() - started >= limit) throw new LockTimeoutError(this.name, waitFor)
-            await wait(Math.min(pollInterval, Math.max(1, limit - (performance.now() - started))))
+            await wait(Math.min(delay, Math.max(1, limit - (performance.now() - started))))
+            delay = Math.min(delay * 2, pollInterval)
         }
         if (work === undefined) return true
         try {

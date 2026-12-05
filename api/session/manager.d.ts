@@ -3,6 +3,7 @@ import type { Encrypter } from '../crypt/index.ts';
 import type { DatabaseConnection } from '../db/index.ts';
 import { MimarError } from '../errors/index.ts';
 import { type CookieOptions, HttpRequest, HttpResponse } from '../http/index.ts';
+import type { RedisManager } from '../redis/index.ts';
 import type { Clock, Frozen } from '../support/index.ts';
 import { Session, type SessionData } from './session.ts';
 import { type SessionStore } from './stores.ts';
@@ -34,6 +35,8 @@ export declare class SessionManager {
         dontFlash?: () => readonly string[];
         /** The `database` driver's connection by name, or the default connection for null. */
         database?: (name: string | null) => DatabaseConnection;
+        /** The application's Redis connections, for the `redis` driver. */
+        redis?: () => RedisManager;
     });
     /** Fields never flashed back to a form, besides password fields. */
     dontFlash(): readonly string[];

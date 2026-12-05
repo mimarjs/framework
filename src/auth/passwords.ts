@@ -54,7 +54,7 @@ async function check(helper: string, email: unknown, token: unknown): Promise<Us
     if (typeof email !== 'string' || typeof token !== 'string' || email === '' || token === '') return null
     const user = await findUser(guard, email)
     if (user === null) return null
-    return auth.resetTokens.check(user.email as string, token, milliseconds(auth.config.resetExpires)) ? user : null
+    return (await auth.resetTokens.check(user.email as string, token, milliseconds(auth.config.resetExpires))) ? user : null
 }
 
 /**
@@ -77,7 +77,7 @@ async function sendResetLink(email: string, page: Handler<{ token: string }>): P
     const user = await findUser(guard, email)
     if (user === null) return
     const address = user.email as string
-    if (!auth.resetTokens.store(address, token, milliseconds(auth.config.resetExpires))) return
+    if (!(await auth.resetTokens.store(address, token, milliseconds(auth.config.resetExpires)))) return
     const data = { url, token, email: address, name: nameOf(user), minutes: minutesOf(auth.config.resetExpires) }
     // After the response: how long the mail takes must not tell whether an account has the address.
     defer(() => auth.mail('reset', user, data))
@@ -101,10 +101,14 @@ async function reset(input: { readonly email: string; readonly token: string; re
     }
     const user = await check('passwords.reset()', input.email, input.token)
     if (user === null) throw ValidationError.withMessages({ email: invalidToken })
-    // Used up before the password changes, so two requests cannot both use it.
-    currentApplication('passwords.reset()')
-        .resolve(AuthManager)
-        .resetTokens.delete(user.email as string)
+    // Used up before the password changes: of two requests with the token, only the one that removes it goes on.
+    if (
+        !(await currentApplication('passwords.reset()')
+            .resolve(AuthManager)
+            .resetTokens.use(user.email as string))
+    ) {
+        throw ValidationError.withMessages({ email: invalidToken })
+    }
     await updatePassword(user, input.password)
     return user as unknown as AuthUser
 }

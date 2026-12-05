@@ -1,3 +1,4 @@
+import { Cache } from '../cache/index.ts';
 import type { AuthConfig, SessionConfig } from '../config/index.ts';
 import { type Hasher, type PasswordHash } from '../hash/index.ts';
 import type { Handler } from '../http/index.ts';
@@ -61,6 +62,11 @@ export interface AuthManagerOptions {
     readonly session: SessionConfig;
     /** The application's clock, for reset tokens. */
     readonly clock: Clock;
+    /**
+     * The cache that keeps reset tokens: the application passes its default store, or `memory` when that is `null`.
+     * Without one, tokens are kept in this manager's memory.
+     */
+    readonly cache?: () => Cache;
     /** APP_URL: links in mail are built on it, so a forged Host header cannot change where they point. */
     readonly appUrl: string;
     /** Sends the reset and verification mails. */

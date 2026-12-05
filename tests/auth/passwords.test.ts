@@ -140,6 +140,19 @@ describe('password reset', () => {
         })
     })
 
+    test('of two resets with one token at the same moment, one succeeds', async () => {
+        await withApp(async ({ app, sent }) => {
+            const token = await requestLink(app, sent)
+            const answers = await Promise.all([
+                resetWith(app, token, 'ada@example.com', 'first-new-password'),
+                resetWith(browser(app), token, 'ada@example.com', 'second-new-password'),
+            ])
+            assert.deepEqual(answers.map((answer) => answer.status).sort(), [200, 422])
+            const winner = answers[0]!.status === 200 ? 'first-new-password' : 'second-new-password'
+            assert.ok(await signsIn(app, 'ada@example.com', winner))
+        })
+    })
+
     test('a wrong, altered or expired token, or an unknown address, fails with the same message', async () => {
         await withApp(async ({ app, sent }) => {
             const token = await requestLink(app, sent)
@@ -177,6 +190,18 @@ describe('password reset', () => {
             ;(await resetWith(app, first)).assertUnprocessable()
             ;(await resetWith(app, second)).assertOk()
         })
+    })
+
+    test('with CACHE_STORE=null, reset links still work, kept in memory', async () => {
+        await withApp(
+            async ({ app, sent }) => {
+                const token = await requestLink(app, sent)
+                ;(await app.post('/forgot-password', { json: { email: 'ada@example.com' } })).assertOk()
+                sent.assertSentTimes(ResetPasswordMail, 1)
+                ;(await resetWith(app, token)).assertOk()
+            },
+            { env: { CACHE_STORE: 'null' } },
+        )
     })
 
     test('AUTH_RESET_EXPIRES sets how long a link works, and the mail says so', async () => {

@@ -80,7 +80,7 @@ export interface SessionConfig {
     sameSite: 'lax' | 'strict' | 'none'
     /** Where the `file` driver keeps sessions, relative to the application root. */
     files: string
-    /** The connection the `database` driver keeps sessions on; null for the default connection. */
+    /** The connection the `database` driver (a database connection) or the `redis` driver (a Redis connection) keeps sessions on; null for the default one. */
     connection: string | null
     /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
     table: string

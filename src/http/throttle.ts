@@ -1,5 +1,7 @@
-// Rate limiting: a token bucket per key. Buckets live in a RateLimitStore: in memory by default, in the cache store
-// once one is configured (so limits hold across processes).
+// Rate limiting: a token bucket per key. An application keeps its buckets in its default cache store, so limits hold
+// across processes when that store is shared (`file`, `database`, `redis`); a RateLimiter made without a store keeps
+// them in memory.
+import type { Cache } from '../cache/index.ts'
 import { MimarError, HttpError } from '../errors/index.ts'
 import { currentApplication, currentUser } from '../scope/index.ts'
 import type { Clock, DurationInput } from '../support/index.ts'
@@ -48,6 +50,51 @@ export interface BucketState {
 export interface RateLimitStore {
     update<R>(key: string, change: (state: BucketState | null) => { state: BucketState; result: R }, ttl: number): Promise<R>
     forget(key: string): Promise<void>
+}
+
+/**
+ * Buckets in a cache store. An update holds the bucket's cache lock while it reads and writes, so attempts from other
+ * processes are counted one after the other; attempts from this process queue per bucket before they take the lock.
+ */
+export class CacheRateLimitStore implements RateLimitStore {
+    readonly #cache: () => Cache
+    readonly #queues = new Map<string, Promise<unknown>>()
+
+    /** `cache` is called on each update, so the store is chosen on first use. */
+    constructor(cache: () => Cache) {
+        this.#cache = cache
+    }
+
+    update<R>(key: string, change: (state: BucketState | null) => { state: BucketState; result: R }, ttl: number): Promise<R> {
+        const previous = this.#queues.get(key) ?? Promise.resolve()
+        const run = previous.then(
+            () => this.#locked(key, change, ttl),
+            () => this.#locked(key, change, ttl),
+        )
+        this.#queues.set(key, run)
+        void run.then(
+            () => this.#release(key, run),
+            () => this.#release(key, run),
+        )
+        return run
+    }
+
+    async forget(key: string): Promise<void> {
+        await this.#cache().forget(key)
+    }
+
+    #release(key: string, run: Promise<unknown>): void {
+        if (this.#queues.get(key) === run) this.#queues.delete(key)
+    }
+
+    #locked<R>(key: string, change: (state: BucketState | null) => { state: BucketState; result: R }, ttl: number): Promise<R> {
+        const cache = this.#cache()
+        return cache.lock(key, '5s').block('5s', async () => {
+            const { state, result } = change(await cache.get<BucketState>(key))
+            await cache.put(key, state, `${Math.max(1, Math.ceil(ttl))}ms`)
+            return result
+        })
+    }
 }
 
 /** Buckets in this process's memory: limits are per process. */
@@ -125,11 +172,12 @@ export class RateLimiter {
 
     #use(key: string, limit: Limit, cost: number): Promise<Attempt> {
         const { capacity, window } = bucketOf(limit)
-        const now = this.#clock.now().epochMilliseconds
         const rate = capacity / window
         return this.#store.update<Attempt>(
             `ratelimit:${key}`,
             (state) => {
+                // Read once the bucket is this caller's: an update may wait for others first.
+                const now = this.#clock.now().epochMilliseconds
                 const tokens = state === null ? capacity : Math.min(capacity, state.tokens + Math.max(0, now - state.at) * rate)
                 if (tokens >= cost) {
                     const left = tokens - cost
