@@ -32,6 +32,8 @@ jobs:
             - uses: actions/setup-node@v5
               with:
                   node-version: ${{ matrix.node }}
+                  # 26.x is then the newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
             - run: pnpm check
@@ -70,6 +72,8 @@ jobs:
             - uses: actions/setup-node@v5
               with:
                   node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
             # pg_dump refuses a server newer than itself: the schema dump tests need the client of the service's version.
@@ -92,6 +96,8 @@ jobs:
             - uses: actions/setup-node@v5
               with:
                   node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
             # The official Inertia client drives a fixture application in the Chromium that playwright-core expects.
@@ -140,6 +146,8 @@ jobs:
             - uses: actions/setup-node@v5
               with:
                   node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
                   cache: pnpm
                   cache-dependency-path: framework/pnpm-lock.yaml
             - name: Pack the framework

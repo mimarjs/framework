@@ -35,6 +35,8 @@ jobs:
             - uses: actions/setup-node@v5
               with:
                   node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
                   cache: pnpm
                   registry-url: https://registry.npmjs.org
             # The guides of the version being released. Before 1.0 that is `main`; afterwards, the branch of the minor version.
