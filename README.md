@@ -13,9 +13,9 @@ Inspired by Laravel. Not affiliated with Laravel.
 Like Laravel, Mimar keeps the framework, the application skeleton, the guides and the installer apart:
 
 - **[mimarjs/framework](https://github.com/mimarjs/framework)**, this one: the `mimar` package, its benchmarks and the repository tools.
-- **[mimarjs/mimar](https://github.com/mimarjs/mimar)**: the application skeleton a new project starts from (`npm create mimar@latest`), with its own history and tests.
+- **[mimarjs/mimar](https://github.com/mimarjs/mimar)**: the application skeleton a new project starts from (`npx create-mimar@latest`), with its own history and tests.
 - **[mimarjs/docs](https://github.com/mimarjs/docs)**: the guides. Each release of `mimar` carries a copy of the guides for its version.
-- **[mimarjs/installer](https://github.com/mimarjs/installer)**: the installer behind `npm create mimar@latest`, published as `create-mimar`.
+- **[mimarjs/installer](https://github.com/mimarjs/installer)**: the installer, published as `create-mimar`: `npx create-mimar@latest my-app`.
 - **[mimarjs/examples](https://github.com/mimarjs/examples)**: small applications built on the framework, tested against its `main` branch.
 
 To work on the framework and its guides, clone `mimarjs/framework` and `mimarjs/docs` side by side.
