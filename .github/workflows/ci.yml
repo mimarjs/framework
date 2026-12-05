@@ -138,7 +138,7 @@ jobs:
                   (cd framework && pnpm install --frozen-lockfile && pnpm build && pnpm pack --pack-destination ..)
                   (cd installer && pnpm install --frozen-lockfile && pnpm pack --pack-destination ..)
                   git -C starter archive --prefix=mimar/ --output ../starter.tar.gz HEAD
-            - name: Create the application, as npm create mimar does
+            - name: Create the application, as create-mimar does
               run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --from starter.tar.gz --mimar "$(ls mimar-*.tgz)" --no-interaction
             - run: npm run build
               working-directory: my-app

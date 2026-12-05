@@ -389,7 +389,7 @@ describe('the mimar binary', () => {
         assert.equal(result.status, 1)
         assert.match(
             result.stderr,
-            /There is no Mimar application in .* \(main\.ts was not found\)\.\nCreate one with: npm create mimar@latest\n/,
+            /There is no Mimar application in .* \(main\.ts was not found\)\.\nCreate one with: npx create-mimar@latest my-app\n/,
         )
     })
 

@@ -23,7 +23,7 @@ if (appFlag !== -1) {
 const main = resolve(root, 'main.ts')
 if (!existsSync(main)) {
     console.error(`There is no Mimar application in ${root} (main.ts was not found).`)
-    console.error('Create one with: npm create mimar@latest')
+    console.error('Create one with: npx create-mimar@latest my-app')
     process.exit(1)
 }
 
