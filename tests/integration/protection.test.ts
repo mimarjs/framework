@@ -66,7 +66,8 @@ describe('csrf', () => {
             if (site !== null) headers['sec-fetch-site'] = site
             if (via === 'header') headers['x-csrf-token'] = token
             if (via === 'xsrf') headers['x-xsrf-token'] = xsrf
-            if (via === 'wrong') headers['x-csrf-token'] = `${token.slice(0, -1)}x`
+            // The last character changed, to one it is not (a token ending in x would otherwise stay right).
+            if (via === 'wrong') headers['x-csrf-token'] = `${token.slice(0, -1)}${token.endsWith('x') ? 'y' : 'x'}`
             const options =
                 via === 'field' ? { headers, form: { _token: token } } : via === 'json' ? { headers, json: { _token: token } } : { headers }
             ;(await client.request(method, path, options)).assertStatus(status)
