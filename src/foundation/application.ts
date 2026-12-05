@@ -11,6 +11,7 @@ import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../c
 import { Container } from '../container/index.ts'
 import { Encrypter } from '../crypt/index.ts'
 import { DatabaseManager } from '../db/index.ts'
+import { type AnyListener, EventDispatcher, EventManager, isEvent, isListener } from '../events/index.ts'
 import { createEnv, type Env, type EnvValues, processEnvironment, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
 import { Faker, FactoryRegistry, isRootFactory, isSeeder, type Seeder } from '../factory/index.ts'
@@ -45,6 +46,7 @@ import {
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
 import {
+    type AnyJob,
     isJob,
     JobDispatcher,
     type QueueDriverFactory,
@@ -648,6 +650,17 @@ export class Application implements ScopeApplication, Services {
             { internal: true },
         )
         container.singleton(JobDispatcher, (app) => app.resolve(QueueManager), { internal: true })
+        container.singleton(
+            EventManager,
+            (app) =>
+                new EventManager({
+                    app: this,
+                    jobs: () => app.resolve(JobDispatcher),
+                    database: () => app.resolve(DatabaseManager).connection(),
+                }),
+            { internal: true },
+        )
+        container.singleton(EventDispatcher, (app) => app.resolve(EventManager), { internal: true })
         // The session guard: chosen by the application alone, before any provider registers, so the web group knows
         // whether to read the signed-in user.
         const authRegistry = new AuthRegistry()
@@ -838,6 +851,15 @@ export class Application implements ScopeApplication, Services {
         const commands: AnyCommand[] = [...builtInCommands]
         const commandSources = new Map<string, string>()
         const jobSources = new Map<string, string>()
+        const listeners: { value: AnyListener; source: string }[] = []
+        const registerJob = (value: AnyJob, source: string) => {
+            if (this.resolve(QueueManager).register(value) !== null) {
+                problem('E_DUPLICATE_JOB', `Two jobs are named "${value.name}":\n  ${jobSources.get(value.name)}\n  ${source}`)
+            } else if (!jobSources.has(value.name)) {
+                jobSources.set(value.name, source)
+                this.#discovered.push(`job ${value.name} (${source})`)
+            }
+        }
         for (const { value, source } of discovered) {
             if (isCommand(value)) {
                 const earlier = commandSources.get(value.name)
@@ -865,13 +887,24 @@ export class Application implements ScopeApplication, Services {
                 this.#ticks.push(value)
                 this.#discovered.push(`tick ${value.name} (${source})`)
             } else if (isJob(value)) {
-                if (this.resolve(QueueManager).register(value) !== null) {
-                    problem('E_DUPLICATE_JOB', `Two jobs are named "${value.name}":\n  ${jobSources.get(value.name)}\n  ${source}`)
-                } else if (!jobSources.has(value.name)) {
-                    jobSources.set(value.name, source)
-                    this.#discovered.push(`job ${value.name} (${source})`)
-                }
+                registerJob(value, source)
+            } else if (isEvent(value) && value.model === null) {
+                const duplicate = this.resolve(EventManager).registerEvent(value, source)
+                if (duplicate !== null) problem('E_DUPLICATE_EVENT', duplicate)
+                else this.#discovered.push(`event ${value.name} (${source})`)
+            } else if (isListener(value)) {
+                listeners.push({ value, source })
             }
+        }
+        // Listeners after every event, so that each finds its event whatever the order the files were found in.
+        for (const { value, source } of listeners) {
+            const result = this.resolve(EventManager).registerListener(value, source)
+            if ('problem' in result) {
+                problem(result.code, result.problem)
+                continue
+            }
+            this.#discovered.push(`listener of ${value.event.name} (${source})`)
+            if (result.job !== null) registerJob(result.job, source)
         }
         this.#seeders = Object.freeze(seeders.map((seeder) => seeder.value))
         this.#console = new ConsoleKernel(this, commands, frameworkVersion())
