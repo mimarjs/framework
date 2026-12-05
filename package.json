@@ -216,6 +216,7 @@
         "test": "node --test --conditions=mimar-source \"tests/**/*.test.ts\" \"tools/*.test.ts\"",
         "test:db": "TEST_DATABASES=sqlite,postgres,mysql node --test --conditions=mimar-source \"tests/**/*.test.ts\"",
         "test:browser": "node --test --conditions=mimar-source \"tests/**/*.browser.ts\"",
+        "test:e2e": "node --test \"tests/e2e/*.e2e.ts\"",
         "api:update": "pnpm build && node tools/api-snapshot.ts --update",
         "bench": "node benchmarks/run.ts",
         "bench:check": "node benchmarks/run.ts --check",

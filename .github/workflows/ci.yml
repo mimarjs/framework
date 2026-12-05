@@ -104,6 +104,53 @@ jobs:
             - run: pnpm exec playwright-core install --with-deps chromium
             - run: pnpm test:browser
 
+    # What a new user gets, end to end: create-mimar, from the installer and the starter on main and this commit, all
+    # packed as npm would publish them, makes an application in an empty folder; it builds and passes its own tests; then
+    # Chromium registers, verifies the address, signs out and in, moves between pages with Inertia, submits a form the
+    # server refuses and sees the field's error, and signs out (tests/e2e/starter.e2e.ts).
+    e2e:
+        name: End to end (create-mimar, Chromium)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  path: framework
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/installer
+                  path: installer
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/mimar
+                  path: starter
+            - uses: pnpm/action-setup@v4
+              with:
+                  package_json_file: framework/package.json
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
+                  cache: pnpm
+                  cache-dependency-path: framework/pnpm-lock.yaml
+            - name: Pack the framework and the installer, and archive the starter as GitHub serves a release
+              run: |
+                  (cd framework && pnpm install --frozen-lockfile && pnpm build && pnpm pack --pack-destination ..)
+                  (cd installer && pnpm install --frozen-lockfile && pnpm pack --pack-destination ..)
+                  git -C starter archive --prefix=mimar/ --output ../starter.tar.gz HEAD
+            - name: Create the application, as npm create mimar does
+              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --from starter.tar.gz --mimar "$(ls mimar-*.tgz)" --no-interaction
+            - run: npm run build
+              working-directory: my-app
+            - run: npm test
+              working-directory: my-app
+            - run: pnpm exec playwright-core install --with-deps chromium
+              working-directory: framework
+            - run: pnpm test:e2e
+              working-directory: framework
+              env:
+                  MIMAR_E2E_APP: ${{ github.workspace }}/my-app
+
     next-node:
         name: Next Node (allowed to fail)
         runs-on: ubuntu-latest
