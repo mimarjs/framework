@@ -240,7 +240,7 @@ const makeTest = defineCommand({
             const file = `tests/${kind}/${[...name.folders, base].join('/')}.test.ts`
             const created = write(file, testStub({ kind }), flags.force)
             io.line(`Created ${created}`)
-            io.line(`Run it: node --test ${created}`)
+            io.line(`Run it: mimar test ${created}`)
         })
     },
 })
@@ -398,7 +398,7 @@ function fakeFor(property: string, model: RuntimeModel): string | null {
         case 'timestamp':
             return 'fake.past()'
         case 'date':
-            return "fake.past().toZonedDateTimeISO('UTC').toPlainDate()"
+            return 'fake.pastDate()'
         case 'time':
             return "fake.past().toZonedDateTimeISO('UTC').toPlainTime()"
         case 'password':

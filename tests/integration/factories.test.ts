@@ -237,4 +237,18 @@ export const posts = defineFactory(Post, (fake) => ({
         ;(await again.command('db:seed')).assertSuccessful()
         assert.equal(await again.app.scope(() => db.table('posts').count()), 2)
     })
+
+    test('make:factory fills a date column with fake.pastDate()', async () => {
+        const event = `import { column, Model } from 'mimar/model'
+
+export class Event extends Model('events', {
+    id: column.id(),
+    startsOn: column.date(),
+}) {}
+`
+        const root = skeleton({ ...files, 'app/models/event.ts': event })
+        const instance = await boot(root)
+        ;(await instance.command('make:factory Event')).assertSuccessful()
+        assert.match(readFileSync(join(root, 'database/factories/event.ts'), 'utf8'), /\n    startsOn: fake\.pastDate\(\),\n/)
+    })
 })

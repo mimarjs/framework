@@ -80,6 +80,29 @@ describe('fake', () => {
         await handle.finish()
     })
 
+    test("pastDate() and futureDate() are dates in the application's time zone", async () => {
+        const clock = new TestClock()
+        clock.freeze(Temporal.Instant.from('2026-12-10T20:00:00Z'))
+        const handle = openScope(
+            { environment: 'testing', clock, timeZone: 'Asia/Tokyo', resolve: () => undefined as never, report: () => {} },
+            'test',
+        )
+        await handle.run(async () => {
+            const fake = new Faker(5)
+            const today = Temporal.PlainDate.from('2026-12-11')
+            assert.equal(fake.pastDate('0s').toString(), '2026-12-11')
+            for (let draw = 0; draw < 200; draw++) {
+                const due = fake.futureDate('30 days')
+                assert.ok(Temporal.PlainDate.compare(due, today) >= 0)
+                assert.ok(Temporal.PlainDate.compare(due, today.add({ days: 30 })) <= 0)
+                const born = fake.pastDate('2 years')
+                assert.ok(Temporal.PlainDate.compare(born, today) <= 0)
+                assert.ok(Temporal.PlainDate.compare(born, today.subtract({ days: 730 })) >= 0)
+            }
+        })
+        await handle.finish()
+    })
+
     test('password() is a hash of the text "password" that hash.check accepts at any cost', async () => {
         const hashed = new Faker().password()
         assert.equal(await new Hasher('standard').check(new Password('password'), hashed), true)

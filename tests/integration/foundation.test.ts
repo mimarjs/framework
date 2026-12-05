@@ -2,7 +2,7 @@
 // isolation, discovery, commands, HTTP and the CLI binary, against the fixture application in fixtures/app.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
@@ -252,6 +252,18 @@ describe('discovery and commands', () => {
         assert.equal(about.environment.name, 'testing')
         assert.match((await app.command('key:generate --show')).output, /^base64:[A-Za-z0-9+/]{43}=\n$/)
         ;(await app.command(['eval', 'config().app.environment + " " + (1 + 1)'])).assertOutputContains("'testing 2'")
+    })
+
+    test("eval imports the application's own files by their app/ names, and leaves no file behind", async () => {
+        const folder = mkdtempSync(join(tmpdir(), 'mimar-eval-'))
+        writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: 'app', type: 'module', exports: { './*': './app/*.ts' } }))
+        mkdirSync(join(folder, 'app', 'support'), { recursive: true })
+        writeFileSync(join(folder, 'app', 'support', 'answer.ts'), 'export const answer: number = 41\n')
+        const app = await Application.configure({ basePath: folder }).create().fresh({ env }).boot()
+        ;(await app.command(['eval', "(await import('app/support/answer')).answer + 1"])).assertOutputContains('42')
+        ;(await app.command(['eval', 'missing.value'])).assertExitCode(1).assertErrorOutputContains('missing is not defined')
+        assert.deepEqual(readdirSync(join(folder, '.mimar')), [])
+        rmSync(folder, { recursive: true, force: true })
     })
 
     test('key:generate writes the key into .env, asking first in production', async () => {

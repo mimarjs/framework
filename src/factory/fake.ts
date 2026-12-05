@@ -345,6 +345,20 @@ export class Faker {
         return this.between(now, now.add({ milliseconds: span('future', within) }))
     }
 
+    /** A date within `within` before today, in the application's time zone: for a `column.date()`. */
+    pastDate(within: Within = '1 year'): Temporal.PlainDate {
+        return this.#date(this.past(within))
+    }
+
+    /** A date within `within` after today, in the application's time zone. */
+    futureDate(within: Within = '1 year'): Temporal.PlainDate {
+        return this.#date(this.future(within))
+    }
+
+    #date(instant: Temporal.Instant): Temporal.PlainDate {
+        return instant.toZonedDateTimeISO(currentScope()?.app.timeZone ?? 'UTC').toPlainDate()
+    }
+
     /** An instant from `from` to `to`, to the millisecond. */
     between(from: Temporal.Instant, to: Temporal.Instant): Temporal.Instant {
         const start = from.epochMilliseconds

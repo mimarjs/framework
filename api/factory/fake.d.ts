@@ -70,6 +70,10 @@ export declare class Faker {
     past(within?: Within): Temporal.Instant;
     /** An instant within `within` after now. */
     future(within?: Within): Temporal.Instant;
+    /** A date within `within` before today, in the application's time zone: for a `column.date()`. */
+    pastDate(within?: Within): Temporal.PlainDate;
+    /** A date within `within` after today, in the application's time zone. */
+    futureDate(within?: Within): Temporal.PlainDate;
     /** An instant from `from` to `to`, to the millisecond. */
     between(from: Temporal.Instant, to: Temporal.Instant): Temporal.Instant;
     /** A version 4 UUID, from the seeded source. */

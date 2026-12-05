@@ -2,8 +2,8 @@
 // model:check, env, key:generate, eval, docs, down, up, the database commands, the make: generators and install:api.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspect } from 'node:util'
 import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
@@ -283,15 +283,25 @@ const keyGenerate = defineCommand({
 const evaluate = defineCommand({
     name: 'eval',
     description: 'Evaluate one expression inside the application and print the result. Example: mimar eval "config().app.name"',
-    args: { expression: arg.string('The expression; it may use await, app, config, resolve, now and log.') },
+    args: {
+        expression: arg.string(
+            "The expression; it may use await, app, config, resolve, now, log and the application's files: (await import('app/models/user')).User.query().count().",
+        ),
+    },
     flags: { json: flag.boolean('Print the result as JSON.') },
     async run({ args, flags, io }) {
         const application = app()
-        const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
-            ...parameters: string[]
-        ) => (...values: unknown[]) => Promise<unknown>
-        const evaluate = new AsyncFunction('app', 'config', 'resolve', 'now', 'log', `return (${args.expression})`)
-        const result = await evaluate(application, config, (key: never) => application.resolve(key), now, log)
+        // A module in the application's folder, so import('app/…') resolves as it does in the application's own files.
+        const file = application.path('.mimar', `eval-${process.pid}-${randomBytes(4).toString('hex')}.ts`)
+        mkdirSync(dirname(file), { recursive: true })
+        writeFileSync(file, `export default async function (app, config, resolve, now, log) {\n    return (${args.expression})\n}\n`)
+        let result: unknown
+        try {
+            const evaluate = ((await import(pathToFileURL(file).href)) as { default: (...values: unknown[]) => Promise<unknown> }).default
+            result = await evaluate(application, config, (key: never) => application.resolve(key), now, log)
+        } finally {
+            rmSync(file, { force: true })
+        }
         if (flags.json) io.json(result)
         else io.line(inspect(result, { depth: 6, colors: false }))
     },
