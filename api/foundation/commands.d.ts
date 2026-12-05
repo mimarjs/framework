@@ -85,6 +85,8 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly json: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string | undefined>;
+}, {}> | import("../console/command.ts").CommandDefinition<{
     readonly files: import("../console/command.ts").Arg<string[]>;
 }, {
     readonly filter: import("../console/command.ts").Flag<string | undefined>;

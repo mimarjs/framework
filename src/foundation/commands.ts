@@ -21,6 +21,7 @@ import { devCommand } from './dev.ts'
 import { generators } from './generators.ts'
 import { installApi } from './install-api.ts'
 import { queueCommands } from './queue-commands.ts'
+import { scheduleCommands } from './schedule-commands.ts'
 import { routeTypes, routeTypesCurrent, routeTypesPath, writeRouteTypes } from './route-types.ts'
 import { testCommand } from './test-command.ts'
 
@@ -425,6 +426,7 @@ export const builtInCommands = Object.freeze([
     ...databaseCommands,
     ...cacheCommands,
     ...queueCommands,
+    ...scheduleCommands,
     ...generators,
     installApi,
 ])

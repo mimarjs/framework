@@ -137,6 +137,12 @@ export declare class Application implements ScopeApplication, Services {
         onListening?: (url: string) => void;
     }): Promise<void>;
     /**
+     * Runs the scheduled tasks due at `at` (default now), as `schedule:run` would at that minute, and gives the names
+     * of those that ran or failed: `await app.runSchedule('2026-12-25T08:00:00+01:00')`. Tasks that repeat within the
+     * minute run once, if `at` falls on their second. A failure is reported, not thrown.
+     */
+    runSchedule(at?: string | Temporal.Instant | Temporal.ZonedDateTime): Promise<string[]>;
+    /**
      * Works the queue until `signal` aborts (a SIGTERM or SIGINT in `run()`), `queue:restart`, or a limit in `options`,
      * running the worker ticks alongside. The worker of `queue:work`.
      */
