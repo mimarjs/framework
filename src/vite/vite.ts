@@ -1,7 +1,7 @@
 // The tags that load a page's scripts and styles from Vite: from its development server while it runs (it writes its
 // URL to public/hot), otherwise from the build manifest (public/build/manifest.json). Laravel's @vite directive.
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { MimarError } from '../errors/index.ts'
 import { requestSlot } from '../http/index.ts'
@@ -19,7 +19,8 @@ interface Chunk {
 
 interface LoadedManifest {
     readonly path: string
-    readonly modified: number
+    /** The file as read, to tell a rebuilt manifest from the one already parsed. */
+    readonly raw: string
     readonly chunks: Readonly<Record<string, Chunk>>
     /** Integrity hashes by built file: a chunk names its stylesheets by file, not by manifest key. */
     readonly integrity: ReadonlyMap<string, string>
@@ -187,14 +188,15 @@ window.__vite_plugin_react_preamble_installed__ = true
     #load(): LoadedManifest {
         if (!this.#options.watch && this.#manifest !== null) return this.#manifest
         const path = this.#manifestPath()
-        let modified: number
+        let raw: string
         try {
-            modified = statSync(path).mtimeMs
+            raw = readFileSync(path, 'utf8')
         } catch {
             throw new ViteManifestNotFoundError(path)
         }
-        if (this.#manifest !== null && this.#manifest.path === path && this.#manifest.modified === modified) return this.#manifest
-        const raw = readFileSync(path, 'utf8')
+        // Compared by contents: a modification time can repeat within one tick of a coarse clock (Windows), which
+        // would keep serving the entries of the build before.
+        if (this.#manifest !== null && this.#manifest.path === path && this.#manifest.raw === raw) return this.#manifest
         let chunks: Record<string, Chunk>
         try {
             chunks = JSON.parse(raw) as Record<string, Chunk>
@@ -204,7 +206,7 @@ window.__vite_plugin_react_preamble_installed__ = true
         const integrity = new Map<string, string>()
         for (const chunk of Object.values(chunks)) if (chunk.integrity) integrity.set(chunk.file, chunk.integrity)
         const hash = createHash('sha256').update(raw).digest('hex').slice(0, 32)
-        this.#manifest = { path, modified, chunks, integrity, hash }
+        this.#manifest = { path, raw, chunks, integrity, hash }
         return this.#manifest
     }
 }

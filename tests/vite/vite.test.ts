@@ -1,7 +1,7 @@
 // The asset tags from a hot file and from a build manifest, without running Vite: the manifest below is the one Vite 8
 // wrote for tests/fixtures/vite-app (two entries sharing a chunk that has its own stylesheet, and a dynamic import).
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -165,13 +165,18 @@ describe('tags from the build manifest', () => {
         assert.throws(() => vite.asset('resources/images/none.svg'), ViteEntryNotFoundError)
     })
 
-    test('the manifest hash changes with every build', () => {
+    test('the manifest hash changes with every build, even one written within the same clock tick', () => {
         const root = project({ manifest })
+        const path = join(root, 'public/build/manifest.json')
+        // A coarse clock (Windows) can give a rebuilt manifest the modification time of the one before.
+        const tick = new Date('2026-01-01T00:00:00Z')
+        utimesSync(path, tick, tick)
         const vite = tags(root)
         const first = vite.manifestHash()
         assert.match(first ?? '', /^[0-9a-f]{32}$/)
         assert.equal(vite.manifestHash(), first)
         write(root, 'public/build/manifest.json', { ...manifest, extra: { file: 'assets/extra.js' } })
+        utimesSync(path, tick, tick)
         assert.notEqual(vite.manifestHash(), first)
         assert.equal(tags(project()).manifestHash(), null)
     })

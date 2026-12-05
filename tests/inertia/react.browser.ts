@@ -143,14 +143,22 @@ async function open(path: string): Promise<{ page: Page; requests: Visit[]; erro
     return { page, requests, errors }
 }
 
-/** Waits until `check` holds, polling: the client updates the page after its requests finish. */
+/**
+ * Waits until `check` holds, polling: the client updates the page after its requests finish. A check that throws is
+ * tried again, since reading the page fails while a full reload replaces the document.
+ */
 async function until(check: () => Promise<boolean>, what: string, timeout = 5000): Promise<void> {
     const stopAt = Date.now() + timeout
+    let last: unknown
     while (Date.now() < stopAt) {
-        if (await check()) return
+        try {
+            if (await check()) return
+        } catch (error) {
+            last = error
+        }
         await delay(25)
     }
-    assert.fail(`Timed out waiting for ${what}.`)
+    assert.fail(`Timed out waiting for ${what}.${last instanceof Error ? ` Last error: ${last.message}` : ''}`)
 }
 
 async function texts(page: Page, selector: string): Promise<string[]> {
