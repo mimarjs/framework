@@ -50,6 +50,7 @@ import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
+import { Inertia, inertiaOptionsOf } from '../inertia/index.ts'
 import { Vite } from '../vite/index.ts'
 import { builtInCommands } from './commands.ts'
 import { CommandResult } from './command-result.ts'
@@ -476,6 +477,18 @@ export class Application implements ScopeApplication, Services {
             { internal: true },
         )
         container.singleton(
+            Inertia,
+            () =>
+                new Inertia({
+                    basePath: this.basePath,
+                    env: config.app.environment,
+                    debug: config.app.debug,
+                    locale: config.app.locale,
+                    encryptHistory: config.inertia.encryptHistory,
+                }),
+            { internal: true },
+        )
+        container.singleton(
             HeadManager,
             () => {
                 const head = new HeadManager()
@@ -893,12 +906,21 @@ export class Application implements ScopeApplication, Services {
         if (this.#http !== null) return this.#http
         const config = this.config
         const publicDirectory = this.path('public')
+        // The web stack's Inertia middleware, for an error on a URL that no route matched.
+        const inertiaOptions =
+            this.#middleware.web
+                .list()
+                .map(inertiaOptionsOf)
+                .find((options) => options !== undefined) ?? null
         this.#http = new HttpKernel({
             app: this,
             matcher: this.routes,
             middleware: { global: this.#middleware.global.list(), web: this.#middleware.web.list(), api: this.#middleware.api.list() },
             errors: {
-                render: (error, request) => this.#exceptions.renderFor(error, request),
+                // The application's renderers first; then an Inertia request's error page, or the 419 back with a message.
+                render: async (error, request) =>
+                    (await this.#exceptions.renderFor(error, request)) ??
+                    (await this.resolve(Inertia).renderError(error, request, inertiaOptions)),
                 report: (error, information) => this.report(error, information),
                 debug: config.app.debug,
                 page: async (status, message, error, request) => {

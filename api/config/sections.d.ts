@@ -83,6 +83,10 @@ export interface ViteConfig {
     /** The build output inside public/ (VITE_BUILD_DIRECTORY). */
     buildDirectory: string;
 }
+export interface InertiaConfig {
+    /** Encrypt every page's entry in the browser history (INERTIA_ENCRYPT_HISTORY). */
+    encryptHistory: boolean;
+}
 export interface AuthConfig {
     /** How long a "remember me" cookie keeps a user signed in. */
     rememberLifetime: Temporal.Duration;
@@ -134,6 +138,7 @@ export interface Config {
     mail: MailConfig;
     database: DatabaseConfig;
     vite: ViteConfig;
+    inertia: InertiaConfig;
 }
 /** A problem with the configuration that is not a single variable's value. */
 export type ConfigProblem = EnvProblem;

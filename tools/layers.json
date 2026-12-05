@@ -352,6 +352,26 @@
             "from": "auth",
             "to": "validation",
             "why": "a failed sign-in is a validation error on the username field"
+        },
+        {
+            "from": "inertia",
+            "to": "http",
+            "why": "a page is a response to a request, made in middleware"
+        },
+        {
+            "from": "inertia",
+            "to": "session",
+            "why": "validation errors, flash data and history flags live in the session"
+        },
+        {
+            "from": "inertia",
+            "to": "view",
+            "why": "the root view is Html, rendered with the html template"
+        },
+        {
+            "from": "inertia",
+            "to": "vite",
+            "why": "the root view loads the assets, and the asset version is the build manifest hash"
         }
     ],
     "forbidden": [

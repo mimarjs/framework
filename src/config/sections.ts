@@ -92,6 +92,11 @@ export interface ViteConfig {
     buildDirectory: string
 }
 
+export interface InertiaConfig {
+    /** Encrypt every page's entry in the browser history (INERTIA_ENCRYPT_HISTORY). */
+    encryptHistory: boolean
+}
+
 export interface AuthConfig {
     /** How long a "remember me" cookie keeps a user signed in. */
     rememberLifetime: Temporal.Duration
@@ -147,6 +152,7 @@ export interface Config {
     mail: MailConfig
     database: DatabaseConfig
     vite: ViteConfig
+    inertia: InertiaConfig
 }
 
 /** A problem with the configuration that is not a single variable's value. */
@@ -269,6 +275,9 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         vite: {
             hotFile: env.string('VITE_HOT_FILE', 'public/hot'),
             buildDirectory: env.string('VITE_BUILD_DIRECTORY', 'build'),
+        },
+        inertia: {
+            encryptHistory: env.boolean('INERTIA_ENCRYPT_HISTORY', false),
         },
     }
     if (config.session.sameSite === 'none' && !config.session.secure) {

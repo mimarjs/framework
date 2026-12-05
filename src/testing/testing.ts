@@ -292,6 +292,7 @@ export class TestApplication {
         const result = await TestResponse.from(label, response, {
             session: await this.#sessionAfter(),
             decryptCookie: (name, value) => decryptCookie(this.#cookieEncrypter(), name, value),
+            visit: (target, extra) => this.request('GET', target, { headers: extra }),
         })
         const location = result.headers.get('location')
         if (this.#state.followRedirects && location && result.status >= 300 && result.status < 400 && redirects < 10) {

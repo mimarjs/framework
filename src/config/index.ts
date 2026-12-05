@@ -9,6 +9,7 @@ export {
     type Environment,
     frameworkConfig,
     type HashConfig,
+    type InertiaConfig,
     type HashCost,
     type LogConfig,
     type MailConfig,

@@ -4,7 +4,7 @@
         "noEmit": true
     },
     "include": ["src", "tests", "tools"],
-    // Two fixtures are applications of their own (named `app`): tools/check-docs.ts compiles the docs fixture with the
-    // guides' samples, and the Vite tests build the vite fixture's browser code with Vite.
-    "exclude": ["tests/fixtures/docs-app", "tests/fixtures/vite-app"]
+    // Three fixtures are applications of their own (named `app`): tools/check-docs.ts compiles the docs fixture with the
+    // guides' samples, and the Vite and Inertia browser tests build the browser code of the other two with Vite.
+    "exclude": ["tests/fixtures/docs-app", "tests/fixtures/vite-app", "tests/fixtures/inertia-app/resources"]
 }

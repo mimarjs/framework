@@ -68,6 +68,8 @@ export declare class Paginator<T> implements Iterable<T> {
     readonly nextPageUrl: string | null;
     readonly prevPageUrl: string | null;
     readonly links: readonly PaginationLink[];
+    /** The query parameter that carries the page number. */
+    readonly pageName: string;
     constructor(init: PaginatorInit<T>);
     /** The link to a page. */
     url(page: number): string;
@@ -104,6 +106,8 @@ export declare class SimplePaginator<T> implements Iterable<T> {
     readonly nextPageUrl: string | null;
     readonly prevPageUrl: string | null;
     readonly links: readonly PaginationLink[];
+    /** The query parameter that carries the page number. */
+    readonly pageName: string;
     constructor(init: SimplePaginatorInit<T>);
     url(page: number): string;
     hasMorePages(): boolean;
@@ -154,6 +158,8 @@ export declare class CursorPaginator<T> implements Iterable<T> {
     readonly prevCursor: string | null;
     readonly nextPageUrl: string | null;
     readonly prevPageUrl: string | null;
+    /** The query parameter that carries the cursor. */
+    readonly cursorName: string;
     constructor(init: CursorPaginatorInit<T>);
     hasMorePages(): boolean;
     onFirstPage(): boolean;

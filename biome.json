@@ -38,6 +38,9 @@
     },
     "linter": {
         "enabled": true,
+        "domains": {
+            "react": "none"
+        },
         "rules": {
             "preset": "recommended",
             "style": {
@@ -63,6 +66,14 @@
         }
     },
     "overrides": [
+        {
+            "includes": ["tests/fixtures/inertia-app/resources/**"],
+            "linter": {
+                "domains": {
+                    "react": "recommended"
+                }
+            }
+        },
         {
             "includes": ["**/*.test.ts", "**/*.test-d.ts"],
             "linter": {

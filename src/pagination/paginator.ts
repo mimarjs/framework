@@ -153,11 +153,14 @@ export class Paginator<T> implements Iterable<T> {
     readonly nextPageUrl: string | null
     readonly prevPageUrl: string | null
     readonly links: readonly PaginationLink[]
+    /** The query parameter that carries the page number. */
+    readonly pageName: string
     readonly #init: PaginatorInit<T>
 
     constructor(init: PaginatorInit<T>) {
         const helper = 'new Paginator()'
         this.#init = init
+        this.pageName = init.pageName ?? 'page'
         this.data = Object.freeze([...init.data])
         this.currentPage = count(helper, 'currentPage', init.currentPage, 1)
         this.perPage = count(helper, 'perPage', init.perPage, 1)
@@ -274,11 +277,14 @@ export class SimplePaginator<T> implements Iterable<T> {
     readonly nextPageUrl: string | null
     readonly prevPageUrl: string | null
     readonly links: readonly PaginationLink[]
+    /** The query parameter that carries the page number. */
+    readonly pageName: string
     readonly #init: SimplePaginatorInit<T>
 
     constructor(init: SimplePaginatorInit<T>) {
         const helper = 'new SimplePaginator()'
         this.#init = init
+        this.pageName = init.pageName ?? 'page'
         this.data = Object.freeze([...init.data])
         this.currentPage = count(helper, 'currentPage', init.currentPage, 1)
         this.perPage = count(helper, 'perPage', init.perPage, 1)
@@ -466,6 +472,8 @@ export class CursorPaginator<T> implements Iterable<T> {
     readonly prevCursor: string | null
     readonly nextPageUrl: string | null
     readonly prevPageUrl: string | null
+    /** The query parameter that carries the cursor. */
+    readonly cursorName: string
     readonly #init: CursorPaginatorInit<T>
 
     constructor(init: CursorPaginatorInit<T>) {
@@ -476,6 +484,7 @@ export class CursorPaginator<T> implements Iterable<T> {
         this.nextCursor = init.nextCursor
         this.prevCursor = init.prevCursor
         const name = init.cursorName ?? 'cursor'
+        this.cursorName = name
         const query = init.query ?? {}
         this.nextPageUrl = init.nextCursor === null ? null : link(init.path, query, name, init.nextCursor)
         this.prevPageUrl = init.prevCursor === null ? null : link(init.path, query, name, init.prevCursor)

@@ -1,3 +1,5 @@
+import type { InertiaPage } from '../inertia/index.ts';
+import { AssertableInertia } from './inertia.ts';
 /** A cookie the response set, as the browser receives it. */
 export interface SetCookie {
     readonly name: string;
@@ -12,6 +14,19 @@ export interface ResponseContext {
     readonly session: Readonly<Record<string, unknown>> | null;
     /** Decrypts a cookie set through encryptCookies(); null when the value is not encrypted. */
     readonly decryptCookie: (name: string, value: string) => string | null;
+    /** Makes a GET request with the same client: how an Inertia page reloads itself. */
+    readonly visit?: (url: string, headers: Readonly<Record<string, string>>) => Promise<TestResponse>;
+}
+/** What an Inertia partial reload asks for, as the client's `router.reload()` options. */
+export interface InertiaReloadOptions {
+    /** Only these props (and the shared ones that are always sent). */
+    only?: readonly string[];
+    /** Every prop but these. */
+    except?: readonly string[];
+    /** Props to send whole, replacing what the client has instead of merging into it. */
+    reset?: readonly string[];
+    /** More headers: `X-Inertia-Except-Once-Props`, or the merge intent of an infinite scroll. */
+    headers?: Readonly<Record<string, string>>;
 }
 export declare class TestResponse {
     #private;
@@ -29,6 +44,17 @@ export declare class TestResponse {
     /** The body parsed as JSON. */
     json<T = unknown>(): T;
     header(name: string): string | null;
+    /** The Inertia page in the response: the JSON of an Inertia visit, or the page a first visit embeds in its HTML. */
+    inertiaPage(): InertiaPage;
+    /**
+     * The response is an Inertia page, of `component` when given; `check` asserts on its props:
+     * `response.assertInertia('Posts/Show', (page) => page.where('post.title', 'Hello').missing('comments'))`.
+     */
+    assertInertia(component?: string, check?: (page: AssertableInertia) => unknown): this;
+    /** Requests the page again, as the client's partial reload does: `await response.inertiaReload({ only: ['users'] })`. */
+    inertiaReload(options?: InertiaReloadOptions): Promise<TestResponse>;
+    /** Loads the page's deferred props, as the client does once the page shows: those of every group, or of these. */
+    loadDeferredProps(...groups: string[]): Promise<TestResponse>;
     assertStatus(status: number): this;
     assertOk(): this;
     assertSuccessful(): this;

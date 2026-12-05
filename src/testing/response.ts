@@ -1,6 +1,8 @@
 // The response a test request returns, with assertions whose failures show what came back.
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
+import type { InertiaPage } from '../inertia/index.ts'
+import { AssertableInertia, pageOf } from './inertia.ts'
 
 function at(value: unknown, path: string): unknown {
     return path
@@ -56,6 +58,20 @@ export interface ResponseContext {
     readonly session: Readonly<Record<string, unknown>> | null
     /** Decrypts a cookie set through encryptCookies(); null when the value is not encrypted. */
     readonly decryptCookie: (name: string, value: string) => string | null
+    /** Makes a GET request with the same client: how an Inertia page reloads itself. */
+    readonly visit?: (url: string, headers: Readonly<Record<string, string>>) => Promise<TestResponse>
+}
+
+/** What an Inertia partial reload asks for, as the client's `router.reload()` options. */
+export interface InertiaReloadOptions {
+    /** Only these props (and the shared ones that are always sent). */
+    only?: readonly string[]
+    /** Every prop but these. */
+    except?: readonly string[]
+    /** Props to send whole, replacing what the client has instead of merging into it. */
+    reset?: readonly string[]
+    /** More headers: `X-Inertia-Except-Once-Props`, or the merge intent of an infinite scroll. */
+    headers?: Readonly<Record<string, string>>
 }
 
 export class TestResponse {
@@ -111,6 +127,54 @@ export class TestResponse {
 
     header(name: string): string | null {
         return this.headers.get(name)
+    }
+
+    /** The Inertia page in the response: the JSON of an Inertia visit, or the page a first visit embeds in its HTML. */
+    inertiaPage(): InertiaPage {
+        return pageOf(this.text, this.headers.get('x-inertia') === 'true', this.#request)
+    }
+
+    /**
+     * The response is an Inertia page, of `component` when given; `check` asserts on its props:
+     * `response.assertInertia('Posts/Show', (page) => page.where('post.title', 'Hello').missing('comments'))`.
+     */
+    assertInertia(component?: string, check?: (page: AssertableInertia) => unknown): this {
+        const page = new AssertableInertia(this.inertiaPage(), this.#request)
+        if (component !== undefined) page.component(component)
+        check?.(page)
+        return this
+    }
+
+    /** Requests the page again, as the client's partial reload does: `await response.inertiaReload({ only: ['users'] })`. */
+    async inertiaReload(options: InertiaReloadOptions = {}): Promise<TestResponse> {
+        const visit = this.#context.visit
+        if (visit === undefined) return assert.fail(`${this.#request} was not made by a test application, so its page cannot reload.`)
+        const page = this.inertiaPage()
+        const headers: Record<string, string> = {
+            'x-inertia': 'true',
+            'x-requested-with': 'XMLHttpRequest',
+            accept: 'text/html, application/xhtml+xml',
+        }
+        if (page.version) headers['x-inertia-version'] = page.version
+        const only = [...(options.only ?? []), ...(options.reset ?? [])]
+        const except = options.except ?? []
+        if (only.length > 0 || except.length > 0) headers['x-inertia-partial-component'] = page.component
+        if (only.length > 0) headers['x-inertia-partial-data'] = only.join(',')
+        if (except.length > 0) headers['x-inertia-partial-except'] = except.join(',')
+        if (options.reset !== undefined && options.reset.length > 0) headers['x-inertia-reset'] = options.reset.join(',')
+        return visit(page.url, { ...headers, ...options.headers })
+    }
+
+    /** Loads the page's deferred props, as the client does once the page shows: those of every group, or of these. */
+    async loadDeferredProps(...groups: string[]): Promise<TestResponse> {
+        const deferred = this.inertiaPage().deferredProps ?? {}
+        for (const group of groups) {
+            if (deferred[group] === undefined)
+                assert.fail(`The page of ${this.#request} defers no props in the group "${group}". It defers: ${JSON.stringify(deferred)}`)
+        }
+        const only = (groups.length > 0 ? groups : Object.keys(deferred)).flatMap((group) => deferred[group] ?? [])
+        if (only.length === 0) assert.fail(`The page of ${this.#request} defers no props.`)
+        return this.inertiaReload({ only })
     }
 
     #body(): string {

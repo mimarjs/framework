@@ -83,6 +83,21 @@ jobs:
               run: mysql -h 127.0.0.1 -P 53306 -u root -pmimar -e 'GRANT ALL PRIVILEGES ON `mimar\_test%`.* TO `mimar`@`%`'
             - run: pnpm test:db
 
+    browser:
+        name: Browser tests (Chromium)
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            # The official Inertia client drives a fixture application in the Chromium that playwright-core expects.
+            - run: pnpm exec playwright-core install --with-deps chromium
+            - run: pnpm test:browser
+
     next-node:
         name: Next Node (allowed to fail)
         runs-on: ubuntu-latest
