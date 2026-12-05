@@ -16,6 +16,8 @@ export {
     type MailConfig,
     type LogLevel,
     logLevels,
+    type QueueConfig,
+    type QueueConnectionConfig,
     type RedisConfig,
     type RedisConnectionConfig,
     type ServerConfig,

@@ -12,5 +12,6 @@ export { type CookieOptions, decryptCookie, encryptCookie, encryptCookies, type 
 export { type CsrfOptions, csrf, TokenMismatchError } from './csrf.ts';
 export { buildForm, parseForm } from './form.ts';
 export { type MaintenanceState, maintenance, readMaintenance, spoofMethod } from './maintenance.ts';
-export { type Attempt, type BucketState, type Limit, CacheRateLimitStore, MemoryRateLimitStore, RateLimiter, type RateLimitStore, rateLimit, ThrottleError, type ThrottleOptions, throttle, } from './throttle.ts';
+export { type Attempt, type BucketState, CacheRateLimitStore, type Limit, MemoryRateLimitStore, RateLimiter, type RateLimitStore, } from '../cache/index.ts';
+export { rateLimit, ThrottleError, type ThrottleOptions, throttle } from './throttle.ts';
 export { imageSize, sniff, UploadedFile } from './uploads.ts';

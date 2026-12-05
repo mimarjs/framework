@@ -8,7 +8,6 @@ import { createHash } from 'node:crypto'
 import { ConfigRepository } from '../config/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import type { Blueprint } from '../schema/index.ts'
-import { schema } from '../schema/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Clock } from '../support/index.ts'
 import { type CacheStore, storedInteger } from './store.ts'
@@ -222,6 +221,9 @@ export function cacheLockColumns(table: Blueprint): void {
  */
 export async function createCacheTables(): Promise<void> {
     const { connection, table } = currentApplication('cache.createTables()').resolve(ConfigRepository).framework.cache
+    // Loaded here, in a migration: the rest of the cache (and the HTTP layer's rate limits, which use it) loads nothing
+    // of the database layer.
+    const { schema } = await import('../schema/index.ts')
     const builder = connection === null ? schema : schema.connection(connection)
     await builder.create(table, cacheColumns)
     await builder.create(`${table}_locks`, cacheLockColumns)

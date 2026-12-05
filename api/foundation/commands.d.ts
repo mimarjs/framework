@@ -48,6 +48,32 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
+    readonly connection: import("../console/command.ts").Arg<string | undefined>;
+}, {
+    readonly queue: import("../console/command.ts").Flag<string | undefined>;
+    readonly concurrency: import("../console/command.ts").Flag<number>;
+    readonly sleep: import("../console/command.ts").Flag<number>;
+    readonly 'max-jobs': import("../console/command.ts").Flag<number | undefined>;
+    readonly 'max-time': import("../console/command.ts").Flag<number | undefined>;
+    readonly 'stop-when-empty': import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly ids: import("../console/command.ts").Arg<string>;
+}, {}> | import("../console/command.ts").CommandDefinition<{
+    readonly id: import("../console/command.ts").Arg<string>;
+}, {}> | import("../console/command.ts").CommandDefinition<{
+    readonly queue: import("../console/command.ts").Arg<string | undefined>;
+}, {
+    readonly connection: import("../console/command.ts").Flag<string | undefined>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly queue: import("../console/command.ts").Arg<string | undefined>;
+}, {
+    readonly connection: import("../console/command.ts").Flag<string | undefined>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly queues: import("../console/command.ts").Arg<string | undefined>;
+}, {
+    readonly json: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly files: import("../console/command.ts").Arg<string[]>;
 }, {
     readonly filter: import("../console/command.ts").Flag<string | undefined>;
@@ -92,10 +118,12 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly json: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly hours: import("../console/command.ts").Flag<number>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly host: import("../console/command.ts").Flag<string | undefined>;
     readonly port: import("../console/command.ts").Flag<number | undefined>;
-}> | import("../console/command.ts").CommandDefinition<{}, {
-    readonly json: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly json: import("../console/command.ts").Flag<boolean>;
     readonly middleware: import("../console/command.ts").Flag<boolean>;

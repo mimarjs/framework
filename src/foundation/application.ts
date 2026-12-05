@@ -44,6 +44,15 @@ import {
 } from '../mail/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
+import {
+    isJob,
+    JobDispatcher,
+    type QueueDriverFactory,
+    QueueManager,
+    QueueWorker,
+    type WorkerOptions,
+    type WorkerResult,
+} from '../queue/index.ts'
 import { RedisManager } from '../redis/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
@@ -51,7 +60,7 @@ import { context, openScope, type ScopeApplication, type ScopeKind } from '../sc
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
 import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
-import { milliseconds } from '../time/index.ts'
+import { humanize, milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
 import { Inertia, inertiaOptionsOf } from '../inertia/index.ts'
 import { Vite } from '../vite/index.ts'
@@ -183,6 +192,7 @@ export class Application implements ScopeApplication, Services {
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
     readonly #mailTransports = new Map<string, MailTransportFactory>()
     readonly #cacheStores = new Map<string, CacheStoreFactory>()
+    readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
     #migrations: readonly MigrationSource[] = []
@@ -241,6 +251,16 @@ export class Application implements ScopeApplication, Services {
     #stateCache(): Cache {
         const caches = this.resolve(CacheManager)
         return caches.config.store === 'null' && !this.#cacheStores.has('null') ? caches.store('memory') : caches.default()
+    }
+
+    /** The application's version, from its package.json: named when a worker meets a job it does not know. */
+    #version(): string {
+        try {
+            const version = (JSON.parse(readFileSync(join(this.basePath, 'package.json'), 'utf8')) as { version?: unknown }).version
+            return typeof version === 'string' ? version : 'unknown'
+        } catch {
+            return 'unknown'
+        }
     }
 
     get config(): Frozen<Config> {
@@ -391,7 +411,11 @@ export class Application implements ScopeApplication, Services {
             void handle.finish()
             throw error
         }
+        // A thenable (a job's pending dispatch) is waited for too: it is sent after `work` returns.
         if (result instanceof Promise) return result.finally(() => handle.finish()) as T
+        if (typeof (result as { then?: unknown } | null)?.then === 'function') {
+            return handle.run(() => Promise.resolve(result)).finally(() => handle.finish()) as T
+        }
         void handle.finish()
         return result
     }
@@ -603,6 +627,25 @@ export class Application implements ScopeApplication, Services {
                 }),
             { internal: true },
         )
+        container.singleton(
+            QueueManager,
+            (app) =>
+                new QueueManager({
+                    config: config.queue,
+                    app: this,
+                    clock: this.#clock,
+                    drivers: this.#queueDrivers,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
+                    encrypter: () => app.resolve(Encrypter),
+                    cache: () => this.#stateCache(),
+                    version: this.#version(),
+                }),
+            { internal: true },
+        )
+        container.singleton(JobDispatcher, (app) => app.resolve(QueueManager), { internal: true })
         // The session guard: chosen by the application alone, before any provider registers, so the web group knows
         // whether to read the signed-in user.
         const authRegistry = new AuthRegistry()
@@ -792,6 +835,7 @@ export class Application implements ScopeApplication, Services {
         container.instance(FactoryRegistry, factories, { internal: true })
         const commands: AnyCommand[] = [...builtInCommands]
         const commandSources = new Map<string, string>()
+        const jobSources = new Map<string, string>()
         for (const { value, source } of discovered) {
             if (isCommand(value)) {
                 const earlier = commandSources.get(value.name)
@@ -818,6 +862,13 @@ export class Application implements ScopeApplication, Services {
                     problem('E_DUPLICATE_TICK', `Two ticks are named "${value.name}".`)
                 this.#ticks.push(value)
                 this.#discovered.push(`tick ${value.name} (${source})`)
+            } else if (isJob(value)) {
+                if (this.resolve(QueueManager).register(value) !== null) {
+                    problem('E_DUPLICATE_JOB', `Two jobs are named "${value.name}":\n  ${jobSources.get(value.name)}\n  ${source}`)
+                } else if (!jobSources.has(value.name)) {
+                    jobSources.set(value.name, source)
+                    this.#discovered.push(`job ${value.name} (${source})`)
+                }
             }
         }
         this.#seeders = Object.freeze(seeders.map((seeder) => seeder.value))
@@ -944,6 +995,7 @@ export class Application implements ScopeApplication, Services {
                 `The redis cache store uses the Redis connection "${config.cache.redisConnection}", which is not configured. Use one of: ${Object.keys(config.redis.connections).join(', ')}.`,
             )
         }
+        for (const message of this.#queueProblems()) problem(message.code, message.message)
         if (!config.app.key)
             problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: npx mimar key:generate', { fix: 'npx mimar key:generate' })
         else {
@@ -992,6 +1044,7 @@ export class Application implements ScopeApplication, Services {
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
+            queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
                 add: (directory) => {
@@ -1000,6 +1053,53 @@ export class Application implements ScopeApplication, Services {
                 },
             }),
         }
+    }
+
+    /** The queue configuration's problems: unknown connections and drivers, and a retry-after too short for a job. */
+    #queueProblems(): StartupProblem[] {
+        const problems: StartupProblem[] = []
+        const config = this.config.queue
+        const connections = Object.keys(config.connections)
+        const databases = this.resolve(DatabaseManager).names()
+        if (config.connections[config.default] === undefined) {
+            problems.push({
+                code: 'E_UNKNOWN_QUEUE_CONNECTION',
+                message: `QUEUE_CONNECTION is "${config.default}", which is not a queue connection. Use one of: ${connections.join(', ')}.`,
+            })
+        }
+        for (const [name, connection] of Object.entries(config.connections)) {
+            if (!QueueManager.knows(connection.driver, this.#queueDrivers)) {
+                problems.push({
+                    code: 'E_UNKNOWN_DRIVER',
+                    message: `The queue connection "${name}" uses the driver "${connection.driver}", which is not a queue driver. Use ${QueueManager.builtInDrivers.join(', ')}, or register one with app.queue().extend().`,
+                })
+            }
+            if (connection.driver === 'database' && connection.connection != null && !databases.includes(connection.connection)) {
+                problems.push({
+                    code: 'E_DATABASE_CONFIG',
+                    message: `The queue connection "${name}" uses the database connection "${connection.connection}" (DB_QUEUE_CONNECTION), which is not configured. Use one of: ${databases.join(', ')}.`,
+                })
+            }
+        }
+        if (config.failed.connection !== null && !databases.includes(config.failed.connection)) {
+            problems.push({
+                code: 'E_DATABASE_CONFIG',
+                message: `Failed jobs are recorded on the database connection "${config.failed.connection}", which is not configured. Use one of: ${databases.join(', ')}.`,
+            })
+        }
+        // A job that may run longer than QUEUE_RETRY_AFTER would be taken for lost and run twice.
+        const retryAfter = milliseconds(config.retryAfter)
+        const grace = milliseconds(config.timeoutGrace)
+        for (const job of this.resolve(QueueManager).jobs()) {
+            const connection = config.connections[job.connection ?? config.default]
+            if (connection === undefined || connection.driver === 'sync' || connection.driver === 'null') continue
+            if (job.timeout + grace < retryAfter) continue
+            problems.push({
+                code: 'E_QUEUE_RETRY_AFTER',
+                message: `The job "${job.name}" may run for ${humanize(`${job.timeout}ms`, { exact: true })} (its timeout) plus ${humanize(`${grace}ms`, { exact: true })} (QUEUE_TIMEOUT_GRACE), but QUEUE_RETRY_AFTER is ${humanize(`${retryAfter}ms`, { exact: true })}: a worker would take it for lost while it runs and start it again. Set QUEUE_RETRY_AFTER above ${humanize(`${job.timeout + grace}ms`, { exact: true })}, or lower the job's timeout.`,
+            })
+        }
+        return problems
     }
 
     async #discover(folder: string) {
@@ -1118,6 +1218,28 @@ export class Application implements ScopeApplication, Services {
         await server.stop()
         await this.#ticker.stop()
         this.#ticker = null
+    }
+
+    /**
+     * Works the queue until `signal` aborts (a SIGTERM or SIGINT in `run()`), `queue:restart`, or a limit in `options`,
+     * running the worker ticks alongside. The worker of `queue:work`.
+     */
+    async work(options: WorkerOptions = {}): Promise<WorkerResult> {
+        await this.boot()
+        const worker = new QueueWorker(this.resolve(QueueManager), {
+            ...options,
+            shutdownTimeout: options.shutdownTimeout ?? milliseconds(this.config.server.shutdownTimeout),
+        })
+        this.#host = { kind: 'worker', connection: worker.connection, queues: worker.queues }
+        const ticker = new TickRunner(this, this.#ticks, 'worker')
+        this.#ticker = ticker
+        ticker.start()
+        try {
+            return await worker.run()
+        } finally {
+            await ticker.stop()
+            if (this.#ticker === ticker) this.#ticker = null
+        }
     }
 
     /** Boots, then serves HTTP (no arguments, or `serve`) or runs the command in `argv`. Sets `process.exitCode`. */

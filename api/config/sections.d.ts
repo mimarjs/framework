@@ -96,6 +96,31 @@ export interface CacheConfig {
     /** The Redis connection of the `redis` store. */
     redisConnection: string;
 }
+/** A queue connection: the driver that keeps its jobs, and where. */
+export interface QueueConnectionConfig {
+    /** `sync`, `database`, `null`, or one registered with `app.queue().extend()`. */
+    driver: string;
+    /** The queue a job goes on when neither its definition nor its dispatch names one. */
+    queue: string;
+    /** The `database` driver's database connection; null for the default connection. */
+    connection?: string | null;
+    /** The `database` driver's table, made by `queue.createTables()`. */
+    table?: string;
+}
+export interface QueueConfig {
+    /** The connection jobs go to unless their definition or dispatch names another (QUEUE_CONNECTION). */
+    default: string;
+    connections: Record<string, QueueConnectionConfig>;
+    /** How long a reserved job may run before it is taken to be lost and reserved again. More than any job's timeout plus the grace. */
+    retryAfter: Temporal.Duration;
+    /** How long after its timeout a job may still run before its worker stops. */
+    timeoutGrace: Temporal.Duration;
+    /** Where failed jobs are recorded: a table on a database connection (null for the default). */
+    failed: {
+        connection: string | null;
+        table: string;
+    };
+}
 export interface RedisConnectionConfig {
     /** A `redis://`, `rediss://` or `unix://` URL; when set, it gives the address and the credentials. */
     url: string | null;
@@ -182,6 +207,7 @@ export interface Config {
     database: DatabaseConfig;
     cache: CacheConfig;
     redis: RedisConfig;
+    queue: QueueConfig;
     vite: ViteConfig;
     inertia: InertiaConfig;
 }

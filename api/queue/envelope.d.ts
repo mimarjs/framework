@@ -1,0 +1,44 @@
+import { MimarError } from '../errors/index.ts';
+import { NotPlainDataError } from '../support/index.ts';
+export interface Envelope {
+    /** The id `dispatch` returned: a UUID, the same on every attempt. */
+    readonly id: string;
+    /** The job's name, by which a worker finds its definition. */
+    readonly name: string;
+    readonly payload: unknown;
+    /** Errors thrown by earlier attempts, for `maxExceptions`. */
+    readonly exceptions: number;
+    /** Attempts cut short by a stopping worker, which do not count against `tries`. */
+    readonly interrupted: number;
+    /** The dispatching scope's context values, by name. */
+    readonly context: Readonly<Record<string, unknown>>;
+    /** Its hidden context values, encrypted with APP_KEY; null when there were none. */
+    readonly hidden: string | null;
+    /** The dispatching trace, as a W3C traceparent; null without tracing. */
+    readonly traceparent: string | null;
+    /** Epoch milliseconds, from the dispatching application's clock. */
+    readonly dispatchedAt: number;
+    /** The definition's options when the job was dispatched, for `queue:failed`. A worker uses its own definition's. */
+    readonly maxTries: number;
+    readonly backoff: readonly number[];
+    readonly timeout: number;
+    readonly retryUntil: number | null;
+    /** The lock of a unique job (`uniqueFor`), freed when it is done or fails for good. */
+    readonly unique?: {
+        readonly key: string;
+        readonly owner: string;
+    };
+}
+/** Thrown at dispatch when a payload is not plain data, naming where. */
+export declare class JobPayloadError extends MimarError {
+    constructor(job: string, problem: NotPlainDataError);
+    static message(job: string, problem: NotPlainDataError): string;
+}
+/** Encodes a payload, or throws JobPayloadError naming where it is not plain data. */
+export declare function checkPayload(job: string, payload: unknown): void;
+export declare function encodeEnvelope(envelope: Envelope): string;
+/** Thrown when a stored job cannot be read: it was not written by this framework, or was changed. */
+export declare class UnreadableJobError extends MimarError {
+    constructor(detail: string);
+}
+export declare function decodeEnvelope(text: string): Envelope;

@@ -1,6 +1,7 @@
 export { context, contextKey, defer, OnceCycleError, once } from './context.ts'
 export {
     type ContextKey,
+    contextKeyNamed,
     currentApplication,
     currentScope,
     currentUser,
