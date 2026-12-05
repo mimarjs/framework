@@ -9,6 +9,7 @@ import { type Seeder } from '../factory/index.ts';
 import { HttpKernel, MiddlewareConfig } from '../http/index.ts';
 import { type MigrationSource } from '../migrations/index.ts';
 import { type RuntimeModel } from '../model/index.ts';
+import { type WorkerOptions, type WorkerResult } from '../queue/index.ts';
 import { Routing, RouteTable } from '../routing/index.ts';
 import { type ScopeApplication, type ScopeKind } from '../scope/index.ts';
 import { type Clock, type Frozen, type Key } from '../support/index.ts';
@@ -135,6 +136,11 @@ export declare class Application implements ScopeApplication, Services {
         signal?: AbortSignal;
         onListening?: (url: string) => void;
     }): Promise<void>;
+    /**
+     * Works the queue until `signal` aborts (a SIGTERM or SIGINT in `run()`), `queue:restart`, or a limit in `options`,
+     * running the worker ticks alongside. The worker of `queue:work`.
+     */
+    work(options?: WorkerOptions): Promise<WorkerResult>;
     /** Boots, then serves HTTP (no arguments, or `serve`) or runs the command in `argv`. Sets `process.exitCode`. */
     run(argv?: readonly string[]): Promise<void>;
     /** Stops ticks and closes every service (database pools, log files), newest first. */

@@ -51,9 +51,22 @@ const units: [name: string, milliseconds: number][] = [
     ['second', 1_000],
 ]
 
-/** `'2 hours'`, `'1 minute'`, `'45 seconds'`: the largest whole unit, rounded down. Under a second: `'less than a second'`. */
-export function humanize(input: DurationInput): string {
+/**
+ * `'2 hours'`, `'1 minute'`, `'45 seconds'`: the largest whole unit, rounded down. Under a second: `'less than a second'`.
+ * With `{ exact: true }`, every unit, down to milliseconds: `'1 minute 30 seconds'`, `'200 milliseconds'`.
+ */
+export function humanize(input: DurationInput, options: { exact?: boolean } = {}): string {
     const total = Math.abs(milliseconds(input))
+    if (options.exact) {
+        const parts: string[] = []
+        let left = Math.round(total)
+        for (const [name, size] of [...units, ['millisecond', 1] as [string, number]]) {
+            const count = Math.floor(left / size)
+            left -= count * size
+            if (count > 0) parts.push(`${count} ${name}${count === 1 ? '' : 's'}`)
+        }
+        return parts.length === 0 ? '0 seconds' : parts.join(' ')
+    }
     for (const [name, size] of units) {
         if (total >= size) {
             const count = Math.floor(total / size)

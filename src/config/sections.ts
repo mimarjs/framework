@@ -106,6 +106,30 @@ export interface CacheConfig {
     redisConnection: string
 }
 
+/** A queue connection: the driver that keeps its jobs, and where. */
+export interface QueueConnectionConfig {
+    /** `sync`, `database`, `null`, or one registered with `app.queue().extend()`. */
+    driver: string
+    /** The queue a job goes on when neither its definition nor its dispatch names one. */
+    queue: string
+    /** The `database` driver's database connection; null for the default connection. */
+    connection?: string | null
+    /** The `database` driver's table, made by `queue.createTables()`. */
+    table?: string
+}
+
+export interface QueueConfig {
+    /** The connection jobs go to unless their definition or dispatch names another (QUEUE_CONNECTION). */
+    default: string
+    connections: Record<string, QueueConnectionConfig>
+    /** How long a reserved job may run before it is taken to be lost and reserved again. More than any job's timeout plus the grace. */
+    retryAfter: Temporal.Duration
+    /** How long after its timeout a job may still run before its worker stops. */
+    timeoutGrace: Temporal.Duration
+    /** Where failed jobs are recorded: a table on a database connection (null for the default). */
+    failed: { connection: string | null; table: string }
+}
+
 export interface RedisConnectionConfig {
     /** A `redis://`, `rediss://` or `unix://` URL; when set, it gives the address and the credentials. */
     url: string | null
@@ -200,6 +224,7 @@ export interface Config {
     database: DatabaseConfig
     cache: CacheConfig
     redis: RedisConfig
+    queue: QueueConfig
     vite: ViteConfig
     inertia: InertiaConfig
 }
@@ -329,6 +354,28 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             connection: env.string('CACHE_CONNECTION') ?? null,
             table: env.string('CACHE_TABLE', 'cache'),
             redisConnection: 'cache',
+        },
+        queue: {
+            // Jobs go to the database once the application names one, and run inline before that and in tests.
+            default: env.string(
+                'QUEUE_CONNECTION',
+                environment !== 'testing' && (env.has('DATABASE_URL') || env.has('DB_CONNECTION') || env.has('DB_DATABASE'))
+                    ? 'database'
+                    : 'sync',
+            ),
+            connections: {
+                sync: { driver: 'sync', queue: 'default' },
+                database: {
+                    driver: 'database',
+                    queue: 'default',
+                    connection: env.string('DB_QUEUE_CONNECTION') ?? null,
+                    table: env.string('DB_QUEUE_TABLE', 'jobs'),
+                },
+                null: { driver: 'null', queue: 'default' },
+            },
+            retryAfter: env.duration('QUEUE_RETRY_AFTER', '90s'),
+            timeoutGrace: env.duration('QUEUE_TIMEOUT_GRACE', '10s'),
+            failed: { connection: env.string('DB_QUEUE_CONNECTION') ?? null, table: env.string('QUEUE_FAILED_TABLE', 'failed_jobs') },
         },
         redis: {
             connections: {

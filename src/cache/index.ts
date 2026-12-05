@@ -13,5 +13,14 @@ export { cacheColumns, cacheLockColumns, createCacheTables, DatabaseCacheStore, 
 export { FileCacheStore } from './file.ts'
 export { CacheManager, type CacheManagerOptions, UnknownCacheStoreError } from './manager.ts'
 export { cache } from './module.ts'
+export {
+    type Attempt,
+    type BucketState,
+    CacheRateLimitStore,
+    type Limit,
+    MemoryRateLimitStore,
+    RateLimiter,
+    type RateLimitStore,
+} from './rate-limiter.ts'
 export { RedisCacheStore } from './redis.ts'
 export { type CacheStore, type CacheStoreContext, type CacheStoreFactory, MemoryCacheStore, NullCacheStore } from './store.ts'

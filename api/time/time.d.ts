@@ -7,8 +7,13 @@ export declare function today(timeZone?: string): Temporal.PlainDate;
 export declare function duration(input: DurationInput): Temporal.Duration;
 /** The length of a duration in milliseconds. Calendar units (months, years) are not allowed. */
 export declare function milliseconds(input: DurationInput): number;
-/** `'2 hours'`, `'1 minute'`, `'45 seconds'`: the largest whole unit, rounded down. Under a second: `'less than a second'`. */
-export declare function humanize(input: DurationInput): string;
+/**
+ * `'2 hours'`, `'1 minute'`, `'45 seconds'`: the largest whole unit, rounded down. Under a second: `'less than a second'`.
+ * With `{ exact: true }`, every unit, down to milliseconds: `'1 minute 30 seconds'`, `'200 milliseconds'`.
+ */
+export declare function humanize(input: DurationInput, options?: {
+    exact?: boolean;
+}): string;
 /** `'5 minutes ago'`, `'in 2 days'`, or `'just now'` within a second, measured from `now()`. */
 export declare function ago(instant: Temporal.Instant, from?: Temporal.Instant): string;
 /** For libraries that need a `Date`. */

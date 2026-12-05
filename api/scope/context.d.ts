@@ -1,6 +1,10 @@
 import { MimarError } from '../errors/index.ts';
 import { type ContextKey, type Deferred, type ScopeKind } from './scope.ts';
-/** A typed key for a context value. The name appears in logs and in job payloads, so keep it short and stable. */
+/**
+ * A typed key for a context value. The name appears in logs and in job payloads, so keep it short and stable. Keys are
+ * one per name: `contextKey('team')` returns the same key wherever it is called, which is how a queued job finds the
+ * values its dispatcher set.
+ */
 export declare function contextKey<T>(name: string): ContextKey<T>;
 /** Values attached to the current unit of work: logged with every line, and copied into jobs dispatched from it. */
 export declare const context: Readonly<{

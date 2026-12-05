@@ -40,6 +40,8 @@ export interface Scope {
     /** The `once()` computations running in this chain of calls, to detect a computation that waits for itself. */
     readonly computing: ReadonlySet<string>;
 }
+/** The context key named `name`: the same key for every call with that name. */
+export declare function contextKeyNamed<T>(name: string): ContextKey<T>;
 /** Thrown when a helper that needs an application runs outside any scope. */
 export declare class OutsideScopeError extends MimarError {
     constructor(helper: string);
