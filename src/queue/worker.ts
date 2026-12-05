@@ -267,7 +267,10 @@ export class QueueWorker {
                         // Between jobs: a restart asked for since this worker started stops it.
                         if ((await manager.restartedAt()) !== restartAtStart) return 'restart' as const
                         const queues = await manager.active(this.#connection, this.#queues)
-                        return queues.length > 0 ? driver.pop(queues, wanted) : []
+                        if (queues.length === 0) return []
+                        // A driver may wait for a job only while nothing runs, so a finished job frees its slot at once.
+                        const wait = this.#inFlight.size === 0 && this.#options.stopWhenEmpty !== true
+                        return driver.pop(queues, wanted, { wait, signal: halt })
                     })
                     if (next === 'restart') {
                         stop = 'restart'
@@ -360,6 +363,14 @@ export class QueueWorker {
             await this.#failForGood(reserved, restored, null, new UnknownJobError(envelope.name, manager.version), true)
             return
         }
+        if (envelope.batch !== undefined && (await manager.batchCancelled(envelope.batch))) {
+            // The batch's other jobs still count this one, so its finally callback comes.
+            await this.#follow(envelope, () => manager.completed(envelope))
+            await this.#ack(reserved)
+            await manager.releaseUnique(envelope)
+            this.#log(`${job.name} ${envelope.id} skipped: its batch was cancelled`)
+            return
+        }
         const attempt = reserved.attempts - envelope.interrupted
         if (attempt > job.tries) {
             await this.#failForGood(reserved, restored, job, new MaxAttemptsExceededError(job.name, job.tries), true)
@@ -382,6 +393,7 @@ export class QueueWorker {
             attempt,
             queue: reserved.queue,
             connection: this.#connection,
+            batchId: envelope.batch ?? envelope.batchCallback ?? null,
             values: restored.values,
             hidden: restored.hidden,
             grace: manager.grace,
@@ -410,6 +422,8 @@ export class QueueWorker {
         const { envelope } = restored
         switch (outcome.kind) {
             case 'done':
+                // Before the job leaves its queue: a worker that dies here runs the job again, rather than lose what follows.
+                await this.#follow(envelope, () => this.#manager.completed(envelope))
                 await this.#ack(reserved)
                 await this.#manager.releaseUnique(envelope)
                 this.#log(`${label} done in ${took}`)
@@ -473,9 +487,19 @@ export class QueueWorker {
         if (report) this.#app.report(error, { job: envelope.name, id: envelope.id })
         if (job !== null) await runFailedHook(this.#app, job, envelope.payload, error, restored)
         await this.#record({ id: envelope.id, queue: reserved.queue, envelope: encodeEnvelope(envelope) }, error)
+        await this.#follow(envelope, () => this.#manager.failedForGood(envelope))
         await this.#ack(reserved)
         await this.#manager.releaseUnique(envelope)
         this.#log(`${envelope.name} ${envelope.id} failed: ${errorText(error)}`)
+    }
+
+    /** Runs what follows a job (its chain, its batch); an error there is reported, and the job still leaves its queue. */
+    async #follow(envelope: Envelope, work: () => Promise<void>): Promise<void> {
+        try {
+            await work()
+        } catch (error) {
+            this.#app.report(error, { during: `dispatching what follows the job "${envelope.name}"`, id: envelope.id })
+        }
     }
 
     async #failUnreadable(reserved: ReservedJob, error: unknown): Promise<void> {

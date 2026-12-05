@@ -3,13 +3,15 @@ import type { QueueConfig } from '../config/index.ts';
 import type { Encrypter } from '../crypt/index.ts';
 import type { DatabaseConnection } from '../db/index.ts';
 import { MimarError } from '../errors/index.ts';
+import type { RedisClient } from '../redis/index.ts';
 import { type ContextKey, type ScopeApplication } from '../scope/index.ts';
 import type { Clock, Frozen } from '../support/index.ts';
+import { BatchStore, PendingBatch, PendingChain } from './batches.ts';
 import { type QueueDriver, type QueueDriverFactory } from './driver.ts';
 import { type Envelope } from './envelope.ts';
 import { FailedJobStore } from './failed.ts';
 import { QueueFake } from './fake.ts';
-import { type AnyJob, type DispatchOptions, JobDispatcher } from './job.ts';
+import { type AnyJob, type DispatchOptions, type AnyJobCall, JobDispatcher } from './job.ts';
 /** Thrown when a job is dispatched on an application that does not know it. */
 export declare class UnregisteredJobError extends MimarError {
     constructor(name: string);
@@ -32,6 +34,8 @@ export interface QueueManagerOptions {
     readonly drivers?: ReadonlyMap<string, QueueDriverFactory>;
     /** The application's database connections: null for the default one. */
     readonly database: (name: string | null) => DatabaseConnection;
+    /** The application's Redis connections, by name. */
+    readonly redis: (name: string) => RedisClient;
     /** Encrypts the hidden context values that travel with a job. */
     readonly encrypter: () => Encrypter;
     /** The cache that keeps pauses, the restart signal and unique-job locks: one that every worker shares. */
@@ -67,6 +71,23 @@ export declare class QueueManager extends JobDispatcher {
     /** Whether connection `name` runs its jobs when they are dispatched. */
     isSync(name: string): boolean;
     prepare(job: AnyJob, payload: unknown, helper: string): (options: DispatchOptions) => Promise<string | null>;
+    /** Jobs that run one after another: `await queue.chain([A.with(a), B.with(b)]).catch(C.with(c)).dispatch()`. */
+    chain(jobs: readonly AnyJobCall[]): PendingChain;
+    /**
+     * Jobs that run side by side, with their progress kept in `job_batches`:
+     * `await queue.batch([ImportRow.with(row), …]).then(ImportDone.with({ id })).dispatch()`.
+     */
+    batch(jobs: readonly AnyJobCall[]): PendingBatch;
+    /** Queues several jobs at once, with one push per queue where the driver allows it. Gives their ids, as dispatch does. */
+    bulk(jobs: readonly AnyJobCall[]): Promise<(string | null)[]>;
+    /** The `job_batches` table (on DB_QUEUE_CONNECTION). */
+    batches(): BatchStore;
+    /** What follows a job that is done: its batch counts it, and the next job of its chain is dispatched. */
+    completed(envelope: Envelope): Promise<void>;
+    /** What follows a job that failed for good: its batch counts it, and its chain's catch job is dispatched. */
+    failedForGood(envelope: Envelope): Promise<void>;
+    /** Whether the batch `id` was cancelled, so its jobs are skipped. */
+    batchCancelled(id: string): Promise<boolean>;
     /** Frees a unique job's lock: it is done, or failed for good. */
     releaseUnique(envelope: Envelope): Promise<void>;
     /** Reads a stored job back, with its dispatcher's context. */

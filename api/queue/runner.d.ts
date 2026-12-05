@@ -58,6 +58,8 @@ export interface Attempt {
     readonly attempt: number;
     readonly queue: string;
     readonly connection: string;
+    /** The batch the job belongs to or is a callback of, or null. */
+    readonly batchId?: string | null;
     readonly values: Iterable<[ContextKey<unknown>, unknown]>;
     readonly hidden: Iterable<[ContextKey<unknown>, unknown]>;
     /** Milliseconds after the timeout before the attempt is given up as hung. */

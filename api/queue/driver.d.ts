@@ -1,5 +1,7 @@
+import type { Cache } from '../cache/index.ts';
 import type { QueueConnectionConfig } from '../config/index.ts';
 import type { DatabaseConnection } from '../db/index.ts';
+import type { RedisClient } from '../redis/index.ts';
 import type { Clock } from '../support/index.ts';
 /** A job a worker has reserved. */
 export interface ReservedJob {
@@ -11,6 +13,15 @@ export interface ReservedJob {
     /** Reservations so far, this one included. */
     readonly attempts: number;
 }
+export interface PopOptions {
+    /**
+     * Whether the driver may wait on its service for a job to arrive when there is none (Redis's blocking pop, SQS's
+     * long polling). The worker asks for it only when it has nothing running. Default false: return at once.
+     */
+    readonly wait?: boolean;
+    /** Aborts when the worker stops: a driver that is waiting stops waiting and returns no job. */
+    readonly signal?: AbortSignal;
+}
 export interface QueueDriver {
     /** Stores a job on `queue`, to be reserved no sooner than `delay` milliseconds from now. */
     push(queue: string, envelope: string, delay: number): Promise<void>;
@@ -21,7 +32,7 @@ export interface QueueDriver {
      * reserved by one caller only, and is due again if it is not acknowledged or released within the retry-after
      * time (a worker that died).
      */
-    pop(queues: readonly string[], count: number): Promise<ReservedJob[]>;
+    pop(queues: readonly string[], count: number, options?: PopOptions): Promise<ReservedJob[]>;
     /** Removes a reserved job: it is done, or has failed for good. Does nothing if the reservation was lost. */
     ack(job: ReservedJob): Promise<void>;
     /** Puts a reserved job back, due after `delay` milliseconds, with `envelope` as its new stored form. */
@@ -42,6 +53,10 @@ export interface QueueDriverContext {
     readonly retryAfter: number;
     /** The application's database connections: null for the default one. */
     readonly database: (name: string | null) => DatabaseConnection;
+    /** The application's Redis connections, by name. */
+    readonly redis: (name: string) => RedisClient;
+    /** The cache every worker shares. */
+    readonly cache: () => Cache;
 }
 export type QueueDriverFactory = (context: QueueDriverContext) => QueueDriver;
 /** The `null` driver: every job is discarded. */

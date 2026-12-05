@@ -1,5 +1,6 @@
 // The queue commands: queue:work, the worker; queue:restart; failed jobs (queue:failed, queue:retry, queue:forget,
-// queue:flush, queue:prune-failed); and queues (queue:clear, queue:pause, queue:continue, queue:monitor).
+// queue:flush, queue:prune-failed); batches (queue:prune-batches); and queues (queue:clear, queue:pause,
+// queue:continue, queue:monitor).
 import { CacheManager } from '../cache/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { QueueManager } from '../queue/index.ts'
@@ -184,6 +185,26 @@ const pruneFailed = defineCommand({
     },
 })
 
+const pruneBatches = defineCommand({
+    name: 'queue:prune-batches',
+    description: 'Delete the records of batches that finished more than --hours ago, and, if asked, of old unfinished or cancelled ones.',
+    flags: {
+        hours: flag.number('How long ago a batch must have finished to go, in hours.').default(24),
+        unfinished: flag.number('Also delete unfinished batches created more than this many hours ago.').optional(),
+        cancelled: flag.number('Also delete cancelled batches created more than this many hours ago.').optional(),
+    },
+    async run({ flags, io }) {
+        const queues = manager('queue:prune-batches')
+        const now = queues.clock.now()
+        const removed = await queues.batches().prune({
+            finished: now.subtract({ hours: flags.hours }),
+            ...(flags.unfinished === undefined ? {} : { unfinished: now.subtract({ hours: flags.unfinished }) }),
+            ...(flags.cancelled === undefined ? {} : { cancelled: now.subtract({ hours: flags.cancelled }) }),
+        })
+        io.success(`Deleted ${removed} batch ${removed === 1 ? 'record' : 'records'}.`)
+    },
+})
+
 const clear = defineCommand({
     name: 'queue:clear',
     description: 'Delete the jobs waiting on a queue. Jobs running are left to finish.',
@@ -264,4 +285,17 @@ const monitor = defineCommand({
     },
 })
 
-export const queueCommands = Object.freeze([work, restart, failed, retry, forget, flush, pruneFailed, clear, pause, resume, monitor])
+export const queueCommands = Object.freeze([
+    work,
+    restart,
+    failed,
+    retry,
+    forget,
+    flush,
+    pruneFailed,
+    pruneBatches,
+    clear,
+    pause,
+    resume,
+    monitor,
+])

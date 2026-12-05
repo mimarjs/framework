@@ -1,6 +1,7 @@
+import type { Batch, PendingBatch, PendingChain } from './batches.ts';
 import type { QueueFake } from './fake.ts';
 import type { FailedJobStore } from './failed.ts';
-import type { AnyJob } from './job.ts';
+import type { AnyJob, AnyJobCall } from './job.ts';
 export declare const queue: Readonly<{
     /**
      * Catches dispatched jobs instead of queueing them, for the rest of the test: `const queued = queue.fake()`, or
@@ -23,4 +24,18 @@ export declare const queue: Readonly<{
     failed: () => FailedJobStore;
     /** Queues a failed job again; whether there was one with that id. */
     retry: (id: string) => Promise<boolean>;
+    /**
+     * Jobs that run one after another, each when the one before is done:
+     * `await queue.chain([Transcode.with({ id }), Publish.with({ id })]).catch(Cleanup.with({ id })).dispatch()`.
+     */
+    chain: (jobs: readonly AnyJobCall[]) => PendingChain;
+    /**
+     * Jobs that run side by side, with their progress kept, and jobs to dispatch when they are done:
+     * `const batch = await queue.batch(rows.map((row) => ImportRow.with(row))).then(ImportDone.with({ id })).dispatch()`.
+     */
+    batch: (jobs: readonly AnyJobCall[]) => PendingBatch;
+    /** A batch as it stands now, or null: `(await queue.findBatch(id))?.progress`. */
+    findBatch: (id: string) => Promise<Batch | null>;
+    /** Queues several jobs at once: `await queue.bulk([A.with(a), B.with(b)])` gives their ids. */
+    bulk: (jobs: readonly AnyJobCall[]) => Promise<(string | null)[]>;
 }>;

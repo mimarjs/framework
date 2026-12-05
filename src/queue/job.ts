@@ -3,6 +3,7 @@
 // from a file path. Its options belong to the definition: a deploy changes them for jobs already queued.
 import { MimarError } from '../errors/index.ts'
 import { currentApplication, currentScope, report } from '../scope/index.ts'
+import { checkPayload } from './envelope.ts'
 import type { DurationInput } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 
@@ -19,6 +20,8 @@ export interface JobContext {
     readonly maxTries: number
     readonly queue: string
     readonly connection: string
+    /** The batch the job was dispatched in (`queue.batch()`), or whose `then`, `catch` or `finally` job it is; else null. `await queue.findBatch(job.batchId)`. */
+    readonly batchId: string | null
     /** Aborted at the job's timeout and when its worker stops. Pass it to work that can be cancelled. */
     readonly signal: AbortSignal
     /** Puts the job back on its queue, to run again after `delay`. Counts as an attempt, not as an error. */
@@ -165,6 +168,15 @@ export type PayloadArgs<P> = unknown extends P
         ? [payload?: P]
         : [payload: P]
 
+/** A job with its payload, to dispatch later: a link of a chain, a job of a batch, or a callback. `Job.with(payload)`. */
+export interface JobCall<P = unknown> {
+    readonly job: JobDefinition<P>
+    readonly payload: P
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: a job call of any payload.
+export type AnyJobCall = JobCall<any>
+
 export interface JobDefinition<P> {
     readonly [jobBrand]: true
     readonly name: string
@@ -188,6 +200,8 @@ export interface JobDefinition<P> {
     dispatch(...payload: PayloadArgs<P>): PendingDispatch
     /** Runs the job now, in this process, in a scope of its own; its error is thrown. */
     dispatchSync(...payload: PayloadArgs<P>): Promise<void>
+    /** The job with its payload, to chain, batch or call back later: `queue.chain([Transcode.with({ id }), Publish.with({ id })])`. */
+    with(...payload: PayloadArgs<P>): JobCall<P>
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: a job of any payload.
@@ -261,6 +275,11 @@ export function defineJob<P>(options: JobOptions<P>): JobDefinition<P> {
         },
         dispatchSync(...args: PayloadArgs<P>): Promise<void> {
             return dispatcher(`${name}.dispatchSync()`).runNow(definition, args[0] ?? null)
+        },
+        with(...args: PayloadArgs<P>): JobCall<P> {
+            const payload = (args[0] ?? null) as P
+            checkPayload(name, payload)
+            return Object.freeze({ job: definition, payload })
         },
     }
     return Object.freeze(definition)

@@ -122,6 +122,10 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly hours: import("../console/command.ts").Flag<number>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly hours: import("../console/command.ts").Flag<number>;
+    readonly unfinished: import("../console/command.ts").Flag<number | undefined>;
+    readonly cancelled: import("../console/command.ts").Flag<number | undefined>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly host: import("../console/command.ts").Flag<string | undefined>;
     readonly port: import("../console/command.ts").Flag<number | undefined>;
 }> | import("../console/command.ts").CommandDefinition<{}, {

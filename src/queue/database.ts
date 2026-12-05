@@ -173,5 +173,5 @@ export async function createQueueTables(): Promise<void> {
     const builder = (name: string | null | undefined) => (name === null || name === undefined ? schema : schema.connection(name))
     await builder(jobs?.connection).create(jobs?.table ?? 'jobs', jobColumns)
     await builder(config.failed.connection).create(config.failed.table, failedJobColumns)
-    await builder(jobs?.connection).create('job_batches', jobBatchColumns)
+    await builder(config.batches.connection).create(config.batches.table, jobBatchColumns)
 }

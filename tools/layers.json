@@ -39,6 +39,9 @@
             "layer": 1,
             "subpath": "./hash"
         },
+        "aws": {
+            "layer": 1
+        },
         "tracing": {
             "layer": 1,
             "subpath": "./tracing"
