@@ -30,9 +30,26 @@ function hashed(text: string): string {
     return createHash('sha256').update(text).digest('hex')
 }
 
+/**
+ * Runs a file operation, again a few times on Windows while it fails with EPERM, EACCES or EBUSY: there a file that
+ * another caller is deleting, or holds open while it is replaced, refuses access for a moment.
+ */
+async function retryOnWindows<T>(operation: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await operation()
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code
+            const transient = process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')
+            if (!transient || attempt === 10) throw error
+            await wait(attempt * 5)
+        }
+    }
+}
+
 async function readJson<T>(path: string): Promise<T | null> {
     try {
-        return JSON.parse(await readFile(path, 'utf8')) as T
+        return JSON.parse(await retryOnWindows(() => readFile(path, 'utf8'))) as T
     } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'ENOENT' || error instanceof SyntaxError) return null
@@ -44,7 +61,7 @@ async function writeJson(path: string, value: unknown): Promise<void> {
     await mkdir(dirname(path), { recursive: true })
     const temporary = `${path}.${randomUUID()}.tmp`
     await writeFile(temporary, JSON.stringify(value), { mode: 0o600 })
-    await rename(temporary, path)
+    await retryOnWindows(() => rename(temporary, path))
 }
 
 /** Every file under `directory`, recursively; none when it does not exist. */
@@ -56,6 +73,15 @@ async function filesUnder(directory: string): Promise<string[]> {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
         throw error
     }
+}
+
+/**
+ * Whether opening a lock file failed because someone else holds it. On Windows a lock file that its holder is deleting
+ * cannot be opened until the delete completes, and the open fails with EPERM (or EACCES) instead of EEXIST.
+ */
+function lockTaken(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'EEXIST' || (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))
 }
 
 export class FileCacheStore implements CacheStore {
@@ -107,7 +133,7 @@ export class FileCacheStore implements CacheStore {
                 await (await open(mutex, 'wx')).close()
                 break
             } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+                if (!lockTaken(error)) throw error
                 const age = await stat(mutex).then(
                     (info) => performance.timeOrigin + performance.now() - info.mtimeMs,
                     () => 0,
