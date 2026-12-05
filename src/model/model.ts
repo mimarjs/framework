@@ -7,7 +7,7 @@ import { crypt } from '../crypt/index.ts'
 import { type DatabaseConnection, DatabaseManager, isSql } from '../db/index.ts'
 import { hash, Password } from '../hash/index.ts'
 import { scope } from '../scope/index.ts'
-import type { JsonValue } from '../support/index.ts'
+import { type JsonValue, type PlainDataDescription, plainDataKey } from '../support/index.ts'
 import { ulid, uuid } from '../str/index.ts'
 import { now } from '../time/index.ts'
 import { type ColumnKind, type Columns, isColumn } from './columns.ts'
@@ -646,6 +646,11 @@ export class ModelBase {
     /** The row as `toWire()` sends it: the same as its JSON. */
     [toWireKey](): Record<string, unknown> {
         return this.toJSON()
+    }
+
+    /** What a row is called when it is passed where plain data belongs: a cached value, a job's payload. */
+    [plainDataKey](): PlainDataDescription {
+        return { kind: 'model', name: displayName(this.constructor as unknown as RuntimeModel) }
     }
 
     /** The columns, minus hidden ones, and the relationships loaded, recursively. */

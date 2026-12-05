@@ -214,7 +214,7 @@
         "check": "biome check . && pnpm typecheck && node tools/check-layers.ts && node tools/check-exports.ts && pnpm build && node tools/api-snapshot.ts --check && node tools/check-docs.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p benchmarks/tsconfig.json",
         "test": "node --test --conditions=mimar-source \"tests/**/*.test.ts\" \"tools/*.test.ts\"",
-        "test:db": "TEST_DATABASES=sqlite,postgres,mysql node --test --conditions=mimar-source \"tests/**/*.test.ts\"",
+        "test:db": "TEST_DATABASES=sqlite,postgres,mysql,redis node --test --conditions=mimar-source \"tests/**/*.test.ts\"",
         "test:browser": "node --test --conditions=mimar-source \"tests/**/*.browser.ts\"",
         "test:e2e": "node --test \"tests/e2e/*.e2e.ts\"",
         "api:update": "pnpm build && node tools/api-snapshot.ts --update",
@@ -232,6 +232,7 @@
         "kysely": "^0.29.0",
         "mysql2": "^3.26.0",
         "pg": "^8.23.0",
+        "redis": "^6.4.0",
         "vite": "^8.0.0"
     },
     "peerDependenciesMeta": {
@@ -242,6 +243,9 @@
             "optional": true
         },
         "pg": {
+            "optional": true
+        },
+        "redis": {
             "optional": true
         },
         "vite": {
@@ -263,6 +267,7 @@
         "playwright-core": "1.65.0",
         "react": "19.3.1",
         "react-dom": "19.3.1",
+        "redis": "^6.4.0",
         "typescript": "^7.0.2",
         "vite": "8.4.1"
     }

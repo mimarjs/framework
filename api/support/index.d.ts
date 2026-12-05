@@ -1,4 +1,5 @@
 export { type Clock, systemClock } from './clock.ts';
+export { decodePlainData, encodePlainData, NotPlainDataError, type PlainDataDescription, plainDataKey } from './data.ts';
 export type { Register } from './register.ts';
 export { formatList, truncate } from './text.ts';
 export { assertTrue, assertType, type Equal } from './type-assertions.ts';

@@ -2,6 +2,7 @@ export { type ConfigChange, ConfigRepository, type ConfigSection, config, define
 export {
     type AppConfig,
     type AuthConfig,
+    type CacheConfig,
     type Config,
     type ConfigProblem,
     type DatabaseConfig,
@@ -15,6 +16,8 @@ export {
     type MailConfig,
     type LogLevel,
     logLevels,
+    type RedisConfig,
+    type RedisConnectionConfig,
     type ServerConfig,
     type SessionConfig,
     type SslMode,

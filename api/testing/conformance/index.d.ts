@@ -1,3 +1,4 @@
+export { type CacheConformanceOptions, testCacheStore } from './cache.ts';
 export { type DatabaseConformanceOptions, testDatabaseDriver } from './database.ts';
 export { testFactories } from './factories.ts';
 export type { ConformanceDatabase } from './harness.ts';

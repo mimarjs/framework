@@ -334,6 +334,21 @@
             "why": "the schema builder runs its statements on the database connections"
         },
         {
+            "from": "cache",
+            "to": "db",
+            "why": "the database store keeps entries and locks in tables"
+        },
+        {
+            "from": "cache",
+            "to": "schema",
+            "why": "cache.createTables() makes the database store's tables in a migration"
+        },
+        {
+            "from": "cache",
+            "to": "redis",
+            "why": "the redis store runs on the application's Redis connections"
+        },
+        {
             "from": "auth",
             "to": "http",
             "why": "auth is middleware, and its errors render responses"

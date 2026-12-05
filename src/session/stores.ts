@@ -65,6 +65,15 @@ export class MemorySessionStore implements SessionStore {
 const lockTimeout = 10_000
 const staleLock = 30_000
 
+/**
+ * Whether opening a lock file failed because another request holds it. On Windows a lock file that its holder is
+ * deleting cannot be opened until the delete completes, and the open fails with EPERM (or EACCES) instead of EEXIST.
+ */
+function lockTaken(error: unknown): boolean {
+    const code = (error as NodeJS.ErrnoException).code
+    return code === 'EEXIST' || (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))
+}
+
 /** One file per session in a folder (storage/framework/sessions). Saves from several processes are serialized with lock files. */
 export class FileSessionStore implements SessionStore {
     readonly #directory: string
@@ -123,7 +132,7 @@ export class FileSessionStore implements SessionStore {
                 await handle.close()
                 break
             } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+                if (!lockTaken(error)) throw error
                 const age = await stat(path).then(
                     (info) => performance.timeOrigin + performance.now() - info.mtimeMs,
                     () => 0,
