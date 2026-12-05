@@ -1,7 +1,11 @@
-# Releases are made only by this workflow, never from a developer machine. Publishing uses npm trusted publishing
-# (OpenID Connect, no token) with staged publishing, from the protected `release` environment.
+# Releases are made only by this workflow, never from a developer machine.
 #
-# Until the first alpha the workflow runs as a dry run: it builds, checks and packs, and prints what would be published.
+# On every push to main it checks, tests and packs, and prints what would be published (the dry run).
+#
+# To publish: version on main first (`pnpm changeset version`, committed), then run this workflow by hand with "publish".
+# The publish job runs in the protected `release` environment, which waits for the owner's approval, and publishes with
+# npm trusted publishing (OpenID Connect, no token) as a staged release: nothing is installable until the owner approves
+# it on npmjs.com with 2FA. changesets publishes an alpha under `latest` while every version of the package is an alpha.
 name: Release
 
 on:
@@ -10,7 +14,7 @@ on:
     workflow_dispatch:
         inputs:
             publish:
-                description: Publish for real (only once the first alpha is approved)
+                description: Publish the version on main (staged; approve it on npmjs.com afterwards)
                 type: boolean
                 default: false
 
@@ -22,7 +26,38 @@ concurrency:
     cancel-in-progress: false
 
 jobs:
-    release:
+    dry-run:
+        if: ${{ !inputs.publish }}
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
+                  cache: pnpm
+                  registry-url: https://registry.npmjs.org
+            # The guides of the version being released. During the alphas that is `main`; later, the branch of the minor version.
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/docs
+                  ref: main
+                  path: .docs
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm check
+              env:
+                  MIMAR_DOCS_PATH: .docs
+            - run: pnpm test
+            - run: node tools/copy-docs.ts --from .docs
+            - name: What would be published
+              run: |
+                  npm pack --dry-run
+                  pnpm changeset status --verbose || true
+
+    publish:
+        if: ${{ inputs.publish }}
         runs-on: ubuntu-latest
         environment: release
         permissions:
@@ -39,7 +74,7 @@ jobs:
                   check-latest: true
                   cache: pnpm
                   registry-url: https://registry.npmjs.org
-            # The guides of the version being released. Before 1.0 that is `main`; afterwards, the branch of the minor version.
+            # The guides of the version being released. During the alphas that is `main`; later, the branch of the minor version.
             - uses: actions/checkout@v5
               with:
                   repository: mimarjs/docs
@@ -51,14 +86,14 @@ jobs:
                   MIMAR_DOCS_PATH: .docs
             - run: pnpm test
             - run: node tools/copy-docs.ts --from .docs
-            - name: Pack (dry run)
-              if: ${{ !inputs.publish }}
+            - name: Refuse unversioned changes
               run: |
-                  npm pack --dry-run
-                  pnpm changeset status --verbose || true
-            - name: Version or publish
-              if: ${{ inputs.publish }}
-              uses: changesets/action@v1
+                  if ls .changeset/*.md 2>/dev/null | grep -v README.md; then
+                      echo "These changesets are not versioned yet. Run pnpm changeset version on main, commit, and run this again." >&2
+                      exit 1
+                  fi
+            # Stages the packages (stagedPublishing in .changeset/config.json), tags the commit and makes the GitHub release.
+            - uses: changesets/action@v1
               with:
                   publish: pnpm changeset publish
               env:
