@@ -1,3 +1,4 @@
+import type { Cache } from '../cache/index.ts';
 import { HttpError } from '../errors/index.ts';
 import type { Clock, DurationInput } from '../support/index.ts';
 import type { HttpRequest } from './request.ts';
@@ -21,6 +22,20 @@ export interface BucketState {
  * `change`, and stores the result for `ttl` milliseconds. The cache's stores implement it.
  */
 export interface RateLimitStore {
+    update<R>(key: string, change: (state: BucketState | null) => {
+        state: BucketState;
+        result: R;
+    }, ttl: number): Promise<R>;
+    forget(key: string): Promise<void>;
+}
+/**
+ * Buckets in a cache store. An update holds the bucket's cache lock while it reads and writes, so attempts from other
+ * processes are counted one after the other; attempts from this process queue per bucket before they take the lock.
+ */
+export declare class CacheRateLimitStore implements RateLimitStore {
+    #private;
+    /** `cache` is called on each update, so the store is chosen on first use. */
+    constructor(cache: () => Cache);
     update<R>(key: string, change: (state: BucketState | null) => {
         state: BucketState;
         result: R;

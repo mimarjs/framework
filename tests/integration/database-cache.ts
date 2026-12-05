@@ -1,6 +1,6 @@
 // The `database` cache store on a real database: the cache conformance suite, the tables `cache.createTables()`
-// makes, pruning, and locks that other processes see while a transaction is open. Run from database.test.ts, so it
-// shares the test database with the other suites one after the other.
+// makes, pruning, locks that other processes see while a transaction is open, and rate limits shared between
+// processes. Run from database.test.ts, so it shares the test database with the other suites one after the other.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { Cache, cache, DatabaseCacheStore } from 'mimar/cache'
@@ -9,6 +9,7 @@ import { schema } from 'mimar/schema'
 import { createTestApp, type TestApplication } from 'mimar/testing'
 import { testCacheStore } from 'mimar/testing/conformance'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
+import { assertSharedLimit } from '../http/shared-limits.ts'
 
 /** The suite on the database `env` points at (DATABASE_URL, or the DB_ variables). */
 export function testDatabaseCache(name: string, env: Record<string, string>): void {
@@ -132,6 +133,34 @@ export function testDatabaseCache(name: string, env: Record<string, string>): vo
                 })
             } finally {
                 await other.close()
+            }
+        })
+
+        test('limiters in several processes share a rate limit', async () => {
+            // On PostgreSQL and MySQL the other processes have connections of their own; SQLite in memory has one.
+            const others =
+                name === 'sqlite'
+                    ? []
+                    : [0, 1].map(
+                          () => new DatabaseManager({ config: instance.config.database, basePath: instance.app.basePath, debug: false }),
+                      )
+            const open = (manager?: DatabaseManager) =>
+                new Cache({
+                    name: 'database',
+                    store: new DatabaseCacheStore({
+                        connection: manager === undefined ? connection : () => manager.connection(),
+                        table: 'cache',
+                        clock: instance.clock,
+                    }),
+                    prefix: 'limits:',
+                    clock: instance.clock,
+                })
+            try {
+                instance.freezeTime()
+                await unit(() => assertSharedLimit([open(), ...(others.length > 0 ? others.map(open) : [open()])], instance.clock))
+            } finally {
+                instance.travelBack()
+                await Promise.all(others.map((manager) => manager.close()))
             }
         })
     })

@@ -5,15 +5,18 @@
 // Concurrent requests on one session do not lose writes: a save applies only the keys this request changed, on top of
 // what the store holds at that moment, while holding the session's lock.
 import { join } from 'node:path'
+import { Cache, RedisCacheStore } from '../cache/index.ts'
 import type { SessionConfig } from '../config/index.ts'
 import type { Encrypter } from '../crypt/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { type CookieOptions, HttpRequest, HttpResponse, serializeCookie } from '../http/index.ts'
+import type { RedisManager } from '../redis/index.ts'
 import { report } from '../scope/index.ts'
 import type { Clock, Frozen } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { newSessionId, Session, type SessionChanges, type SessionData, sessionIdPattern } from './session.ts'
+import { CacheSessionStore } from './cache-store.ts'
 import { DatabaseSessionStore } from './database.ts'
 import { FileSessionStore, MemorySessionStore, type SessionStore } from './stores.ts'
 
@@ -40,7 +43,7 @@ export class SessionTooLargeError extends MimarError {
 }
 
 export class SessionManager {
-    static readonly builtInDrivers: readonly string[] = ['cookie', 'database', 'file', 'memory']
+    static readonly builtInDrivers: readonly string[] = ['cookie', 'database', 'file', 'memory', 'redis']
 
     readonly config: Frozen<SessionConfig>
     readonly #basePath: string
@@ -50,6 +53,7 @@ export class SessionManager {
     readonly #locks = new Map<string, Promise<void>>()
     readonly #dontFlash: () => readonly string[]
     readonly #database: ((name: string | null) => DatabaseConnection) | undefined
+    readonly #redis: (() => RedisManager) | undefined
     #store: SessionStore | null | undefined
 
     constructor(options: {
@@ -63,6 +67,8 @@ export class SessionManager {
         dontFlash?: () => readonly string[]
         /** The `database` driver's connection by name, or the default connection for null. */
         database?: (name: string | null) => DatabaseConnection
+        /** The application's Redis connections, for the `redis` driver. */
+        redis?: () => RedisManager
     }) {
         this.config = options.config
         this.#basePath = options.basePath
@@ -71,6 +77,7 @@ export class SessionManager {
         this.#drivers = options.drivers ?? new Map()
         this.#dontFlash = options.dontFlash ?? (() => [])
         this.#database = options.database
+        this.#redis = options.redis
     }
 
     /** Fields never flashed back to a form, besides password fields. */
@@ -107,10 +114,24 @@ export class SessionManager {
                 lifetime: this.config.lifetime,
                 clock: this.#clock,
             })
+        } else if (driver === 'redis') {
+            const redis = this.#redis
+            if (redis === undefined) {
+                throw new MimarError('E_UNKNOWN_DRIVER', 'The redis session driver needs Redis: this session manager was made without it.')
+            }
+            const name = this.config.connection ?? 'default'
+            // Each session is an entry named by its id, after the cookie's name: `<app>-session:<id>`.
+            const cache = new Cache({
+                name: 'redis',
+                store: new RedisCacheStore(() => redis().connection(name, 'The redis session driver')),
+                prefix: `${this.config.cookie}:`,
+                clock: this.#clock,
+            })
+            this.#store = new CacheSessionStore({ cache: () => cache, clock: this.#clock })
         } else {
             throw new MimarError(
                 'E_UNKNOWN_DRIVER',
-                `SESSION_DRIVER is "${driver}", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().`,
+                `SESSION_DRIVER is "${driver}", which is not a session driver. Use cookie, database, file, memory or redis, or register one with app.session().extend().`,
             )
         }
         return this.#store

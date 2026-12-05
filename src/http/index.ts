@@ -78,6 +78,7 @@ export {
     type Attempt,
     type BucketState,
     type Limit,
+    CacheRateLimitStore,
     MemoryRateLimitStore,
     RateLimiter,
     type RateLimitStore,

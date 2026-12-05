@@ -225,7 +225,7 @@ describe('session configuration', () => {
                 error.problems?.some(
                     (problem) =>
                         problem.message ===
-                        'SESSION_DRIVER is "carrier-pigeon", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().',
+                        'SESSION_DRIVER is "carrier-pigeon", which is not a session driver. Use cookie, database, file, memory or redis, or register one with app.session().extend().',
                 ),
             )
             return true
@@ -238,6 +238,19 @@ describe('session configuration', () => {
                         (problem) =>
                             problem.message ===
                             'SESSION_CONNECTION is "reporting", which is not a database connection. Use one of: default.',
+                    ),
+                )
+                return true
+            },
+        )
+        await assert.rejects(
+            app({ SESSION_DRIVER: 'redis', SESSION_CONNECTION: 'sessions' }),
+            (error: Error & { problems?: { message: string }[] }) => {
+                assert.ok(
+                    error.problems?.some(
+                        (problem) =>
+                            problem.message ===
+                            'SESSION_CONNECTION is "sessions", which is not a Redis connection. Use one of: default, cache.',
                     ),
                 )
                 return true

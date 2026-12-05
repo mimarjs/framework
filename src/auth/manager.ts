@@ -1,6 +1,7 @@
 // The session guard as `withAuth()` set it up: the user model, the column users sign in with, the pages the
 // framework redirects to, and the "remember me" cookie.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { Cache, MemoryCacheStore } from '../cache/index.ts'
 import type { AuthConfig, SessionConfig } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { type Hasher, Password, type PasswordHash } from '../hash/index.ts'
@@ -71,6 +72,11 @@ export interface AuthManagerOptions {
     readonly session: SessionConfig
     /** The application's clock, for reset tokens. */
     readonly clock: Clock
+    /**
+     * The cache that keeps reset tokens: the application passes its default store, or `memory` when that is `null`.
+     * Without one, tokens are kept in this manager's memory.
+     */
+    readonly cache?: () => Cache
     /** APP_URL: links in mail are built on it, so a forged Host header cannot change where they point. */
     readonly appUrl: string
     /** Sends the reset and verification mails. */
@@ -96,7 +102,18 @@ export class AuthManager {
         this.session = options.session
         this.appUrl = options.appUrl
         this.mail = options.mail
-        this.resetTokens = new ResetTokens(options.clock)
+        let cache = options.cache
+        if (cache === undefined) {
+            const own = new Cache({
+                name: 'memory',
+                store: new MemoryCacheStore(options.clock),
+                prefix: '',
+                clock: options.clock,
+                shared: false,
+            })
+            cache = () => own
+        }
+        this.resetTokens = new ResetTokens({ clock: options.clock, cache })
     }
 
     /** The "remember me" cookie's name: the session cookie's, with `-remember`. */
