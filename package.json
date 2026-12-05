@@ -229,7 +229,8 @@
     "peerDependencies": {
         "kysely": "^0.29.0",
         "mysql2": "^3.26.0",
-        "pg": "^8.23.0"
+        "pg": "^8.23.0",
+        "vite": "^8.0.0"
     },
     "peerDependenciesMeta": {
         "kysely": {
@@ -240,6 +241,9 @@
         },
         "pg": {
             "optional": true
+        },
+        "vite": {
+            "optional": true
         }
     },
     "devDependencies": {
@@ -249,8 +253,10 @@
         "autocannon": "9.0.0",
         "better-sqlite3": "^13.2.0",
         "kysely": "^0.29.9",
+        "laravel-vite-plugin": "3.2.1",
         "mysql2": "^3.26.1",
         "pg": "^8.23.1",
-        "typescript": "^7.0.2"
+        "typescript": "^7.0.2",
+        "vite": "8.4.1"
     }
 }

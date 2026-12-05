@@ -299,6 +299,16 @@
             "why": "form helpers read the CSRF token, old input and errors from the session"
         },
         {
+            "from": "vite",
+            "to": "view",
+            "why": "the asset tags are Html, rendered with the html template"
+        },
+        {
+            "from": "vite",
+            "to": "http",
+            "why": "a CSP nonce belongs to the current request"
+        },
+        {
             "from": "routing",
             "to": "view",
             "why": "a route can carry head metadata (the type only)"

@@ -1,0 +1,11 @@
+{
+    "name": "app",
+    "private": true,
+    "type": "module",
+    "description": "Browser code that imports its own files through the application's exports map, built with Vite in the tests.",
+    "exports": {
+        "./resources/*": "./resources/*",
+        "./generated/*": "./.mimar/*.ts",
+        "./*": "./app/*.ts"
+    }
+}

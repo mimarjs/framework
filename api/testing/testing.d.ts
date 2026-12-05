@@ -92,6 +92,11 @@ export declare class TestApplication {
     resolve<T>(key: Key<T>): T;
     /** Replaces a binding with a fake, for this test's application only. Returns the fake. */
     swap<T, F extends T>(key: Key<T>, fake: F): F;
+    /**
+     * Makes `vite()` render no tags and `vite.asset()` return an empty string, so a page that loads assets renders with
+     * neither a build nor the development server. For this test's application only.
+     */
+    withoutVite(): TestApplication;
     /** Runs a console command and captures its output. */
     command(command: string | CommandDefinition<any, any>, args?: readonly string[], options?: {
         answers?: Readonly<Record<string, unknown>>;

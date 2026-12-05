@@ -11,6 +11,8 @@ export interface AppConfig {
     previousKeys: string[];
     debug: boolean;
     url: string;
+    /** A prefix for the URLs of built assets, such as a CDN (ASSET_URL), or null. */
+    assetUrl: string | null;
     timeZone: string;
     locale: string;
 }
@@ -75,6 +77,12 @@ export interface SessionConfig {
     /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
     table: string;
 }
+export interface ViteConfig {
+    /** Where the development server writes its URL, from the project root (VITE_HOT_FILE). */
+    hotFile: string;
+    /** The build output inside public/ (VITE_BUILD_DIRECTORY). */
+    buildDirectory: string;
+}
 export interface AuthConfig {
     /** How long a "remember me" cookie keeps a user signed in. */
     rememberLifetime: Temporal.Duration;
@@ -125,6 +133,7 @@ export interface Config {
     auth: AuthConfig;
     mail: MailConfig;
     database: DatabaseConfig;
+    vite: ViteConfig;
 }
 /** A problem with the configuration that is not a single variable's value. */
 export type ConfigProblem = EnvProblem;

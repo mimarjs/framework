@@ -16,6 +16,8 @@ import { currentScope, userSlot } from '../scope/index.ts'
 import { type SessionData, SessionManager } from '../session/index.ts'
 import type { DurationInput, Frozen, Key } from '../support/index.ts'
 import { TestClock } from '../time/index.ts'
+import { type Html, html } from '../view/index.ts'
+import { Vite } from '../vite/index.ts'
 import {
     assertDatabaseCount,
     assertDatabaseEmpty,
@@ -315,6 +317,15 @@ export class TestApplication {
         return this.app.swap(key, fake)
     }
 
+    /**
+     * Makes `vite()` render no tags and `vite.asset()` return an empty string, so a page that loads assets renders with
+     * neither a build nor the development server. For this test's application only.
+     */
+    withoutVite(): TestApplication {
+        this.app.swap(Vite, new WithoutVite())
+        return this
+    }
+
     /** Runs a console command and captures its output. */
     command(
         command: string | CommandDefinition<any, any>,
@@ -427,6 +438,33 @@ export class TestApplication {
             assert.fail(`Expected ${counted(expected)}, but ${ran.length === 0 ? 'none ran' : `${counted(ran.length)} ran:${list}`}`)
         }
         return result
+    }
+}
+
+/** What `withoutVite()` puts in place of the application's Vite: no tags, empty asset URLs, no manifest to read. */
+class WithoutVite extends Vite {
+    constructor() {
+        super({ publicPath: '', hotFile: '', buildDirectory: '', assetUrl: null, watch: false })
+    }
+
+    override hotUrl(): string | null {
+        return null
+    }
+
+    override tags(): Html {
+        return html``
+    }
+
+    override asset(): string {
+        return ''
+    }
+
+    override reactRefresh(): Html {
+        return html``
+    }
+
+    override manifestHash(): string | null {
+        return null
     }
 }
 

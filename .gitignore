@@ -9,6 +9,8 @@ coverage/
 bootstrap/cache/
 public/build/
 public/hot
+# The Vite fixture's generated links stand in for what the route generator writes; a test bundles them
+!tests/fixtures/vite-app/.mimar/
 
 # Environment files (examples are committed)
 .env

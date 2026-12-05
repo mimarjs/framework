@@ -16,6 +16,8 @@ export interface AppConfig {
     previousKeys: string[]
     debug: boolean
     url: string
+    /** A prefix for the URLs of built assets, such as a CDN (ASSET_URL), or null. */
+    assetUrl: string | null
     timeZone: string
     locale: string
 }
@@ -83,6 +85,13 @@ export interface SessionConfig {
     table: string
 }
 
+export interface ViteConfig {
+    /** Where the development server writes its URL, from the project root (VITE_HOT_FILE). */
+    hotFile: string
+    /** The build output inside public/ (VITE_BUILD_DIRECTORY). */
+    buildDirectory: string
+}
+
 export interface AuthConfig {
     /** How long a "remember me" cookie keeps a user signed in. */
     rememberLifetime: Temporal.Duration
@@ -137,6 +146,7 @@ export interface Config {
     auth: AuthConfig
     mail: MailConfig
     database: DatabaseConfig
+    vite: ViteConfig
 }
 
 /** A problem with the configuration that is not a single variable's value. */
@@ -192,6 +202,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             previousKeys: [...env.list('APP_PREVIOUS_KEYS')],
             debug,
             url,
+            assetUrl: env.string('ASSET_URL') ?? null,
             timeZone,
             locale: env.string('APP_LOCALE', 'en'),
         },
@@ -254,6 +265,10 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                     ssl: env.has('DB_SSL') ? env.enum('DB_SSL', sslModes, 'prefer') : undefined,
                 },
             },
+        },
+        vite: {
+            hotFile: env.string('VITE_HOT_FILE', 'public/hot'),
+            buildDirectory: env.string('VITE_BUILD_DIRECTORY', 'build'),
         },
     }
     if (config.session.sameSite === 'none' && !config.session.secure) {

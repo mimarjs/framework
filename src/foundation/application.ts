@@ -50,6 +50,7 @@ import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
+import { Vite } from '../vite/index.ts'
 import { builtInCommands } from './commands.ts'
 import { CommandResult } from './command-result.ts'
 import { debugPage } from './debug-page.ts'
@@ -462,6 +463,18 @@ export class Application implements ScopeApplication, Services {
         const fakerSeed = env.string('FAKER_SEED')
         container.singleton(Faker, () => new Faker(fakerSeed), { internal: true })
         container.singleton(RateLimiter, () => new RateLimiter({ clock: this.#clock }), { internal: true })
+        container.singleton(
+            Vite,
+            () =>
+                new Vite({
+                    publicPath: this.path('public'),
+                    hotFile: isAbsolute(config.vite.hotFile) ? config.vite.hotFile : this.path(config.vite.hotFile),
+                    buildDirectory: config.vite.buildDirectory,
+                    assetUrl: config.app.assetUrl,
+                    watch: config.app.debug,
+                }),
+            { internal: true },
+        )
         container.singleton(
             HeadManager,
             () => {
