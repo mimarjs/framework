@@ -1,14 +1,14 @@
 // The Vite plugin for vite.config.ts. laravel-vite-plugin does the rest (the hot file, the manifest, the inputs); this
 // plugin reloads the browser after a change to the server's own files, once the server `mimar dev` restarted answers
 // again, keeps the browser's generated routes (`.mimar/routes.ts`) up to date by running `mimar types` (when Vite runs
-// on its own), and renders Inertia pages for the server while it runs (the `/__inertia_ssr` endpoint Inertia's own
+// on its own, and before every build, since a fresh clone has none), and renders Inertia pages for the server while it runs (the `/__inertia_ssr` endpoint Inertia's own
 // plugin serves too).
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { type IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { join, matchesGlob, relative, sep } from 'node:path'
-import type { Logger, Plugin, ViteDevServer } from 'vite'
+import type { Logger, Plugin, ResolvedConfig, ViteDevServer } from 'vite'
 import { createEnv, processEnvironment, resolveEnvironment } from '../env/index.ts'
 
 export interface MimarViteOptions {
@@ -28,8 +28,9 @@ export interface MimarViteOptions {
     startTimeout?: number
     /**
      * The files whose change writes `.mimar/routes.ts` again (`mimar types`, run with the application's main.ts), as
-     * globs from the project root. It is also written when the development server starts. `false` turns it off. Under
-     * `mimar dev`, which writes the file itself, the plugin leaves it alone.
+     * globs from the project root. It is also written when the development server starts and when a build starts, so
+     * `vite build` works in a fresh clone. `false` turns it off. Under `mimar dev`, which writes the file itself, the
+     * development server leaves it alone.
      */
     types?: readonly string[] | false
     /**
@@ -95,6 +96,7 @@ const inertiaServerId = '\0mimar:inertia-server'
  * ```
  */
 export function mimar(options: MimarViteOptions = {}): Plugin {
+    let resolved: ResolvedConfig | undefined
     return {
         name: 'mimar',
         // Before Vite's own resolver, which would leave Inertia's server module to Node in a server build.
@@ -108,6 +110,20 @@ export function mimar(options: MimarViteOptions = {}): Plugin {
         },
         load(id) {
             return id === inertiaServerId ? 'export default function createServer(render) {\n    return render\n}\n' : null
+        },
+        configResolved(config) {
+            resolved = config
+        },
+        buildStart() {
+            // The browser code imports app/generated/routes, which is not committed: write it before the build resolves it.
+            if (resolved?.command !== 'build' || options.types === false) return
+            const root = resolved.root
+            if (!existsSync(join(root, 'main.ts'))) return
+            const result = spawnSync(process.execPath, [join(root, 'main.ts'), 'types'], { cwd: root, encoding: 'utf8' })
+            if (result.status !== 0) {
+                const reason = (result.stderr || result.error?.message || `exit code ${result.status}`).trim()
+                this.error(`mimar types failed, so app/generated/routes could not be written for the build.\n${reason}`)
+            }
         },
         configureServer(server: ViteDevServer) {
             const root = server.config.root

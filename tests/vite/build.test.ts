@@ -223,3 +223,39 @@ describe('the development server', () => {
         )
     })
 })
+
+describe('the generated routes before a build', () => {
+    // The browser code imports app/generated/routes from .mimar, which a fresh clone does not have.
+    const main = join(root, 'main.ts')
+    after(() => {
+        rmSync(main, { force: true })
+        cpSync(join(fixture, '.mimar'), join(root, '.mimar'), { recursive: true })
+    })
+
+    test('the mimar plugin runs `node main.ts types` before bundling, and a failure stops the build', async () => {
+        const routes = "export const routes = { home: () => ({ url: '/written-before-the-build', method: 'get' as const }) }\n"
+        writeFileSync(
+            main,
+            "import { mkdirSync, writeFileSync } from 'node:fs'\n" +
+                "if (process.argv[2] === 'types') {\n" +
+                "    mkdirSync('.mimar', { recursive: true })\n" +
+                `    writeFileSync('.mimar/routes.ts', ${JSON.stringify(routes)})\n` +
+                '}\n',
+        )
+        rmSync(join(root, '.mimar'), { recursive: true, force: true })
+        await build({ ...quiet, plugins: [laravel({ input }), mimar()] })
+        assert.equal(readFileSync(join(root, '.mimar/routes.ts'), 'utf8'), routes)
+        const manifest = JSON.parse(readFileSync(join(root, 'public/build/manifest.json'), 'utf8')) as Record<string, { file: string }>
+        assert.match(
+            readFileSync(join(root, 'public/build', manifest['resources/js/pages/home.ts']!.file), 'utf8'),
+            /written-before-the-build/,
+        )
+
+        writeFileSync(main, "console.error('The routes could not be read.')\nprocess.exit(1)\n")
+        await assert.rejects(
+            build({ ...quiet, plugins: [laravel({ input }), mimar()] }),
+            /mimar types failed[\s\S]*The routes could not be read\./,
+        )
+        await build({ ...quiet, plugins: [laravel({ input }), mimar({ types: false })] })
+    })
+})

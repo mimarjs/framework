@@ -16,8 +16,9 @@ export interface MimarViteOptions {
     startTimeout?: number;
     /**
      * The files whose change writes `.mimar/routes.ts` again (`mimar types`, run with the application's main.ts), as
-     * globs from the project root. It is also written when the development server starts. `false` turns it off. Under
-     * `mimar dev`, which writes the file itself, the plugin leaves it alone.
+     * globs from the project root. It is also written when the development server starts and when a build starts, so
+     * `vite build` works in a fresh clone. `false` turns it off. Under `mimar dev`, which writes the file itself, the
+     * development server leaves it alone.
      */
     types?: readonly string[] | false;
     /**
