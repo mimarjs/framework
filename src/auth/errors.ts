@@ -52,3 +52,13 @@ export class AuthorizationError extends HttpError {
         this.decision = decision
     }
 }
+
+/**
+ * Thrown by `verification.verify()` when a correctly signed link belongs to another user, or to an address the user no
+ * longer has: 403.
+ */
+export class InvalidVerificationLinkError extends HttpError {
+    constructor() {
+        super(403, 'This verification link is not for this account or address.', {}, 'E_INVALID_VERIFICATION_LINK')
+    }
+}

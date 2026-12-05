@@ -2,6 +2,8 @@ import type { AuthConfig, SessionConfig } from '../config/index.ts';
 import { type Hasher, type PasswordHash } from '../hash/index.ts';
 import type { Handler } from '../http/index.ts';
 import { type RuntimeModel } from '../model/index.ts';
+import type { Clock } from '../support/index.ts';
+import { ResetTokens } from './tokens.ts';
 /** The handlers the framework redirects to. */
 export interface AuthPages {
     /** Where a guest goes when a page needs a signed-in user. */
@@ -24,12 +26,45 @@ export interface SessionGuard {
     readonly rememberColumn: string | null;
     /** Whether the model has `emailVerifiedAt`, which `verified()` reads. */
     readonly verifiable: boolean;
+    /** Whether the model has an `email` column, which password resets and verification use. */
+    readonly hasEmail: boolean;
+}
+/** What the password reset mail receives. */
+export interface ResetPasswordMailData {
+    /** The reset page, with the token and the address: built on APP_URL, never on the request's host. */
+    readonly url: string;
+    readonly token: string;
+    readonly email: string;
+    /** The user's `name`, when the model has one. */
+    readonly name: string | null;
+    /** How long the link works (AUTH_RESET_EXPIRES). */
+    readonly minutes: number;
+}
+/** What the email verification mail receives. */
+export interface VerifyEmailMailData {
+    /** The signed verification link, built on APP_URL. */
+    readonly url: string;
+    readonly email: string;
+    readonly name: string | null;
+    /** How long the link works (AUTH_VERIFY_EXPIRES). */
+    readonly minutes: number;
+}
+/** Sends one of the auth mails to a user: the framework's mailable, or the one `auth.mail()` gave. */
+export interface AuthMailer {
+    (kind: 'reset', user: object, data: ResetPasswordMailData): Promise<void>;
+    (kind: 'verify', user: object, data: VerifyEmailMailData): Promise<void>;
 }
 export interface AuthManagerOptions {
     readonly guard: SessionGuard | null;
     readonly pages: AuthPages | null;
     readonly config: AuthConfig;
     readonly session: SessionConfig;
+    /** The application's clock, for reset tokens. */
+    readonly clock: Clock;
+    /** APP_URL: links in mail are built on it, so a forged Host header cannot change where they point. */
+    readonly appUrl: string;
+    /** Sends the reset and verification mails. */
+    readonly mail: AuthMailer;
 }
 export declare class AuthManager {
     #private;
@@ -37,6 +72,10 @@ export declare class AuthManager {
     readonly pages: AuthPages | null;
     readonly config: AuthConfig;
     readonly session: SessionConfig;
+    readonly appUrl: string;
+    readonly mail: AuthMailer;
+    /** Password reset tokens. */
+    readonly resetTokens: ResetTokens;
     constructor(options: AuthManagerOptions);
     /** The "remember me" cookie's name: the session cookie's, with `-remember`. */
     get rememberCookie(): string;

@@ -3,7 +3,7 @@ import { HttpError, MimarError } from '../errors/index.ts'
 import { matches } from '../str/index.ts'
 import type { HttpRequest } from './request.ts'
 import { HttpResponse } from './response.ts'
-import { verifySignedUrl } from './signature.ts'
+import { InvalidSignatureError, verifySignedUrl } from './signature.ts'
 import type { Middleware } from './types.ts'
 
 const factoryTag = Symbol.for('mimar.middleware.factory')
@@ -222,7 +222,7 @@ export const cors = defineMiddleware(
 /** Answers 403 unless the URL carries a valid signature (from `signedRoute` or `temporarySignedRoute`). */
 export const validateSignature = defineMiddleware(
     (): Middleware => async (request, next) => {
-        if (!verifySignedUrl(request.url)) throw new HttpError(403, 'Invalid signature.')
+        if (!verifySignedUrl(request.url)) throw new InvalidSignatureError()
         return next(request)
     },
     'validateSignature',

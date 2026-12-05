@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
+import { type AuthMailer, AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
@@ -30,7 +30,16 @@ import {
     trustHosts,
 } from '../http/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
-import { checkAddress, isMail, type Mail, MailManager, type MailTransportFactory } from '../mail/index.ts'
+import {
+    checkAddress,
+    isMail,
+    type Mail,
+    MailManager,
+    type MailTransportFactory,
+    type Recipients,
+    ResetPasswordMail,
+    VerifyEmailMail,
+} from '../mail/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
@@ -524,9 +533,29 @@ export class Application implements ScopeApplication, Services {
             }
         }
         for (const message of authRegistry.problems) problem('E_AUTH_SETUP', message)
+        for (const [name, mailable] of Object.entries(authRegistry.mailables)) {
+            if (mailable !== undefined && !isMail(mailable)) {
+                problem('E_AUTH_SETUP', `auth.mail(): the ${name} mail is not a mailable. Make it with defineMail() from mimar/mail.`)
+            }
+        }
         container.instance(
             AuthManager,
-            new AuthManager({ guard: authRegistry.guard, pages: authRegistry.pages, config: config.auth, session: config.session }),
+            new AuthManager({
+                guard: authRegistry.guard,
+                pages: authRegistry.pages,
+                config: config.auth,
+                session: config.session,
+                clock: this.#clock,
+                appUrl: config.app.url,
+                mail: (async (kind: 'reset' | 'verify', user: object, data: object) => {
+                    const mailable = (
+                        kind === 'reset'
+                            ? (authRegistry.mailables.reset ?? ResetPasswordMail)
+                            : (authRegistry.mailables.verify ?? VerifyEmailMail)
+                    ) as Mail<unknown>
+                    await this.resolve(MailManager).send(null, { to: [user as Recipients], cc: [], bcc: [] }, mailable.with(data))
+                }) as AuthMailer,
+            }),
             { internal: true },
         )
         this.#middleware = new MiddlewareConfig({

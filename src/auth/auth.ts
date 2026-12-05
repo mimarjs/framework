@@ -27,12 +27,12 @@ export interface SessionLogin {
     readonly password: string
 }
 
-interface UserRow {
+export interface UserRow {
     readonly [property: string]: unknown
     update(values: Record<string, unknown>): Promise<unknown>
 }
 
-interface UserModel {
+export interface UserModel {
     find(id: unknown): Promise<UserRow | null>
     query(): { where(column: string, value: unknown): ReturnType<UserModel['query']>; first(): Promise<UserRow | null> }
 }
@@ -59,7 +59,7 @@ function requireState(helper: string): AuthState {
     )
 }
 
-function requireUser(guard: SessionGuard, user: unknown, helper: string): UserRow {
+export function requireUser(guard: SessionGuard, user: unknown, helper: string): UserRow {
     if (user instanceof guard.model) return user as unknown as UserRow
     throw new MimarError('E_NOT_A_USER', `${helper} takes a row of ${guard.model.name}, the model auth.session() names.`)
 }
@@ -196,7 +196,7 @@ async function logoutOtherDevices(password: Password): Promise<void> {
     await keepThisDevice(guard, user, token)
 }
 
-async function updatePassword(user: object, password: Password): Promise<void> {
+export async function updatePassword(user: object, password: Password): Promise<void> {
     const guard = manager('auth.updatePassword()').requireGuard('auth.updatePassword()')
     const row = requireUser(guard, user, 'auth.updatePassword()')
     if (!(password instanceof Password)) {
@@ -211,7 +211,7 @@ function user(): AuthUser | null {
     return (userSlot.get()?.current ?? null) as AuthUser | null
 }
 
-function userOrFail(): AuthUser {
+export function userOrFail(): AuthUser {
     const current = user()
     if (current === null) throw new AuthenticationError()
     return current

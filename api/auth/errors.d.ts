@@ -32,3 +32,10 @@ export declare class AuthorizationError extends HttpError {
         readonly status?: 403 | 404;
     });
 }
+/**
+ * Thrown by `verification.verify()` when a correctly signed link belongs to another user, or to an address the user no
+ * longer has: 403.
+ */
+export declare class InvalidVerificationLinkError extends HttpError {
+    constructor();
+}

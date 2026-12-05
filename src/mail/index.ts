@@ -5,6 +5,7 @@ export {
     type MailAddress,
     type Recipients,
 } from './address.ts'
+export { ResetPasswordMail, VerifyEmailMail } from './auth.ts'
 export { button, divider, type MailContent, mailLayout, panel, subcopy, table } from './components.ts'
 export { MailFake, SentMail } from './fake.ts'
 export {

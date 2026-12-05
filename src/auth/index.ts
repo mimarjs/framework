@@ -1,8 +1,18 @@
 export { type AuthUser, auth, type Credentials } from './auth.ts'
-export { AuthenticationError, AuthorizationError } from './errors.ts'
-export { AuthManager, type AuthManagerOptions, type AuthPages, type SessionGuard } from './manager.ts'
+export { AuthenticationError, AuthorizationError, InvalidVerificationLinkError } from './errors.ts'
+export {
+    type AuthMailer,
+    AuthManager,
+    type AuthManagerOptions,
+    type AuthPages,
+    type ResetPasswordMailData,
+    type SessionGuard,
+    type VerifyEmailMailData,
+} from './manager.ts'
 export { type AuthResolver, authenticate, authVia, guest, startAuth, verified } from './middleware.ts'
-export { type Authenticatable, AuthRegistry, type AuthSetup } from './setup.ts'
+export { passwords } from './passwords.ts'
+export { type Authenticatable, type AuthMailable, type AuthMailables, AuthRegistry, type AuthSetup } from './setup.ts'
+export { type VerificationPage, verification } from './verification.ts'
 export {
     type Ability,
     type AllowsGuests,

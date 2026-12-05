@@ -53,7 +53,7 @@ export {
     view,
 } from './response.ts'
 export { HttpServer, type ServerOptions } from './server.ts'
-export { signUrl, verifySignedUrl } from './signature.ts'
+export { InvalidSignatureError, signUrl, verifySignedUrl } from './signature.ts'
 export {
     defaultLimits,
     type Handler,

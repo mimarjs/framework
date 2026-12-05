@@ -22,10 +22,18 @@ export interface SessionLogin {
     readonly id: string | number;
     readonly password: string;
 }
-interface UserRow {
+export interface UserRow {
     readonly [property: string]: unknown;
     update(values: Record<string, unknown>): Promise<unknown>;
 }
+export interface UserModel {
+    find(id: unknown): Promise<UserRow | null>;
+    query(): {
+        where(column: string, value: unknown): ReturnType<UserModel['query']>;
+        first(): Promise<UserRow | null>;
+    };
+}
+export declare function requireUser(guard: SessionGuard, user: unknown, helper: string): UserRow;
 export declare function keyOf(guard: SessionGuard, user: UserRow): string | number;
 /** The session's record of a signed-in user. */
 export declare function loginRecord(guard: SessionGuard, user: UserRow): SessionLogin;
@@ -39,9 +47,9 @@ declare function attempt(credentials: Credentials, options?: {
 }): Promise<AuthUser>;
 declare function logout(): Promise<void>;
 declare function logoutOtherDevices(password: Password): Promise<void>;
-declare function updatePassword(user: object, password: Password): Promise<void>;
+export declare function updatePassword(user: object, password: Password): Promise<void>;
 declare function user(): AuthUser | null;
-declare function userOrFail(): AuthUser;
+export declare function userOrFail(): AuthUser;
 /** Where the guest was going when they were sent to sign in, else `fallback`'s route. */
 declare function redirectIntended<H extends Handler<any>>(fallback: H, ...args: RouteArgs<H>): HttpResponse;
 /** Runs `work` with `user` signed in: for jobs, commands and tests, where no request carries a session. */

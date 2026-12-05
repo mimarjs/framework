@@ -4,7 +4,7 @@ export { renderError, type RenderOptions, renderOwn, statusOf, statusText } from
 export { type BodySource, currentRequest, HttpRequest, parseJsonBody, type RequestInit, requestSlot, type SessionBridge, sessionBridgeSlot, } from './request.ts';
 export { back, created, download, events, file, fromWebResponse, HttpResponse, html, json, noContent, type ResponseBody, redirect, type ServerEvent, type SessionIntent, stream, streamJson, text, view, } from './response.ts';
 export { HttpServer, type ServerOptions } from './server.ts';
-export { signUrl, verifySignedUrl } from './signature.ts';
+export { InvalidSignatureError, signUrl, verifySignedUrl } from './signature.ts';
 export { defaultLimits, type Handler, type Limits, type MatchResult, type Method, type Middleware, methods, type Next, type ResolvedRoute, type RouteMatcher, type Validates, validateWith, } from './types.ts';
 export { toWire, toWireSymbol, type WireSerializable } from './wire.ts';
 export { contentTypeOf, prepare, toWebResponse } from './write.ts';

@@ -1,7 +1,7 @@
 import type { PasswordHash } from '../hash/index.ts';
 import type { Handler } from '../http/index.ts';
 import type { AnyModel } from '../model/index.ts';
-import { type AuthPages, type SessionGuard } from './manager.ts';
+import { type AuthPages, type ResetPasswordMailData, type SessionGuard, type VerifyEmailMailData } from './manager.ts';
 /** A row that can sign in: it has an id and a password column. */
 export interface Authenticatable {
     readonly id: number | string;
@@ -11,6 +11,17 @@ export interface Authenticatable {
 type StringProperties<T> = {
     [K in keyof T]-?: T[K] extends string ? K : never;
 }[keyof T] & string;
+/** A mailable that can send one of the auth mails: what `defineMail` returns, taking (part of) that mail's data. */
+export interface AuthMailable<D> {
+    readonly with: (data: D) => object;
+}
+/** The mailables `auth.mail()` replaces. */
+export interface AuthMailables {
+    /** Sent by `passwords.sendResetLink()`. Its data: `url`, `token`, `email`, `name`, `minutes`. */
+    readonly reset?: AuthMailable<ResetPasswordMailData> | undefined;
+    /** Sent by `verification.send()`. Its data: `url`, `email`, `name`, `minutes`. */
+    readonly verify?: AuthMailable<VerifyEmailMailData> | undefined;
+}
 export interface AuthSetup {
     /**
      * The session guard: `auth.session(User)`. The model needs an id, a `password: column.password()` and the column users
@@ -25,12 +36,18 @@ export interface AuthSetup {
         home: Handler<any>;
         verificationNotice?: Handler<any>;
     }): void;
+    /**
+     * The application's own reset and verification mails, in place of ResetPasswordMail and VerifyEmailMail:
+     * `auth.mail({ reset: ResetYourPassword })`.
+     */
+    mail(mailables: AuthMailables): void;
 }
 /** Collects what the application's withAuth() callbacks set up. */
 export declare class AuthRegistry {
     #private;
     guard: SessionGuard | null;
     pages: AuthPages | null;
+    mailables: AuthMailables;
     readonly problems: string[];
     readonly setup: AuthSetup;
 }

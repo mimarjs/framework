@@ -78,6 +78,10 @@ export interface SessionConfig {
 export interface AuthConfig {
     /** How long a "remember me" cookie keeps a user signed in. */
     rememberLifetime: Temporal.Duration;
+    /** How long a password reset link works. */
+    resetExpires: Temporal.Duration;
+    /** How long an email verification link works. */
+    verifyExpires: Temporal.Duration;
 }
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
 export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable';
