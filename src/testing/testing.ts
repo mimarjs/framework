@@ -501,6 +501,11 @@ export interface TestSetup extends TestOverrides {
      * (`mimar_test_1`, …) that no other running test process holds, migrated when the migrations changed.
      */
     refreshDatabase?: boolean
+    /**
+     * Makes `vite()` render no tags in every test, as `app.withoutVite()` does in one, so pages render with neither a
+     * build nor the development server.
+     */
+    withoutVite?: boolean
     /** Another runner's `test` function (Vitest), instead of node:test. */
     runner?: (name: string, fn: () => Promise<void>) => unknown
     /** With `runner`: its hook that runs once after the tests (Vitest's `afterAll`), which closes the test database. */
@@ -535,6 +540,7 @@ export function defineTests(app: Application, setup: TestSetup = {}): TestFuncti
     }
     const run = (body: TestBody, overrides?: TestOverrides) => async (context?: unknown) => {
         const instance = await prepare(overrides)
+        if (setup.withoutVite === true) instance.withoutVite()
         let lease: TestDatabaseLease | undefined
         try {
             if (databases !== undefined) {

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { Application, MimarError } from 'mimar'
 import { html as htmlResponse, json, type Middleware } from 'mimar/http'
-import { createTestApp } from 'mimar/testing'
+import { createTestApp, defineTests } from 'mimar/testing'
 import { html } from 'mimar/view'
 import {
     isServerFile,
@@ -352,6 +352,22 @@ describe('vite() in an application', () => {
         const response = await instance.withoutVite().get('/page')
         response.assertOk()
         assert.equal(response.text, '<head></head>')
+    })
+
+    describe('defineTests() with withoutVite', () => {
+        const bare = Application.configure({ basePath: project() })
+            .withRouting((routing) => {
+                routing.web((route) => {
+                    route.get('/page', () => htmlResponse(html`<head>${vite('resources/js/app.ts')}</head>`))
+                })
+            })
+            .create()
+        const viteless = defineTests(bare, { env: { LOG_CHANNEL: 'null' }, withoutVite: true })
+        viteless("renders every test's pages with neither a build nor the development server", async (app) => {
+            const response = await app.get('/page')
+            response.assertOk()
+            assert.equal(response.text, '<head></head>')
+        })
     })
 
     test('VITE_HOT_FILE moves the hot file, and asset(), isRunningHot() and manifestHash() follow it', async () => {
