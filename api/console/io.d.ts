@@ -28,6 +28,8 @@ export declare class Io {
     constructor(options: IoOptions);
     get interactive(): boolean;
     get verbosity(): Verbosity;
+    /** Whether output is coloured: a terminal that shows colours, and no --no-color. */
+    get colors(): boolean;
     /** Aborted on Ctrl+C. Pass it to long work so it stops cleanly. */
     get signal(): AbortSignal;
     /** Raw text, no newline added. */

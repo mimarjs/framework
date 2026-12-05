@@ -35,8 +35,9 @@ export declare function createEnv(values: EnvValues): Env & {
  */
 export declare function interpolate(file: Readonly<Record<string, string>>, higher: EnvValues): Record<string, string>;
 /**
- * The environment of this process, for starting another program with it (`schema:dump` runs `pg_dump`). Configuration
- * never reads it directly: it goes through `resolveEnvironment()`.
+ * The environment of this process, for starting another program with it (`schema:dump` runs `pg_dump`, `mimar dev` the
+ * server), or to see what started this one (`mimar dev` sets MIMAR_DEV). Configuration never reads it directly: it
+ * goes through `resolveEnvironment()`.
  */
 export declare function processEnvironment(): EnvValues;
 export interface EnvironmentSources {

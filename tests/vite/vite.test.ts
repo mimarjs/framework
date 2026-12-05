@@ -9,7 +9,16 @@ import { Application, MimarError } from 'mimar'
 import { html as htmlResponse, json, type Middleware } from 'mimar/http'
 import { createTestApp } from 'mimar/testing'
 import { html } from 'mimar/view'
-import { Vite, ViteEntryNotFoundError, ViteManifestNotFoundError, type ViteOptions, vite, viteReactRefresh } from 'mimar/vite'
+import {
+    isServerFile,
+    routeFiles,
+    Vite,
+    ViteEntryNotFoundError,
+    ViteManifestNotFoundError,
+    type ViteOptions,
+    vite,
+    viteReactRefresh,
+} from 'mimar/vite'
 
 const manifest = {
     '_greet-42pexEom.js': { file: 'assets/greet-42pexEom.js', name: 'greet', css: ['assets/greet-InxKrC58.css'] },
@@ -353,5 +362,36 @@ describe('vite() in an application', () => {
         assert.equal(built.hot, false)
         assert.match(String(built.hash), /^[0-9a-f]{32}$/)
         assert.equal(built.logo, '/build/assets/logo-Bd9a3k2X.svg')
+    })
+})
+
+describe("the server's files", () => {
+    test('code, JSON and .env in the server’s folders are; a database, a log, a swap file and browser code are not', () => {
+        const server = [
+            'app/http/handlers/posts.ts',
+            'app/legacy.mjs',
+            'routes/web.ts',
+            'bootstrap/app.ts',
+            'config/app.ts',
+            'database/migrations/0001_create_users.ts',
+            'lang/en.json',
+            'resources/views/errors/404.ts',
+            'main.ts',
+            '.env',
+        ]
+        for (const path of server) assert.ok(isServerFile(path), path)
+        const others = [
+            'database/database.sqlite',
+            'database/database.sqlite-wal',
+            'app/.posts.ts.swp',
+            'app/posts.ts~',
+            'resources/js/app.tsx',
+            'storage/logs/mimar.log',
+            '.env.example',
+            'public/hot',
+        ]
+        for (const path of others) assert.ok(!isServerFile(path), path)
+        assert.ok(isServerFile('routes/web.ts', routeFiles))
+        assert.ok(!isServerFile('config/app.ts', routeFiles), 'configuration does not decide the routes')
     })
 })

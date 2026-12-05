@@ -53,6 +53,11 @@ export class Io {
         return this.#options.verbosity
     }
 
+    /** Whether output is coloured: a terminal that shows colours, and no --no-color. */
+    get colors(): boolean {
+        return this.#options.colors
+    }
+
     /** Aborted on Ctrl+C. Pass it to long work so it stops cleanly. */
     get signal(): AbortSignal {
         return this.#options.signal

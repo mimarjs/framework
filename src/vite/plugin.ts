@@ -1,19 +1,21 @@
 // The Vite plugin for vite.config.ts. laravel-vite-plugin does the rest (the hot file, the manifest, the inputs); this
-// plugin reloads the browser after a change to the server's own files, once the restarted server answers again, keeps
-// the browser's generated routes (`.mimar/routes.ts`) up to date by running `mimar types`, and renders Inertia pages
-// for the server while it runs (the `/__inertia_ssr` endpoint Inertia's own plugin serves too).
+// plugin reloads the browser after a change to the server's own files, once the server `mimar dev` restarted answers
+// again, keeps the browser's generated routes (`.mimar/routes.ts`) up to date by running `mimar types` (when Vite runs
+// on its own), and renders Inertia pages for the server while it runs (the `/__inertia_ssr` endpoint Inertia's own
+// plugin serves too).
 import { type ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { type IncomingMessage, request as httpRequest, type ServerResponse } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { join, matchesGlob, relative, sep } from 'node:path'
 import type { Logger, Plugin, ViteDevServer } from 'vite'
-import { createEnv, resolveEnvironment } from '../env/index.ts'
+import { createEnv, processEnvironment, resolveEnvironment } from '../env/index.ts'
 
 export interface MimarViteOptions {
     /**
-     * The server's files, as globs from the project root. A change to one restarts the server (under
-     * `node --watch main.ts`), and the browser reloads once it is back. Browser code under `resources/js` is Vite's own.
+     * The server's files, as globs from the project root. A change to one restarts the server (under `mimar dev`), and
+     * the browser reloads once it is back. Only code, JSON and `.env` files count, so a database file under `database/`
+     * reloads nothing. Browser code under `resources/js` is Vite's own.
      */
     watch?: readonly string[]
     /** The health route to poll: the application's `health('/up')`. */
@@ -26,7 +28,8 @@ export interface MimarViteOptions {
     startTimeout?: number
     /**
      * The files whose change writes `.mimar/routes.ts` again (`mimar types`, run with the application's main.ts), as
-     * globs from the project root. It is also written when the development server starts. `false` turns it off.
+     * globs from the project root. It is also written when the development server starts. `false` turns it off. Under
+     * `mimar dev`, which writes the file itself, the plugin leaves it alone.
      */
     types?: readonly string[] | false
     /**
@@ -53,6 +56,17 @@ export const serverFiles: readonly string[] = Object.freeze([
 
 /** The files that decide the routes: a change to one of them writes the browser's generated routes again. */
 export const routeFiles: readonly string[] = Object.freeze(['app/http/handlers/**', 'routes/**', 'bootstrap/**'])
+
+/** A server file's name: code, JSON (a translation catalogue) or `.env`. */
+const serverFileName = /^\.env$|\.(?:[cm]?[jt]sx?|json)$/
+
+/**
+ * Whether `path`, from the project root with `/` separators, is one of the server's files: it matches one of
+ * `patterns` and is code, JSON or `.env`. A database, a log or an editor's swap file under the same folders is not.
+ */
+export function isServerFile(path: string, patterns: readonly string[] = serverFiles): boolean {
+    return serverFileName.test(path.slice(path.lastIndexOf('/') + 1)) && patterns.some((pattern) => matchesGlob(path, pattern))
+}
 
 /** Where the server-rendering entry is looked for, in this order. */
 export const ssrEntries: readonly string[] = Object.freeze([
@@ -110,7 +124,8 @@ export function mimar(options: MimarViteOptions = {}): Plugin {
             const stopWindow = options.stopWindow ?? 1000
             const startTimeout = options.startTimeout ?? 30_000
             const typePatterns = options.types ?? routeFiles
-            const types = typePatterns === false ? null : routeTypes(root, server.config.logger)
+            // `mimar dev` writes the routes itself, and says so in the environment of the processes it starts.
+            const types = typePatterns === false || processEnvironment().MIMAR_DEV === '1' ? null : routeTypes(root, server.config.logger)
             let generation = 0
             let timer: NodeJS.Timeout | undefined
             let typesTimer: NodeJS.Timeout | undefined
@@ -119,11 +134,11 @@ export function mimar(options: MimarViteOptions = {}): Plugin {
             const changed = (file: string) => {
                 const path = relative(root, file).split(sep).join('/')
                 if (path.startsWith('..')) return
-                if (types !== null && typePatterns !== false && typePatterns.some((pattern) => matchesGlob(path, pattern))) {
+                if (types !== null && typePatterns !== false && isServerFile(path, typePatterns)) {
                     clearTimeout(typesTimer)
                     typesTimer = setTimeout(() => types.run(), 50)
                 }
-                if (!patterns.some((pattern) => matchesGlob(path, pattern))) return
+                if (!isServerFile(path, patterns)) return
                 clearTimeout(timer)
                 // Several files saved together (a formatter, a branch switch) wait for one restart.
                 timer = setTimeout(() => {

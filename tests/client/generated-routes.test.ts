@@ -321,4 +321,31 @@ describe('typed pages and links, end to end', () => {
             else process.env.NODE_OPTIONS = options
         }
     })
+
+    test('under mimar dev, which writes the routes itself, the Vite plugin leaves them alone', async () => {
+        const root = copyApp()
+        const options = process.env.NODE_OPTIONS
+        process.env.NODE_OPTIONS = `${options ?? ''} --conditions=mimar-source`.trim()
+        Object.assign(process.env, env)
+        process.env.MIMAR_DEV = '1'
+        const server = await createServer({
+            root,
+            configFile: false,
+            logLevel: 'silent',
+            server: { host: '127.0.0.1', port: 0 },
+            optimizeDeps: { noDiscovery: true, include: [] },
+            plugins: [mimar({ url: 'http://127.0.0.1:1', stopWindow: 50, startTimeout: 50 })],
+        })
+        try {
+            await server.listen()
+            edit(root, 'routes/web.ts', 'register.store)', 'register.store) // changed')
+            await new Promise((resolve) => setTimeout(resolve, 1500))
+            assert.ok(!existsSync(join(root, '.mimar/routes.ts')))
+        } finally {
+            await server.close()
+            delete process.env.MIMAR_DEV
+            if (options === undefined) delete process.env.NODE_OPTIONS
+            else process.env.NODE_OPTIONS = options
+        }
+    })
 })

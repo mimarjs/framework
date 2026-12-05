@@ -10,7 +10,7 @@ import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../c
 import { Container } from '../container/index.ts'
 import { Encrypter } from '../crypt/index.ts'
 import { DatabaseManager } from '../db/index.ts'
-import { createEnv, type Env, type EnvValues, resolveEnvironment } from '../env/index.ts'
+import { createEnv, type Env, type EnvValues, processEnvironment, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
 import { Faker, FactoryRegistry, isRootFactory, isSeeder, type Seeder } from '../factory/index.ts'
 import { Hasher } from '../hash/index.ts'
@@ -88,7 +88,7 @@ interface Setup {
 }
 
 /** Commands that must work on a fresh clone, before the environment is complete. */
-const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env']
+const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev']
 
 /** The framework's version, read from its own package.json. */
 export function frameworkVersion(): string {
@@ -1055,11 +1055,20 @@ export class Application implements ScopeApplication, Services {
         const onSignal = () => stop.abort(new MimarError('E_INTERRUPTED', 'The process was asked to stop.'))
         process.once('SIGINT', onSignal)
         process.once('SIGTERM', onSignal)
+        // `mimar dev` stops the processes it starts by closing their IPC channel, the same way on every platform, and a
+        // process whose `mimar dev` has gone sees the channel close too.
+        const supervised = processEnvironment().MIMAR_DEV === '1' && process.channel !== undefined
+        if (supervised) {
+            process.channel?.unref()
+            if (process.connected) process.once('disconnect', onSignal)
+            else onSignal()
+        }
         try {
             process.exitCode = await target.console.run(commandLine, { environment: target.environment, signal: stop.signal })
         } finally {
             process.off('SIGINT', onSignal)
             process.off('SIGTERM', onSignal)
+            process.off('disconnect', onSignal)
             await target.close()
         }
     }

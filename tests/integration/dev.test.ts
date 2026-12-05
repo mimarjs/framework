@@ -1,0 +1,217 @@
+// `mimar dev` end to end. A copy of tests/fixtures/dev-app, with `mimar` and `vite` linked into its node_modules, runs
+// `node main.ts dev` as a developer runs it: the server, Vite and mimar types. The fixture writes the server's process
+// id to storage/servers.log each time the server starts, and Vite's to storage/vite.pid each time Vite starts.
+import assert from 'node:assert/strict'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { after, describe, test } from 'node:test'
+import { generateKey } from 'mimar/crypt'
+
+const framework = join(import.meta.dirname, '../..')
+const fixture = join(framework, 'tests/fixtures/dev-app')
+const key = generateKey()
+const running: Dev[] = []
+
+after(async () => {
+    for (const dev of running) await dev.stop()
+})
+
+interface Dev {
+    readonly root: string
+    readonly process: ChildProcess
+    /** Everything `mimar dev` has written so far. */
+    output(): string
+    /** The body of a GET to the server, or null while it does not answer. */
+    get(path: string): Promise<string | null>
+    /** The process ids of each server started so far, oldest first. */
+    servers(): number[]
+    /** The process id of the Vite last started. */
+    vite(): number | undefined
+    /** Resolves with the exit code once `mimar dev` has exited. */
+    readonly exited: Promise<number | null>
+    stop(): Promise<void>
+}
+
+async function freePort(): Promise<number> {
+    const server = createServer()
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    await new Promise((resolve) => server.close(resolve))
+    return port
+}
+
+function alive(pid: number): boolean {
+    try {
+        process.kill(pid, 0)
+        return true
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM'
+    }
+}
+
+/** The `mimar dev` the current test runs, whose output a timeout shows. */
+const current: { dev: Dev | null } = { dev: null }
+
+async function until(check: () => boolean | Promise<boolean>, what: string, timeout = 30_000): Promise<void> {
+    const stopAt = performance.now() + timeout
+    while (performance.now() < stopAt) {
+        if (await check()) return
+        await delay(50)
+    }
+    assert.fail(`Timed out waiting for ${what}. mimar dev wrote:\n${current.dev?.output() ?? ''}`)
+}
+
+/** Starts `mimar dev` in a fresh copy of the fixture. */
+async function startDev(flags: readonly string[] = []): Promise<Dev> {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'mimar-dev-')))
+    cpSync(fixture, root, { recursive: true })
+    mkdirSync(join(root, 'database'))
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true, type: 'module' }))
+    mkdirSync(join(root, 'node_modules'))
+    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(realpathSync(join(framework, 'node_modules', 'vite')), join(root, 'node_modules', 'vite'), 'junction')
+    const port = await freePort()
+    const child = spawn(process.execPath, ['--conditions=mimar-source', join(root, 'main.ts'), 'dev', '--port', String(port), ...flags], {
+        cwd: root,
+        env: {
+            ...process.env,
+            APP_ENV: 'local',
+            APP_KEY: key,
+            LOG_CHANNEL: 'null',
+            VITE_PORT: String(await freePort()),
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let output = ''
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+        output += chunk
+    })
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+        output += chunk
+    })
+    const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)))
+    const readPids = (file: string) =>
+        existsSync(join(root, 'storage', file))
+            ? readFileSync(join(root, 'storage', file), 'utf8')
+                  .split('\n')
+                  .filter((line) => /^\d+$/.test(line))
+                  .map(Number)
+            : []
+    const dev: Dev = {
+        root,
+        process: child,
+        exited,
+        output: () => output,
+        async get(path) {
+            try {
+                const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(2000) })
+                return await response.text()
+            } catch {
+                return null
+            }
+        },
+        servers: () => readPids('servers.log'),
+        vite: () => readPids('vite.pid')[0],
+        async stop() {
+            if (child.exitCode === null && child.signalCode === null) {
+                child.kill('SIGINT')
+                await Promise.race([exited, delay(15_000)])
+            }
+            // Whatever is left would hold the folder on Windows.
+            for (const pid of [...dev.servers(), dev.vite()]) if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL')
+            rmSync(root, { recursive: true, force: true, maxRetries: 10 })
+        },
+    }
+    running.push(dev)
+    current.dev = dev
+    return dev
+}
+
+describe('mimar dev', () => {
+    test('runs the server and writes the routes; editing a handler restarts the server once', async () => {
+        const dev = await startDev(['--no-vite'])
+        await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
+        await until(() => /types {2}\| wrote \.mimar\/routes\.ts/.test(dev.output()), 'the generated routes')
+        assert.ok(existsSync(join(dev.root, '.mimar/routes.ts')))
+        assert.equal(dev.servers().length, 1)
+        assert.equal(dev.vite(), undefined, '--no-vite leaves Vite out')
+
+        const handler = join(dev.root, 'app/http/handlers/greeting.ts')
+        writeFileSync(handler, readFileSync(handler, 'utf8').replace("'Hello'", "'Hello again'"))
+        await until(async () => (await dev.get('/greeting')) === 'Hello again', 'the restarted server')
+        await delay(1000)
+        assert.equal(dev.servers().length, 2, 'one restart')
+        assert.match(dev.output(), /server \| app\/http\/handlers\/greeting\.ts changed; restarting/)
+
+        // A database file is not one of the server's files, though it is in one of their folders.
+        writeFileSync(join(dev.root, 'database', 'database.sqlite'), 'rows')
+        await delay(1000)
+        assert.equal(dev.servers().length, 2, 'a database file restarts nothing')
+
+        // A new route restarts the server and writes the routes again.
+        const routes = join(dev.root, 'routes/web.ts')
+        writeFileSync(
+            routes,
+            readFileSync(routes, 'utf8').replace("route.get('/greeting', greeting.show)", "route.get('/hello', greeting.show)"),
+        )
+        await until(async () => (await dev.get('/hello')) === 'Hello again', 'the new route')
+        await until(() => readFileSync(join(dev.root, '.mimar/routes.ts'), 'utf8').includes("'/hello'"), 'the routes written again')
+        assert.equal(dev.servers().length, 3)
+        await dev.stop()
+    })
+
+    test('a process that crashes is reported and started again, and the others keep running', async () => {
+        const dev = await startDev()
+        await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
+        await until(() => dev.vite() !== undefined && dev.output().includes('Local:'), 'Vite')
+        const vite = dev.vite()!
+        const server = Number(await dev.get('/pid'))
+
+        await dev.get('/crash')
+        await until(() => /server \| exited with code 3; starting it again in 1 s/.test(dev.output()), 'the crash to be reported')
+        await until(async () => {
+            const pid = Number(await dev.get('/pid'))
+            return pid > 0 && pid !== server
+        }, 'a new server')
+        assert.equal(dev.vite(), vite, 'Vite kept running')
+        assert.ok(alive(vite))
+
+        const restarted = Number(await dev.get('/pid'))
+        process.kill(vite, 'SIGKILL')
+        await until(
+            () => /vite {3}\| (?:was ended by SIGKILL|exited with code \d+); starting it again in 1 s/.test(dev.output()),
+            'the end of Vite to be reported',
+        )
+        await until(() => dev.vite() !== vite && dev.output().split('Local:').length > 2, 'a new Vite')
+        assert.equal(Number(await dev.get('/pid')), restarted, 'the server kept running')
+        await dev.stop()
+    })
+
+    test('Ctrl+C stops every process, and none is left running', async () => {
+        const dev = await startDev()
+        await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
+        await until(() => dev.vite() !== undefined && dev.output().includes('Local:'), 'Vite')
+        const pids = [...dev.servers(), dev.vite()!]
+        // On Windows this ends `mimar dev` at once, as closing its terminal would: its processes see it go.
+        dev.process.kill('SIGINT')
+        const code = await dev.exited
+        if (process.platform !== 'win32') assert.equal(code, 0)
+        await until(() => pids.every((pid) => !alive(pid)), 'every process to stop', 10_000)
+        await dev.stop()
+    })
+
+    test('when mimar dev is killed, the processes it started stop too', async () => {
+        const dev = await startDev()
+        await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
+        await until(() => dev.vite() !== undefined && dev.output().includes('Local:'), 'Vite')
+        const pids = [...dev.servers(), dev.vite()!]
+        dev.process.kill('SIGKILL')
+        await dev.exited
+        await until(() => pids.every((pid) => !alive(pid)), 'every process to stop', 10_000)
+        await dev.stop()
+    })
+})

@@ -1,8 +1,9 @@
 import type { Plugin } from 'vite';
 export interface MimarViteOptions {
     /**
-     * The server's files, as globs from the project root. A change to one restarts the server (under
-     * `node --watch main.ts`), and the browser reloads once it is back. Browser code under `resources/js` is Vite's own.
+     * The server's files, as globs from the project root. A change to one restarts the server (under `mimar dev`), and
+     * the browser reloads once it is back. Only code, JSON and `.env` files count, so a database file under `database/`
+     * reloads nothing. Browser code under `resources/js` is Vite's own.
      */
     watch?: readonly string[];
     /** The health route to poll: the application's `health('/up')`. */
@@ -15,7 +16,8 @@ export interface MimarViteOptions {
     startTimeout?: number;
     /**
      * The files whose change writes `.mimar/routes.ts` again (`mimar types`, run with the application's main.ts), as
-     * globs from the project root. It is also written when the development server starts. `false` turns it off.
+     * globs from the project root. It is also written when the development server starts. `false` turns it off. Under
+     * `mimar dev`, which writes the file itself, the plugin leaves it alone.
      */
     types?: readonly string[] | false;
     /**
@@ -30,6 +32,11 @@ export interface MimarViteOptions {
 export declare const serverFiles: readonly string[];
 /** The files that decide the routes: a change to one of them writes the browser's generated routes again. */
 export declare const routeFiles: readonly string[];
+/**
+ * Whether `path`, from the project root with `/` separators, is one of the server's files: it matches one of
+ * `patterns` and is code, JSON or `.env`. A database, a log or an editor's swap file under the same folders is not.
+ */
+export declare function isServerFile(path: string, patterns?: readonly string[]): boolean;
 /** Where the server-rendering entry is looked for, in this order. */
 export declare const ssrEntries: readonly string[];
 /**
