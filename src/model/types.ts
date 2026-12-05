@@ -2,6 +2,7 @@
 // written out here rather than inferred from the runtime classes, because the runtime query builder takes any column
 // name and the model narrows them to its own.
 import type { CompiledSql, FullTextOptions, LikeOptions, Operator, Sql, Subqueryable } from '../db/index.ts'
+import type { EventDefinition } from '../events/index.ts'
 import type { CursorOptions, CursorPaginator, PageOptions, Paginator, SimplePaginator } from '../pagination/index.ts'
 import type { Columns, CreateValues, HiddenColumn, NumericColumn, ReadValue, Row, UpdateValues } from './columns.ts'
 import type { RelatedKey, SyncChanges, ToggleChanges } from './related.ts'
@@ -482,6 +483,12 @@ type OnlyColumns<C extends Columns, A> = A & Record<Exclude<keyof A, keyof C>, n
 export interface ModelStatics<T extends string, C extends Columns> {
     readonly table: T
     readonly columns: C
+    /** Dispatched after a row is created, inside a transaction once it commits: `listen(Post.created, ({ model }) => …)`. */
+    readonly created: EventDefinition<{ readonly model: Row<C> & ModelInstance<C> }>
+    /** Dispatched after a row is updated, with the properties written: `listen(Post.updated, ({ model, changed }) => …)`. */
+    readonly updated: EventDefinition<{ readonly model: Row<C> & ModelInstance<C>; readonly changed: readonly (keyof C & string)[] }>
+    /** Dispatched after a row is deleted: `listen(Post.deleted, ({ model }) => …)`. */
+    readonly deleted: EventDefinition<{ readonly model: Row<C> & ModelInstance<C> }>
     /** The primary key's property. Default `id`. */
     primaryKey: string
     /** The column `route()` and `fromRoute()` use: `static override routeKey = 'slug'`. Default: the primary key. */

@@ -160,6 +160,19 @@ describe('make:*', () => {
             .assertOutputContains('Created tests/feature/posts.test.ts')
             .assertOutputContains('Run it: npx mimar test tests/feature/posts.test.ts')
         ;(await instance.command('make:test money.test.ts --unit')).assertOutputContains('Created tests/unit/money.test.ts')
+        ;(await instance.command('make:event OrderPlaced'))
+            .assertOutputContains('Created app/events/order-placed.ts')
+            .assertOutputContains('Dispatch it: await OrderPlaced.dispatch({ id: 1 })')
+            .assertOutputContains('Listen to it: npx mimar make:listener <name> --event=order-placed')
+        ;(await instance.command('make:listener SendReceipt --event=order-placed --queued'))
+            .assertOutputContains('Created app/listeners/send-receipt.ts')
+            .assertOutputContains('It runs on a worker: npx mimar queue:work')
+        ;(await instance.command('make:job PublishPost'))
+            .assertOutputContains('Created app/jobs/publish-post.ts')
+            .assertOutputContains('Dispatch it: await PublishPost.dispatch({ id: 1 })')
+        ;(await instance.command('make:job posts/Publish --name=posts!'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('"posts!" cannot name a job.')
         await instance.app.close()
     })
 
@@ -298,6 +311,11 @@ describe('make:*', () => {
         const [middlewareImport, middlewareUse] = await run('make:middleware ensure-team-member')
         const [providerImport, providerUse] = await run('make:provider billing')
         await run('make:command send-emails')
+        await run('make:event order-placed')
+        await run('make:event orders/shipped --name=orders.shipped')
+        await run('make:listener send-receipt --event=order-placed --queued')
+        await run('make:listener notify/warehouse --event=orders/shipped')
+        await run('make:job publish-post --name=posts.publish')
         await run('make:test posts')
         await run('make:test money --unit')
         await run('make:model blog-post --migration')
@@ -347,6 +365,9 @@ describe('make:*', () => {
         const generated = [
             'app/http',
             'app/console',
+            'app/events',
+            'app/jobs',
+            'app/listeners',
             'app/models',
             'app/policies',
             'app/providers/billing-service-provider.ts',

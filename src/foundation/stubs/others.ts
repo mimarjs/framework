@@ -142,3 +142,47 @@ export default defineSeeder('${stub.name}', async () => {
 })
 `
 }
+
+export function eventStub(stub: { readonly name: string; readonly event: string }): string {
+    return `import { defineEvent } from 'mimar/events'
+
+export const ${stub.name} = defineEvent<{ id: number }>('${stub.event}')
+`
+}
+
+export function listenerStub(stub: {
+    readonly name: string
+    readonly event: string
+    readonly module: string
+    readonly queued: boolean
+}): string {
+    return `import { listen } from 'mimar/events'
+import { ${stub.event} } from '${stub.module}'
+
+${
+    stub.queued
+        ? `export const ${stub.name} = listen(
+    ${stub.event},
+    async (payload) => {
+        void payload
+    },
+    { queue: true },
+)`
+        : `export const ${stub.name} = listen(${stub.event}, async (payload) => {
+    void payload
+})`
+}
+`
+}
+
+export function jobStub(stub: { readonly name: string; readonly job: string }): string {
+    return `import { defineJob } from 'mimar/queue'
+
+export const ${stub.name} = defineJob({
+    name: '${stub.job}',
+    async handle(payload: { id: number }) {
+        void payload
+    },
+})
+`
+}

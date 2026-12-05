@@ -5,6 +5,7 @@
 // members: they would be missing on every row.
 import { crypt } from '../crypt/index.ts'
 import { type DatabaseConnection, DatabaseManager, isSql } from '../db/index.ts'
+import { type AnyEvent, EventDispatcher, makeEvent } from '../events/index.ts'
 import { hash, Password } from '../hash/index.ts'
 import { scope } from '../scope/index.ts'
 import { type JsonValue, type PlainDataDescription, plainDataKey } from '../support/index.ts'
@@ -296,6 +297,26 @@ function connectionOf(info: QueryModel, connection: string | undefined): Databas
     return scope(info.displayName).app.resolve(DatabaseManager).connection(connection)
 }
 
+/** Where a model keeps its events, made the first time they are asked for. */
+const eventsKey = Symbol.for('mimar.model.events')
+
+type ModelEventKind = 'created' | 'updated' | 'deleted'
+
+/** The model's own event of this kind: `Post.created` is the same value every time, and only Post's. */
+function modelEventOf(model: RuntimeModel, kind: ModelEventKind): AnyEvent {
+    if (!Object.hasOwn(model, eventsKey)) Object.defineProperty(model, eventsKey, { value: {} })
+    const events = (model as unknown as { [eventsKey]: Partial<Record<ModelEventKind, AnyEvent>> })[eventsKey]
+    events[kind] ??= makeEvent(`${displayName(model)}.${kind}`, model)
+    return events[kind]
+}
+
+/** Dispatches a model's event after its write, when anything listens to it; inside a transaction, after it commits. */
+async function announce(model: RuntimeModel, kind: ModelEventKind, payload: object): Promise<void> {
+    const event = modelEventOf(model, kind)
+    const dispatcher = scope(`${displayName(model)}.${kind}`).app.resolve(EventDispatcher)
+    if (dispatcher.listening(event)) await dispatcher.dispatch(event, payload, `${displayName(model)}.${kind}`)
+}
+
 /** Runs a write in a transaction when the model has the hook, so that the hook and the statement commit together. */
 function withHook<T>(model: RuntimeModel, hook: keyof RuntimeHooks, connection: string | undefined, work: () => Promise<T>): Promise<T> {
     if (typeof model.hooks?.[hook] !== 'function') return work()
@@ -401,6 +422,21 @@ export class ModelBase {
     static routeKey: string | undefined = undefined
     /** Functions run around the model's own writes. */
     static hooks: RuntimeHooks = Object.freeze({})
+
+    /** Dispatched after a row is created (after the transaction commits, inside one): `listen(Post.created, ({ model }) => …)`. */
+    static get created(): AnyEvent {
+        return modelEventOf(this as unknown as RuntimeModel, 'created')
+    }
+
+    /** Dispatched after a row is updated, with the properties written: `listen(Post.updated, ({ model, changed }) => …)`. */
+    static get updated(): AnyEvent {
+        return modelEventOf(this as unknown as RuntimeModel, 'updated')
+    }
+
+    /** Dispatched after a row is deleted: `listen(Post.deleted, ({ model }) => …)`. */
+    static get deleted(): AnyEvent {
+        return modelEventOf(this as unknown as RuntimeModel, 'deleted')
+    }
 
     constructor() {
         if (!Object.hasOwn(new.target, probeKey)) {
@@ -581,20 +617,22 @@ export class ModelBase {
 
     async update(values: unknown): Promise<this> {
         const { model, info, id, connection } = target(this, 'update()')
-        return withHook(model, 'updating', connection, async () => {
+        const written = await withHook(model, 'updating', connection, async () => {
             let given: Values = { ...valuesObject(info, 'update()', values) }
             if (typeof model.hooks.updating === 'function') {
                 const changed = await model.hooks.updating(this, { ...given })
                 if (changed !== undefined) given = { ...valuesObject(info, 'hooks.updating()', changed) }
             }
             const prepared = await prepare(model, given, 'update()', false)
-            if (Object.keys(prepared.stored).length === 0) return this
+            if (Object.keys(prepared.stored).length === 0) return null
             stamp(info, prepared, false)
             const affected = await baseQuery(info, connection).where(model.primaryKey, id).update(prepared.stored)
             if (affected === 0) throw new ModelNotFoundError(info.displayName, [id])
             assignColumns(info.meta, this, prepared.read)
-            return this
+            return Object.keys(prepared.read)
         })
+        if (written !== null) await announce(model, 'updated', { model: this, changed: written })
+        return this
     }
 
     async delete(): Promise<void> {
@@ -604,6 +642,7 @@ export class ModelBase {
             await baseQuery(info, connection).where(model.primaryKey, id).delete()
         })
         Object.defineProperty(this, deletedKey, { value: true })
+        await announce(model, 'deleted', { model: this })
     }
 
     increment(column: unknown, by: number | bigint = 1): Promise<this> {
@@ -666,9 +705,9 @@ export class ModelBase {
 }
 
 /** Inserts a row, with the `creating` hook, on the connection given. */
-function createRow(model: RuntimeModel, values: unknown, connection: string | undefined): Promise<object> {
+async function createRow(model: RuntimeModel, values: unknown, connection: string | undefined): Promise<object> {
     const info = infoOf(model)
-    return withHook(model, 'creating', connection, async () => {
+    const row = await withHook(model, 'creating', connection, async () => {
         let given: Values = { ...valuesObject(info, 'create()', values) }
         if (typeof model.hooks.creating === 'function') {
             const changed = await model.hooks.creating({ ...given })
@@ -678,6 +717,8 @@ function createRow(model: RuntimeModel, values: unknown, connection: string | un
         stamp(info, prepared, true)
         return insertRow(model, prepared, connection)
     })
+    await announce(model, 'created', { model: row })
+    return row
 }
 
 /** A query for the rows whose columns equal `attributes`. */

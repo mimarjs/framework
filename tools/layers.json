@@ -410,6 +410,16 @@
             "from": "client",
             "to": "validation",
             "why": "form types are read from inputs (types only)"
+        },
+        {
+            "from": "model",
+            "to": "events",
+            "why": "a model dispatches its created, updated and deleted events"
+        },
+        {
+            "from": "events",
+            "to": "queue",
+            "why": "a queued listener runs as a job"
         }
     ],
     "forbidden": [
