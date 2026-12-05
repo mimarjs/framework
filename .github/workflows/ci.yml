@@ -44,6 +44,9 @@ jobs:
     databases:
         name: Database tests (PostgreSQL, MySQL, Redis)
         runs-on: ubuntu-latest
+        env:
+            # The sqs queue driver's conformance suite also runs against ElasticMQ, an SQS emulator.
+            TEST_SQS_URL: http://127.0.0.1:59324
         services:
             postgres:
                 image: postgres:17
@@ -66,6 +69,9 @@ jobs:
                 image: redis:8
                 ports: ["56379:6379"]
                 options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 30
+            elasticmq:
+                image: softwaremill/elasticmq-native
+                ports: ["59324:9324"]
         steps:
             - uses: actions/checkout@v5
             - uses: pnpm/action-setup@v4
@@ -85,6 +91,9 @@ jobs:
             # refreshDatabase gives each test process a numbered copy of mimar_test (mimar_test_1, …), created when missing.
             - name: Let the mimar user create the test database copies
               run: mysql -h 127.0.0.1 -P 53306 -u root -pmimar -e 'GRANT ALL PRIVILEGES ON `mimar\_test%`.* TO `mimar`@`%`'
+            # The ElasticMQ image has no health check: wait until it answers.
+            - name: Wait for ElasticMQ
+              run: curl --silent --output /dev/null --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:59324/
             - run: pnpm test:db
 
     browser:

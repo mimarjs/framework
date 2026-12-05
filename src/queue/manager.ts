@@ -9,14 +9,18 @@ import type { QueueConfig } from '../config/index.ts'
 import type { Encrypter } from '../crypt/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { MimarError } from '../errors/index.ts'
+import type { RedisClient } from '../redis/index.ts'
 import { type ContextKey, contextKeyNamed, currentScope, type ScopeApplication } from '../scope/index.ts'
 import type { Clock, Frozen, JsonValue } from '../support/index.ts'
+import { Batch, type BatchOptions, type BatchSpec, BatchStore, type ChainSpec, PendingBatch, PendingChain } from './batches.ts'
 import { DatabaseQueueDriver } from './database.ts'
 import { NullQueueDriver, type QueueDriver, type QueueDriverFactory } from './driver.ts'
-import { checkPayload, decodeEnvelope, type Envelope, encodeEnvelope } from './envelope.ts'
+import { checkPayload, decodeEnvelope, type Envelope, encodeEnvelope, type StoredCall, type StoredChain } from './envelope.ts'
 import { FailedJobStore } from './failed.ts'
 import { QueueFake } from './fake.ts'
-import { type AnyJob, type DispatchOptions, JobDispatcher } from './job.ts'
+import { type AnyJob, type DispatchOptions, type AnyJobCall, JobDispatcher } from './job.ts'
+import { RedisQueueDriver } from './redis.ts'
+import { SqsQueueDriver } from './sqs.ts'
 import { runAttempt, runFailedHook } from './runner.ts'
 
 /** Thrown when a job is dispatched on an application that does not know it. */
@@ -36,6 +40,12 @@ export class UnknownQueueConnectionError extends MimarError {
     }
 }
 
+/** Where a job goes. */
+interface Where {
+    readonly connection: string
+    readonly queue: string
+}
+
 /** A job read back for running: its envelope and the context its dispatcher had. */
 export interface RestoredJob {
     readonly envelope: Envelope
@@ -51,6 +61,8 @@ export interface QueueManagerOptions {
     readonly drivers?: ReadonlyMap<string, QueueDriverFactory>
     /** The application's database connections: null for the default one. */
     readonly database: (name: string | null) => DatabaseConnection
+    /** The application's Redis connections, by name. */
+    readonly redis: (name: string) => RedisClient
     /** Encrypts the hidden context values that travel with a job. */
     readonly encrypter: () => Encrypter
     /** The cache that keeps pauses, the restart signal and unique-job locks: one that every worker shares. */
@@ -60,13 +72,14 @@ export interface QueueManagerOptions {
 }
 
 export class QueueManager extends JobDispatcher {
-    static readonly builtInDrivers: readonly string[] = ['database', 'null', 'sync']
+    static readonly builtInDrivers: readonly string[] = ['database', 'null', 'redis', 'sqs', 'sync']
 
     readonly config: Frozen<QueueConfig>
     readonly #options: QueueManagerOptions
     readonly #jobs = new Map<string, AnyJob>()
     readonly #drivers = new Map<string, QueueDriver>()
     #failed: FailedJobStore | null = null
+    #batches: BatchStore | null = null
     #fake: { fake: QueueFake; only: ReadonlySet<string> | null } | null = null
 
     constructor(options: QueueManagerOptions) {
@@ -142,10 +155,10 @@ export class QueueManager extends JobDispatcher {
         if (existing !== undefined) return existing
         const config = this.#connectionConfig(name)
         const retryAfter = Temporal.Duration.from(this.config.retryAfter).total('milliseconds')
-        const { clock, database } = this.#options
+        const { clock, database, redis, cache } = this.#options
         let driver: QueueDriver
         const custom = this.#options.drivers?.get(config.driver)
-        if (custom !== undefined) driver = custom({ name, config, clock, retryAfter, database })
+        if (custom !== undefined) driver = custom({ name, config, clock, retryAfter, database, redis, cache })
         else if (config.driver === 'database') {
             driver = new DatabaseQueueDriver({
                 connection: () => database(config.connection ?? null),
@@ -153,6 +166,16 @@ export class QueueManager extends JobDispatcher {
                 clock,
                 retryAfter,
             })
+        } else if (config.driver === 'redis') {
+            driver = new RedisQueueDriver({
+                client: () => redis(config.connection ?? 'default'),
+                prefix: config.prefix ?? 'queues:',
+                clock,
+                retryAfter,
+                blockFor: config.blockFor == null ? 0 : config.blockFor.total('milliseconds'),
+            })
+        } else if (config.driver === 'sqs') {
+            driver = SqsQueueDriver.fromConfig(name, config, { clock, retryAfter, cache })
         } else if (config.driver === 'null') driver = new NullQueueDriver()
         else if (config.driver === 'sync') {
             throw new MimarError(
@@ -162,7 +185,7 @@ export class QueueManager extends JobDispatcher {
         } else {
             throw new MimarError(
                 'E_UNKNOWN_DRIVER',
-                `The queue connection "${name}" uses the driver "${config.driver}", which is not a queue driver. Use database, null or sync, or register one with app.queue().extend().`,
+                `The queue connection "${name}" uses the driver "${config.driver}", which is not a queue driver. Use ${QueueManager.builtInDrivers.join(', ')}, or register one with app.queue().extend().`,
             )
         }
         this.#drivers.set(name, driver)
@@ -189,15 +212,16 @@ export class QueueManager extends JobDispatcher {
         return { context, hidden }
     }
 
-    #envelope(job: AnyJob, payload: unknown, id: string = randomUUID()): Envelope {
+    /** A new envelope for `job`, with the current scope's context, or with the context of the job `from`. */
+    #envelope(job: AnyJob, payload: unknown, from?: Envelope): Envelope {
         return {
-            id,
+            id: randomUUID(),
             name: job.name,
             payload,
             exceptions: 0,
             interrupted: 0,
-            ...this.#context(),
-            traceparent: null,
+            ...(from === undefined ? this.#context() : { context: from.context, hidden: from.hidden }),
+            traceparent: from?.traceparent ?? null,
             dispatchedAt: this.#options.clock.now().epochMilliseconds,
             maxTries: job.tries,
             backoff: job.backoff,
@@ -206,48 +230,235 @@ export class QueueManager extends JobDispatcher {
         }
     }
 
-    prepare(job: AnyJob, payload: unknown, helper: string): (options: DispatchOptions) => Promise<string | null> {
+    #registered(job: AnyJob): void {
         if (this.#jobs.get(job.name) !== job) throw new UnregisteredJobError(job.name)
+    }
+
+    prepare(job: AnyJob, payload: unknown, helper: string): (options: DispatchOptions) => Promise<string | null> {
+        this.#registered(job)
         checkPayload(job.name, payload)
         // The context is the dispatcher's at the moment of the call.
         const envelope = this.#envelope(job, payload)
-        return (options) => this.#send(job, envelope, options, helper)
+        return (options) =>
+            this.#afterCommit(options.beforeCommit, helper, envelope.id, () =>
+                this.#push(job, envelope, this.#where(job, options), options.delay),
+            )
     }
 
-    async #send(job: AnyJob, envelope: Envelope, options: DispatchOptions, helper: string): Promise<string | null> {
+    /** Where a job goes: the dispatch's choice, else the job's own, else the connection's queue. */
+    #where(job: AnyJob, options: { readonly queue: string | null; readonly connection: string | null }): Where {
         const connection = options.connection ?? job.connection ?? this.config.default
-        const queue = options.queue ?? job.queue ?? this.defaultQueue(connection)
-        const faked = this.#fake !== null && (this.#fake.only === null || this.#fake.only.has(job.name))
-        const push = async (): Promise<string | null> => {
-            if (faked) {
-                this.#fake!.fake.record(job, envelope, { connection, queue, delay: options.delay })
-                return envelope.id
-            }
-            if (this.isSync(connection)) {
-                await this.#runSync(job, envelope, connection, queue)
-                return envelope.id
-            }
-            const driver = this.driver(connection)
-            let stored = envelope
-            if (job.uniqueFor !== null) {
-                const key = this.#uniqueKey(job, envelope.payload)
-                const lock = this.cache.lock(key, `${job.uniqueFor}ms`)
-                if (!(await lock.acquire())) return null
-                stored = { ...envelope, unique: { key, owner: lock.owner } }
-            }
-            await driver.push(queue, encodeEnvelope(stored), options.delay)
+        return { connection, queue: options.queue ?? job.queue ?? this.defaultQueue(connection) }
+    }
+
+    #faked(job: AnyJob): boolean {
+        return this.#fake !== null && (this.#fake.only === null || this.#fake.only.has(job.name))
+    }
+
+    /**
+     * Queues one job now: the fake catches it, a sync connection runs it, or its driver stores it. Gives its id, or
+     * null when a unique job like it is queued already.
+     */
+    async #push(job: AnyJob, envelope: Envelope, where: Where, delay: number, unique = true): Promise<string | null> {
+        if (this.#faked(job)) {
+            this.#fake!.fake.record(job, envelope, { ...where, delay })
             return envelope.id
         }
-        if (options.beforeCommit) return push()
-        const database = this.#transactionConnection()
-        if (database === null) return push()
-        // Held until the transaction commits, and dropped if it rolls back.
-        await database.afterCommit(() =>
-            push().catch((error: unknown) => {
-                this.#options.app.report(error, { during: `${helper} after the transaction committed` })
-            }),
-        )
+        if (this.isSync(where.connection)) {
+            await this.#runSync(job, envelope, where.connection, where.queue)
+            return envelope.id
+        }
+        const driver = this.driver(where.connection)
+        let stored = envelope
+        if (unique && job.uniqueFor !== null) {
+            const key = this.#uniqueKey(job, envelope.payload)
+            const lock = this.cache.lock(key, `${job.uniqueFor}ms`)
+            if (!(await lock.acquire())) return null
+            stored = { ...envelope, unique: { key, owner: lock.owner } }
+        }
+        await driver.push(where.queue, encodeEnvelope(stored), delay)
         return envelope.id
+    }
+
+    /** Runs `work` now, or, inside a database transaction, once it commits, and never if it rolls back. */
+    async #afterCommit<T>(beforeCommit: boolean, helper: string, held: T, work: () => Promise<T>): Promise<T> {
+        if (beforeCommit) return work()
+        const database = this.#transactionConnection()
+        if (database === null) return work()
+        await database.afterCommit(() =>
+            work().then(
+                () => {},
+                (error: unknown) => {
+                    this.#options.app.report(error, { during: `${helper} after the transaction committed` })
+                },
+            ),
+        )
+        return held
+    }
+
+    // ── chains, batches and bulk dispatch ────────────────────────────────────────────────────────────────────────────
+
+    /** Jobs that run one after another: `await queue.chain([A.with(a), B.with(b)]).catch(C.with(c)).dispatch()`. */
+    chain(jobs: readonly AnyJobCall[]): PendingChain {
+        return new PendingChain(jobs, (spec) => this.#dispatchChain(spec))
+    }
+
+    async #dispatchChain(spec: ChainSpec): Promise<string | null> {
+        for (const call of [...spec.jobs, ...(spec.catchJob === null ? [] : [spec.catchJob])]) this.#registered(call.job)
+        const first = spec.jobs[0]!
+        const where = this.#where(first.job, spec)
+        if (spec.jobs.some((call) => this.#faked(call.job))) {
+            this.#fake!.fake.recordChain({ jobs: spec.jobs, catchJob: spec.catchJob, ...where, delay: spec.delay })
+            return randomUUID()
+        }
+        const chain: StoredChain = { next: spec.rest, catchJob: spec.storedCatch }
+        const envelope: Envelope = { ...this.#envelope(first.job, first.payload), chain }
+        return this.#afterCommit(false, 'queue.chain().dispatch()', envelope.id, () => this.#push(first.job, envelope, where, spec.delay))
+    }
+
+    /**
+     * Jobs that run side by side, with their progress kept in `job_batches`:
+     * `await queue.batch([ImportRow.with(row), …]).then(ImportDone.with({ id })).dispatch()`.
+     */
+    batch(jobs: readonly AnyJobCall[]): PendingBatch {
+        return new PendingBatch(jobs, (spec) => this.#dispatchBatch(spec))
+    }
+
+    async #dispatchBatch(spec: BatchSpec): Promise<Batch> {
+        const callbacks = [spec.thenJob, spec.catchJob, spec.finallyJob].filter((call) => call !== null)
+        for (const call of [...spec.jobs, ...callbacks]) this.#registered(call.job)
+        const id = randomUUID()
+        if (spec.jobs.some((call) => this.#faked(call.job))) {
+            this.#fake!.fake.recordBatch({
+                id,
+                name: spec.name,
+                jobs: spec.jobs,
+                thenJob: spec.thenJob,
+                catchJob: spec.catchJob,
+                finallyJob: spec.finallyJob,
+                allowFailures: spec.allowFailures,
+            })
+            const total = spec.jobs.length
+            const fields = { id, name: spec.name, total, pending: total, failed: 0, failedJobIds: [] }
+            return new Batch({ ...fields, createdAt: this.#options.clock.now(), cancelledAt: null, finishedAt: null }, async () => {})
+        }
+        const batch = await this.batches().create(id, spec.name, spec.jobs.length, spec.options)
+        const prepared = spec.jobs.map((call) => ({ call, envelope: { ...this.#envelope(call.job, call.payload), batch: id } }))
+        await this.#afterCommit(false, 'queue.batch().dispatch()', undefined, async () => {
+            if (prepared.length === 0) {
+                await this.#callbacks(id, spec.options, { runThen: true, runCatch: false, runFinally: true }, null)
+                return
+            }
+            const groups = new Map<string, Where & { envelopes: string[] }>()
+            for (const { call, envelope } of prepared) {
+                const where = this.#where(call.job, spec)
+                if (this.isSync(where.connection)) {
+                    // A job that fails is the batch's to count: the others still run.
+                    await this.#runSync(call.job, envelope, where.connection, where.queue).catch((error: unknown) => {
+                        this.#options.app.report(error, { job: call.job.name, id: envelope.id, batch: id })
+                    })
+                    continue
+                }
+                // Batched jobs skip uniqueFor: a skipped job would leave its batch waiting for ever.
+                const key = `${where.connection}\u0000${where.queue}`
+                const group = groups.get(key) ?? { ...where, envelopes: [] }
+                group.envelopes.push(encodeEnvelope(envelope))
+                groups.set(key, group)
+            }
+            for (const group of groups.values()) await this.driver(group.connection).pushMany(group.queue, group.envelopes)
+        })
+        return batch
+    }
+
+    /** Queues several jobs at once, with one push per queue where the driver allows it. Gives their ids, as dispatch does. */
+    async bulk(jobs: readonly AnyJobCall[]): Promise<(string | null)[]> {
+        const prepared = jobs.map((call) => {
+            this.#registered(call.job)
+            return { call, envelope: this.#envelope(call.job, call.payload) }
+        })
+        const held = prepared.map(({ envelope }) => envelope.id)
+        return this.#afterCommit(false, 'queue.bulk()', held, async () => {
+            const ids: (string | null)[] = []
+            const groups = new Map<string, Where & { envelopes: string[] }>()
+            for (const { call, envelope } of prepared) {
+                const where = this.#where(call.job, { queue: null, connection: null })
+                if (this.#faked(call.job) || this.isSync(where.connection) || call.job.uniqueFor !== null) {
+                    ids.push(await this.#push(call.job, envelope, where, 0))
+                    continue
+                }
+                const key = `${where.connection}\u0000${where.queue}`
+                const group = groups.get(key) ?? { ...where, envelopes: [] }
+                group.envelopes.push(encodeEnvelope(envelope))
+                groups.set(key, group)
+                ids.push(envelope.id)
+            }
+            for (const group of groups.values()) await this.driver(group.connection).pushMany(group.queue, group.envelopes)
+            return ids
+        })
+    }
+
+    /** The `job_batches` table (on DB_QUEUE_CONNECTION). */
+    batches(): BatchStore {
+        if (this.#batches === null) {
+            const { connection, table } = this.config.batches
+            this.#batches = new BatchStore({ connection: () => this.#options.database(connection), table, clock: this.#options.clock })
+        }
+        return this.#batches
+    }
+
+    /** What follows a job that is done: its batch counts it, and the next job of its chain is dispatched. */
+    async completed(envelope: Envelope): Promise<void> {
+        if (envelope.batch !== undefined) {
+            const update = await this.batches().recordSuccess(envelope.batch, envelope.id)
+            if (update !== null) await this.#callbacks(envelope.batch, update.options, update, envelope)
+        }
+        const chain = envelope.chain
+        const next = chain?.next[0]
+        if (chain !== undefined && next !== undefined)
+            await this.#dispatchStored(next, envelope, { next: chain.next.slice(1), catchJob: chain.catchJob })
+    }
+
+    /** What follows a job that failed for good: its batch counts it, and its chain's catch job is dispatched. */
+    async failedForGood(envelope: Envelope): Promise<void> {
+        if (envelope.batch !== undefined) {
+            const update = await this.batches().recordFailure(envelope.batch, envelope.id)
+            if (update !== null) await this.#callbacks(envelope.batch, update.options, update, envelope)
+        }
+        const handler = envelope.chain?.catchJob
+        if (handler != null) await this.#dispatchStored(handler, envelope, null)
+    }
+
+    async #callbacks(
+        batch: string,
+        options: BatchOptions,
+        due: { runThen: boolean; runCatch: boolean; runFinally: boolean },
+        from: Envelope | null,
+    ): Promise<void> {
+        const calls = [
+            [due.runThen, options.thenJob],
+            [due.runCatch, options.catchJob],
+            [due.runFinally, options.finallyJob],
+        ] as const
+        for (const [run, call] of calls) {
+            if (run && call !== null) await this.#dispatchStored(call, from, null, batch)
+        }
+    }
+
+    /** Dispatches a stored job (a chain's next job, a callback) with the context of the job it follows. */
+    async #dispatchStored(call: StoredCall, from: Envelope | null, chain: StoredChain | null, batchCallback?: string): Promise<void> {
+        const job = this.#jobs.get(call.name)
+        if (job === undefined) throw new UnregisteredJobError(call.name)
+        const envelope: Envelope = {
+            ...this.#envelope(job, call.payload, from ?? undefined),
+            ...(chain !== null && (chain.next.length > 0 || chain.catchJob !== null) ? { chain } : {}),
+            ...(batchCallback !== undefined ? { batchCallback } : {}),
+        }
+        await this.#push(job, envelope, this.#where(job, call), 0)
+    }
+
+    /** Whether the batch `id` was cancelled, so its jobs are skipped. */
+    async batchCancelled(id: string): Promise<boolean> {
+        return this.batches().isCancelled(id)
     }
 
     /** The database connection with an open transaction in this unit of work, or null. */
@@ -293,8 +504,15 @@ export class QueueManager extends JobDispatcher {
         return { envelope, values, hidden }
     }
 
-    /** Runs a job inline: one attempt; on failure its `failed` hook runs and the error is thrown. */
+    /**
+     * Runs a job inline: one attempt, then what follows it (its chain, its batch). On failure its `failed` hook runs and
+     * the error is thrown.
+     */
     async #runSync(job: AnyJob, envelope: Envelope, connection: string, queue: string): Promise<void> {
+        if (envelope.batch !== undefined && (await this.batchCancelled(envelope.batch))) {
+            await this.completed(envelope)
+            return
+        }
         const restored = this.restore(encodeEnvelope(envelope))
         const outcome = await runAttempt({
             app: this.#options.app,
@@ -304,12 +522,20 @@ export class QueueManager extends JobDispatcher {
             attempt: 1,
             queue,
             connection,
+            batchId: envelope.batch ?? envelope.batchCallback ?? null,
             values: restored.values,
             hidden: restored.hidden,
             grace: this.#grace(),
         })
-        if (outcome.kind === 'done' || outcome.kind === 'released') return
+        // A job released on a sync connection cannot run later: it counts as done.
+        if (outcome.kind === 'done' || outcome.kind === 'released') {
+            await this.completed(envelope)
+            return
+        }
         await runFailedHook(this.#options.app, job, restored.envelope.payload, outcome.error, restored)
+        await this.failedForGood(envelope).catch((error: unknown) => {
+            this.#options.app.report(error, { during: `what follows the failed job "${job.name}"` })
+        })
         throw outcome.error
     }
 

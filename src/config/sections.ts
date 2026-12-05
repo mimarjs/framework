@@ -108,14 +108,31 @@ export interface CacheConfig {
 
 /** A queue connection: the driver that keeps its jobs, and where. */
 export interface QueueConnectionConfig {
-    /** `sync`, `database`, `null`, or one registered with `app.queue().extend()`. */
+    /** `sync`, `database`, `redis`, `sqs`, `null`, or one registered with `app.queue().extend()`. */
     driver: string
     /** The queue a job goes on when neither its definition nor its dispatch names one. */
     queue: string
-    /** The `database` driver's database connection; null for the default connection. */
+    /** The `database` driver's database connection (null for the default one), or the `redis` driver's Redis connection. */
     connection?: string | null
     /** The `database` driver's table, made by `queue.createTables()`. */
     table?: string
+    /**
+     * Put before a queue's name: the `redis` driver's key prefix (`myapp-queues:` gives `myapp-queues:default`), or
+     * the `sqs` driver's queue URL prefix (`https://sqs.us-east-1.amazonaws.com/123456789012`).
+     */
+    prefix?: string
+    /** Put after a queue's name by the `sqs` driver: `-production` gives `default-production`. */
+    suffix?: string
+    /** How long the `redis` driver's worker waits on Redis for a job when there is none; null to poll instead. */
+    blockFor?: Temporal.Duration | null
+    /** How long the `sqs` driver's worker waits on SQS for a job when it works one queue (long polling): at most 20 seconds. */
+    wait?: Temporal.Duration
+    /** The `sqs` driver's AWS region, such as `us-east-1`. */
+    region?: string
+    /** The `sqs` driver's AWS credentials. */
+    key?: string | null
+    secret?: string | null
+    token?: string | null
 }
 
 export interface QueueConfig {
@@ -128,6 +145,8 @@ export interface QueueConfig {
     timeoutGrace: Temporal.Duration
     /** Where failed jobs are recorded: a table on a database connection (null for the default). */
     failed: { connection: string | null; table: string }
+    /** Where batches keep their progress: a table on a database connection (null for the default). */
+    batches: { connection: string | null; table: string }
 }
 
 export interface RedisConnectionConfig {
@@ -371,11 +390,30 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                     connection: env.string('DB_QUEUE_CONNECTION') ?? null,
                     table: env.string('DB_QUEUE_TABLE', 'jobs'),
                 },
+                redis: {
+                    driver: 'redis',
+                    queue: env.string('REDIS_QUEUE', 'default'),
+                    connection: env.string('REDIS_QUEUE_CONNECTION', 'default'),
+                    prefix: `${slug(name) || 'mimar'}-queues:`,
+                    blockFor: env.has('REDIS_QUEUE_BLOCK_FOR') ? env.duration('REDIS_QUEUE_BLOCK_FOR', '0s') : null,
+                },
+                sqs: {
+                    driver: 'sqs',
+                    queue: env.string('SQS_QUEUE', 'default'),
+                    prefix: env.string('SQS_PREFIX', ''),
+                    suffix: env.string('SQS_SUFFIX', ''),
+                    wait: env.duration('SQS_WAIT', '20s'),
+                    region: env.string('AWS_DEFAULT_REGION', 'us-east-1'),
+                    key: env.string('AWS_ACCESS_KEY_ID') || null,
+                    secret: env.string('AWS_SECRET_ACCESS_KEY') || null,
+                    token: env.string('AWS_SESSION_TOKEN') || null,
+                },
                 null: { driver: 'null', queue: 'default' },
             },
             retryAfter: env.duration('QUEUE_RETRY_AFTER', '90s'),
             timeoutGrace: env.duration('QUEUE_TIMEOUT_GRACE', '10s'),
             failed: { connection: env.string('DB_QUEUE_CONNECTION') ?? null, table: env.string('QUEUE_FAILED_TABLE', 'failed_jobs') },
+            batches: { connection: env.string('DB_QUEUE_CONNECTION') ?? null, table: 'job_batches' },
         },
         redis: {
             connections: {

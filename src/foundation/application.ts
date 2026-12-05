@@ -50,6 +50,7 @@ import {
     type QueueDriverFactory,
     QueueManager,
     QueueWorker,
+    SqsQueueDriver,
     type WorkerOptions,
     type WorkerResult,
 } from '../queue/index.ts'
@@ -639,6 +640,7 @@ export class Application implements ScopeApplication, Services {
                         const manager = app.resolve(DatabaseManager)
                         return manager.connection(name ?? manager.defaultName)
                     },
+                    redis: (name) => app.resolve(RedisManager).connection(name, 'The redis queue driver'),
                     encrypter: () => app.resolve(Encrypter),
                     cache: () => this.#stateCache(),
                     version: this.#version(),
@@ -1079,6 +1081,35 @@ export class Application implements ScopeApplication, Services {
                     code: 'E_DATABASE_CONFIG',
                     message: `The queue connection "${name}" uses the database connection "${connection.connection}" (DB_QUEUE_CONNECTION), which is not configured. Use one of: ${databases.join(', ')}.`,
                 })
+            }
+        }
+        // The connections jobs go to: QUEUE_CONNECTION and those a job names. A configured one nobody uses is not checked.
+        const used = new Set([
+            config.default,
+            ...this.resolve(QueueManager)
+                .jobs()
+                .map((job) => job.connection ?? config.default),
+        ])
+        for (const name of used) {
+            const connection = config.connections[name]
+            if (connection === undefined || this.#queueDrivers.has(connection.driver)) continue
+            if (connection.driver === 'redis') {
+                const redisName = connection.connection ?? 'default'
+                if (!this.resolve(RedisManager).installed()) {
+                    problems.push({
+                        code: 'E_MISSING_DRIVER_PACKAGE',
+                        message: `The queue connection "${name}" uses Redis, which needs the "redis" package. Install it: npm install redis`,
+                        fix: 'npm install redis',
+                    })
+                } else if (this.config.redis.connections[redisName] === undefined) {
+                    problems.push({
+                        code: 'E_QUEUE_CONFIG',
+                        message: `The queue connection "${name}" uses the Redis connection "${redisName}" (REDIS_QUEUE_CONNECTION), which is not configured. Use one of: ${Object.keys(this.config.redis.connections).join(', ')}.`,
+                    })
+                }
+            } else if (connection.driver === 'sqs') {
+                const problem = SqsQueueDriver.problem(name, connection)
+                if (problem !== null) problems.push({ code: 'E_QUEUE_CONFIG', message: problem })
             }
         }
         if (config.failed.connection !== null && !databases.includes(config.failed.connection)) {

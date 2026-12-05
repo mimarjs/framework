@@ -3,6 +3,23 @@
 import { MimarError } from '../errors/index.ts'
 import { decodePlainData, encodePlainData, NotPlainDataError } from '../support/index.ts'
 
+/** A job to dispatch later, stored: a chain's next job, or a batch's callback. */
+export interface StoredCall {
+    readonly name: string
+    readonly payload: unknown
+    /** Where it goes; null for the job's own queue and connection. */
+    readonly queue: string | null
+    readonly connection: string | null
+}
+
+/** The rest of a chain, carried by the job that runs before it. */
+export interface StoredChain {
+    /** The jobs still to run, in order; the first is dispatched when this job is done. */
+    readonly next: readonly StoredCall[]
+    /** Dispatched when a job of the chain fails for good; the rest of the chain does not run. */
+    readonly catchJob: StoredCall | null
+}
+
 export interface Envelope {
     /** The id `dispatch` returned: a UUID, the same on every attempt. */
     readonly id: string
@@ -28,6 +45,12 @@ export interface Envelope {
     readonly retryUntil: number | null
     /** The lock of a unique job (`uniqueFor`), freed when it is done or fails for good. */
     readonly unique?: { readonly key: string; readonly owner: string }
+    /** The chain this job is a link of: what runs after it. */
+    readonly chain?: StoredChain
+    /** The id of the batch this job belongs to. */
+    readonly batch?: string
+    /** The id of the batch this job is a callback of (`then`, `catch`, `finally`): `job.batchId`, though the batch does not count it. */
+    readonly batchCallback?: string
 }
 
 /** Thrown at dispatch when a payload is not plain data, naming where. */
@@ -101,5 +124,10 @@ export function decodeEnvelope(text: string): Envelope {
         timeout: typeof envelope.timeout === 'number' ? envelope.timeout : 60_000,
         retryUntil: typeof envelope.retryUntil === 'number' ? envelope.retryUntil : null,
         ...(typeof envelope.unique === 'object' && envelope.unique !== null ? { unique: envelope.unique } : {}),
+        ...(typeof envelope.chain === 'object' && envelope.chain !== null && Array.isArray(envelope.chain.next)
+            ? { chain: { next: envelope.chain.next, catchJob: envelope.chain.catchJob ?? null } }
+            : {}),
+        ...(typeof envelope.batch === 'string' ? { batch: envelope.batch } : {}),
+        ...(typeof envelope.batchCallback === 'string' ? { batchCallback: envelope.batchCallback } : {}),
     }
 }

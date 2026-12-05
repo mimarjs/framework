@@ -1,5 +1,20 @@
 import { MimarError } from '../errors/index.ts';
 import { NotPlainDataError } from '../support/index.ts';
+/** A job to dispatch later, stored: a chain's next job, or a batch's callback. */
+export interface StoredCall {
+    readonly name: string;
+    readonly payload: unknown;
+    /** Where it goes; null for the job's own queue and connection. */
+    readonly queue: string | null;
+    readonly connection: string | null;
+}
+/** The rest of a chain, carried by the job that runs before it. */
+export interface StoredChain {
+    /** The jobs still to run, in order; the first is dispatched when this job is done. */
+    readonly next: readonly StoredCall[];
+    /** Dispatched when a job of the chain fails for good; the rest of the chain does not run. */
+    readonly catchJob: StoredCall | null;
+}
 export interface Envelope {
     /** The id `dispatch` returned: a UUID, the same on every attempt. */
     readonly id: string;
@@ -28,6 +43,12 @@ export interface Envelope {
         readonly key: string;
         readonly owner: string;
     };
+    /** The chain this job is a link of: what runs after it. */
+    readonly chain?: StoredChain;
+    /** The id of the batch this job belongs to. */
+    readonly batch?: string;
+    /** The id of the batch this job is a callback of (`then`, `catch`, `finally`): `job.batchId`, though the batch does not count it. */
+    readonly batchCallback?: string;
 }
 /** Thrown at dispatch when a payload is not plain data, naming where. */
 export declare class JobPayloadError extends MimarError {

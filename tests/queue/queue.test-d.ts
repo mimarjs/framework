@@ -1,7 +1,15 @@
 // The queue's types: the payload a job's handle() declares is the payload dispatch() takes, in the fake's assertions
 // and in its middleware; a job without a payload is dispatched with none; drivers register on the registrar.
 import type { Registrar } from '../../src/foundation/provider.ts'
-import { defineJob, type JobPayload, type QueueDriverFactory, queue, withoutOverlapping } from '../../src/queue/index.ts'
+import {
+    type Batch,
+    defineJob,
+    type JobCall,
+    type JobPayload,
+    type QueueDriverFactory,
+    queue,
+    withoutOverlapping,
+} from '../../src/queue/index.ts'
 import { assertTrue, type Equal } from '../../src/support/index.ts'
 
 const ProcessPodcast = defineJob({
@@ -58,6 +66,23 @@ async function check(registrar: Registrar, factory: QueueDriverFactory) {
     queued.assertDispatched(ProcessPodcast, (payload) => payload.podcastId === 1)
     // @ts-expect-error: the payload has no title
     queued.assertDispatched(ProcessPodcast, (payload) => payload.title === 'x')
+
+    // Job.with() takes the payload dispatch() takes, for chains, batches and bulk dispatch.
+    const call = ProcessPodcast.with({ podcastId: 1 })
+    assertTrue<Equal<typeof call, JobCall<{ podcastId: number; force?: boolean }>>>()
+    // @ts-expect-error: podcastId is a number
+    ProcessPodcast.with({ podcastId: '1' })
+    const first = await queue.chain([call, Cleanup.with(), Nightly.with()]).catch(Cleanup.with()).onQueue('media').dispatch()
+    assertTrue<Equal<typeof first, string | null>>()
+    const batch = await queue.batch([call]).name('podcasts').then(Cleanup.with()).allowFailures().dispatch()
+    assertTrue<Equal<typeof batch, Batch>>()
+    assertTrue<Equal<typeof batch.progress, number>>()
+    assertTrue<Equal<Awaited<ReturnType<typeof queue.findBatch>>, Batch | null>>()
+    assertTrue<Equal<Awaited<ReturnType<typeof queue.bulk>>, (string | null)[]>>()
+    // @ts-expect-error: a batch is not a promise; dispatch() is.
+    await queue.batch([call])
+    queued.assertChained([ProcessPodcast, Cleanup])
+    queued.assertBatched((pending) => pending.jobs.length === 1)
 
     registrar.queue().extend('custom', factory)
 }

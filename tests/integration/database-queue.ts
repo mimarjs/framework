@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { DatabaseManager, db } from 'mimar/db'
-import { DatabaseQueueDriver, defineJob, queue } from 'mimar/queue'
+import { type BatchUpdate, DatabaseQueueDriver, defineJob, QueueManager, queue } from 'mimar/queue'
 import { schema } from 'mimar/schema'
 import { createTestApp, type TestApplication } from 'mimar/testing'
 import { testQueueDriver } from 'mimar/testing/conformance'
@@ -68,6 +68,38 @@ export function testDatabaseQueue(name: string, env: Record<string, string>): vo
                 )
                 assert.equal(await db.table('jobs').count(), 1)
                 await db.table('jobs').all().delete()
+            })
+        })
+
+        test("a batch's counters stay right when its jobs end at once, and each callback is due once", async () => {
+            const store = instance.resolve(QueueManager).batches()
+            const options = { thenJob: null, catchJob: null, finallyJob: null, allowFailures: true }
+            const total = 24
+            await unit(async () => {
+                await store.create('all-done', 'all done', total, options)
+                await store.create('some-failed', 'some failed', total, options)
+            })
+            // Each job ends in its own unit of work, as on separate workers: separate connections, at the same time.
+            const ends = (id: string, fails: (index: number) => boolean) =>
+                Promise.all(
+                    Array.from({ length: total }, (_, index) =>
+                        unit(() => (fails(index) ? store.recordFailure(id, `job-${index}`) : store.recordSuccess(id, `job-${index}`))),
+                    ),
+                )
+            const due = (updates: (BatchUpdate | null)[], kind: 'runThen' | 'runCatch' | 'runFinally') =>
+                updates.filter((update) => update?.[kind]).length
+            const allDone = await ends('all-done', () => false)
+            const someFailed = await ends('some-failed', (index) => index % 6 === 0)
+            await unit(async () => {
+                const done = (await store.find('all-done'))!
+                assert.equal(done.pending, 0)
+                assert.equal(done.finished, true)
+                assert.deepEqual([due(allDone, 'runThen'), due(allDone, 'runCatch'), due(allDone, 'runFinally')], [1, 0, 1])
+                const failed = (await store.find('some-failed'))!
+                assert.equal(failed.pending, 4, 'the failed jobs stay pending')
+                assert.equal(failed.failed, 4)
+                assert.deepEqual([...failed.failedJobIds].sort(), ['job-0', 'job-12', 'job-18', 'job-6'])
+                assert.deepEqual([due(someFailed, 'runThen'), due(someFailed, 'runCatch'), due(someFailed, 'runFinally')], [0, 1, 1])
             })
         })
 

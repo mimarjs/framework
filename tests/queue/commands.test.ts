@@ -155,8 +155,26 @@ describe('queue startup checks', () => {
     test('an unknown connection or driver stops the boot', async () => {
         assert.match(
             await problems({ QUEUE_CONNECTION: 'rabbit' }),
-            /QUEUE_CONNECTION is "rabbit", which is not a queue connection\. Use one of: sync, database, null\./,
+            /QUEUE_CONNECTION is "rabbit", which is not a queue connection\. Use one of: sync, database, redis, sqs, null\./,
         )
+    })
+
+    test('a redis or sqs connection in use must be configured; one nobody uses is not checked', async () => {
+        assert.match(
+            await problems({ QUEUE_CONNECTION: 'sqs' }),
+            /The queue connection "sqs" uses SQS, but SQS_PREFIX is not set\. Set it to the URL of your account's queues/,
+        )
+        assert.match(
+            await problems({ QUEUE_CONNECTION: 'sqs', SQS_PREFIX: 'https://sqs.eu-west-1.amazonaws.com/123456789012' }),
+            /AWS_ACCESS_KEY_ID or AWS_SECRET_ACCESS_KEY is not set/,
+        )
+        assert.match(
+            await problems({ QUEUE_CONNECTION: 'redis', REDIS_QUEUE_CONNECTION: 'jobs' }),
+            /The queue connection "redis" uses the Redis connection "jobs" \(REDIS_QUEUE_CONNECTION\), which is not configured\. Use one of: default, cache\./,
+        )
+        const OnSqs = defineJob({ name: 'on-sqs', connection: 'sqs', handle() {} })
+        assert.match(await problems({}, [OnSqs]), /SQS_PREFIX is not set/)
+        assert.equal(await problems({}), '')
     })
 
     test('a job that may outlive QUEUE_RETRY_AFTER stops the boot, unless it runs on the sync connection', async () => {

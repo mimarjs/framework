@@ -12,6 +12,8 @@ export interface JobContext {
     readonly maxTries: number;
     readonly queue: string;
     readonly connection: string;
+    /** The batch the job was dispatched in (`queue.batch()`), or whose `then`, `catch` or `finally` job it is; else null. `await queue.findBatch(job.batchId)`. */
+    readonly batchId: string | null;
     /** Aborted at the job's timeout and when its worker stops. Pass it to work that can be cancelled. */
     readonly signal: AbortSignal;
     /** Puts the job back on its queue, to run again after `delay`. Counts as an attempt, not as an error. */
@@ -86,6 +88,12 @@ export declare class PendingDispatch implements PromiseLike<string | null> {
 }
 /** The arguments of `dispatch`: the payload, which may be left out when the job takes none (or takes null). */
 export type PayloadArgs<P> = unknown extends P ? [payload?: P] : undefined extends P ? [payload?: P] : null extends P ? [payload?: P] : [payload: P];
+/** A job with its payload, to dispatch later: a link of a chain, a job of a batch, or a callback. `Job.with(payload)`. */
+export interface JobCall<P = unknown> {
+    readonly job: JobDefinition<P>;
+    readonly payload: P;
+}
+export type AnyJobCall = JobCall<any>;
 export interface JobDefinition<P> {
     readonly [jobBrand]: true;
     readonly name: string;
@@ -109,6 +117,8 @@ export interface JobDefinition<P> {
     dispatch(...payload: PayloadArgs<P>): PendingDispatch;
     /** Runs the job now, in this process, in a scope of its own; its error is thrown. */
     dispatchSync(...payload: PayloadArgs<P>): Promise<void>;
+    /** The job with its payload, to chain, batch or call back later: `queue.chain([Transcode.with({ id }), Publish.with({ id })])`. */
+    with(...payload: PayloadArgs<P>): JobCall<P>;
 }
 export type AnyJob = JobDefinition<any>;
 /** The payload type of a job. */

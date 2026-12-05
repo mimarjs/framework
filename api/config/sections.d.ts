@@ -98,14 +98,31 @@ export interface CacheConfig {
 }
 /** A queue connection: the driver that keeps its jobs, and where. */
 export interface QueueConnectionConfig {
-    /** `sync`, `database`, `null`, or one registered with `app.queue().extend()`. */
+    /** `sync`, `database`, `redis`, `sqs`, `null`, or one registered with `app.queue().extend()`. */
     driver: string;
     /** The queue a job goes on when neither its definition nor its dispatch names one. */
     queue: string;
-    /** The `database` driver's database connection; null for the default connection. */
+    /** The `database` driver's database connection (null for the default one), or the `redis` driver's Redis connection. */
     connection?: string | null;
     /** The `database` driver's table, made by `queue.createTables()`. */
     table?: string;
+    /**
+     * Put before a queue's name: the `redis` driver's key prefix (`myapp-queues:` gives `myapp-queues:default`), or
+     * the `sqs` driver's queue URL prefix (`https://sqs.us-east-1.amazonaws.com/123456789012`).
+     */
+    prefix?: string;
+    /** Put after a queue's name by the `sqs` driver: `-production` gives `default-production`. */
+    suffix?: string;
+    /** How long the `redis` driver's worker waits on Redis for a job when there is none; null to poll instead. */
+    blockFor?: Temporal.Duration | null;
+    /** How long the `sqs` driver's worker waits on SQS for a job when it works one queue (long polling): at most 20 seconds. */
+    wait?: Temporal.Duration;
+    /** The `sqs` driver's AWS region, such as `us-east-1`. */
+    region?: string;
+    /** The `sqs` driver's AWS credentials. */
+    key?: string | null;
+    secret?: string | null;
+    token?: string | null;
 }
 export interface QueueConfig {
     /** The connection jobs go to unless their definition or dispatch names another (QUEUE_CONNECTION). */
@@ -117,6 +134,11 @@ export interface QueueConfig {
     timeoutGrace: Temporal.Duration;
     /** Where failed jobs are recorded: a table on a database connection (null for the default). */
     failed: {
+        connection: string | null;
+        table: string;
+    };
+    /** Where batches keep their progress: a table on a database connection (null for the default). */
+    batches: {
         connection: string | null;
         table: string;
     };
