@@ -11,6 +11,7 @@ export {
     type HashConfig,
     type HashCost,
     type LogConfig,
+    type MailConfig,
     type LogLevel,
     logLevels,
     type ServerConfig,

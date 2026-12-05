@@ -47,6 +47,18 @@ export interface HashConfig {
     cost: HashCost
 }
 
+export interface MailConfig {
+    /**
+     * The transport messages go through: `log` (the default: nothing leaves the machine), `array` (kept in memory; the
+     * default in tests), or one registered with `app.mail().extend()`.
+     */
+    mailer: string
+    /** The sender of every message that does not name its own. */
+    from: { address: string; name: string }
+    /** Every message goes to this one address instead, without cc or bcc: a staging safeguard. */
+    alwaysTo: string | null
+}
+
 export interface SessionConfig {
     /**
      * `cookie` (the default: no storage needed), `database`, `file`, `memory`, or a driver registered with
@@ -119,6 +131,7 @@ export interface Config {
     hash: HashConfig
     session: SessionConfig
     auth: AuthConfig
+    mail: MailConfig
     database: DatabaseConfig
 }
 
@@ -212,6 +225,11 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         },
         auth: {
             rememberLifetime: env.duration('AUTH_REMEMBER_LIFETIME', '400 days'),
+        },
+        mail: {
+            mailer: env.string('MAIL_MAILER', environment === 'testing' ? 'array' : 'log'),
+            from: { address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com'), name: env.string('MAIL_FROM_NAME', name) },
+            alwaysTo: env.string('MAIL_ALWAYS_TO') ?? null,
         },
         database: {
             default: 'default',

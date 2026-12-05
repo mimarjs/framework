@@ -30,6 +30,7 @@ import {
     trustHosts,
 } from '../http/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
+import { checkAddress, isMail, type Mail, MailManager, type MailTransportFactory } from '../mail/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
@@ -166,6 +167,7 @@ export class Application implements ScopeApplication, Services {
     readonly #reported = new WeakSet<object>()
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
+    readonly #mailTransports = new Map<string, MailTransportFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
     #migrations: readonly MigrationSource[] = []
@@ -493,6 +495,16 @@ export class Application implements ScopeApplication, Services {
             { internal: true },
         )
         container.singleton(
+            MailManager,
+            (app) =>
+                new MailManager({
+                    config: config.mail,
+                    drivers: this.#mailTransports,
+                    log: (message, values) => app.resolve(LogManager).write('info', message, values),
+                }),
+            { internal: true },
+        )
+        container.singleton(
             DatabaseManager,
             () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
             { internal: true },
@@ -582,6 +594,32 @@ export class Application implements ScopeApplication, Services {
                         'E_INPUT_NOT_AUTHORIZED',
                         `${source} is an input without .authorize(...), so no handler can validate it. Say who may send it: .authorize(anyone), .authorize(authenticated) or .authorize(() => can(PostPolicy.create)). To share fields between inputs, export the fields ({ title: v.string() … }) and call input() where each is used.`,
                     )
+                }
+            } catch (error) {
+                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+            }
+        }
+        // Mailables: named by their export for messages; a name given with defineMail({ name }) is unique.
+        const mailNames = new Map<string, { mail: Mail<unknown>; source: string }>()
+        const addMail = (mail: Mail<unknown>, source: string, exportName: string | null) => {
+            if (exportName !== null) this.resolve(MailManager).discovered(mail, exportName)
+            if (mail.name === null) return
+            const earlier = mailNames.get(mail.name)
+            if (earlier === undefined) mailNames.set(mail.name, { mail, source })
+            else if (earlier.mail !== mail) {
+                problem('E_DUPLICATE_MAIL', `Two mailables are named "${mail.name}":\n  ${earlier.source}\n  ${source}`)
+            }
+        }
+        for (const value of definitions) if (isMail(value)) addMail(value, 'app.add()', null)
+        if (this.#setup.discovery.mail !== false) {
+            const folder = this.#setup.discovery.mail
+            try {
+                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                    for (const [name, value] of Object.entries(exports)) {
+                        if (!isMail(value)) continue
+                        addMail(value, `${file} ${name}`, name)
+                        this.#discovered.push(`mail ${value.name ?? name} (${file} ${name})`)
+                    }
                 }
             } catch (error) {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
@@ -718,6 +756,23 @@ export class Application implements ScopeApplication, Services {
                 `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().`,
             )
         }
+        if (!MailManager.knows(config.mail.mailer, this.#mailTransports)) {
+            problem(
+                'E_UNKNOWN_MAILER',
+                `MAIL_MAILER is "${config.mail.mailer}", which is not a mail transport. Use log or array, or register one with app.mail().extend().`,
+            )
+        }
+        for (const [variable, value] of [
+            ['MAIL_FROM_ADDRESS', config.mail.from.address],
+            ['MAIL_ALWAYS_TO', config.mail.alwaysTo],
+        ] as const) {
+            if (value === null) continue
+            try {
+                checkAddress(value, variable)
+            } catch (error) {
+                problem('E_MAIL_CONFIG', (error as Error).message)
+            }
+        }
         for (const message of this.resolve(DatabaseManager).problems()) problem('E_DATABASE_CONFIG', message)
         const sessionConnection = config.session.connection
         if (
@@ -776,6 +831,7 @@ export class Application implements ScopeApplication, Services {
             add: (...items) => void definitions.push(...items),
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
+            mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
                 add: (directory) => {

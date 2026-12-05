@@ -5,6 +5,7 @@ import type { Env } from '../env/index.ts'
 import { MimarError } from '../errors/index.ts'
 import type { MiddlewareConfig } from '../http/index.ts'
 import type { LogChannelFactory } from '../log/index.ts'
+import type { MailTransportFactory } from '../mail/index.ts'
 import type { Routing } from '../routing/index.ts'
 import type { SessionStoreFactory } from '../session/index.ts'
 import type { HeadData } from '../view/index.ts'
@@ -44,6 +45,8 @@ export interface Registrar {
     log(): Drivers<LogChannelFactory>
     /** Session drivers by name. */
     session(): Drivers<SessionStoreFactory>
+    /** Mail transports by name: `app.mail().extend('postmark', (context) => new PostmarkTransport(…))`. */
+    mail(): Drivers<MailTransportFactory>
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): { defaults(data: HeadData): void }
     /**
