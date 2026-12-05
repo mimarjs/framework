@@ -4,7 +4,7 @@
 
 Mimar gives a TypeScript developer what Laravel gives a PHP developer: one obvious way to build a complete application, from the first route to queues, mail, real-time and durable workflows, with one install and one version number. _Mimar_ is Turkish for "architect".
 
-> **Status: pre-alpha.** The framework is being built. Nothing is published yet, and every API may change.
+> **Status: alpha.** Every release is 0.0.x, and any release may change an API. The [upgrade guide](https://github.com/mimarjs/docs/blob/main/upgrade.md) says what changed in each.
 
 Inspired by Laravel. Not affiliated with Laravel.
 

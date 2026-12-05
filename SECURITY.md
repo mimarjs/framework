@@ -1,6 +1,6 @@
 # Security policy
 
-Mimar is pre-alpha and has no supported release yet. Security reports are still welcome.
+Mimar is in alpha: every release is 0.0.x. Security reports are welcome.
 
 ## Reporting a vulnerability
 
@@ -10,4 +10,4 @@ Include what is affected, how to reproduce it, and the impact you expect. You wi
 
 ## Supported versions
 
-Once 1.0 is released, the latest minor version receives security fixes. Before 1.0, only the latest pre-release does.
+Once 1.0 is released, the latest minor version receives security fixes. Before 1.0, only the latest release does.
