@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, describe, test } from 'node:test'
+import { stripVTControlCharacters } from 'node:util'
 import { generateKey } from 'mimar/crypt'
 
 const framework = join(import.meta.dirname, '../..')
@@ -105,7 +106,8 @@ async function startDev(flags: readonly string[] = []): Promise<Dev> {
         root,
         process: child,
         exited,
-        output: () => output,
+        // Vite colours its output where it sees a CI service it knows, such as GitHub Actions.
+        output: () => stripVTControlCharacters(output),
         async get(path) {
             try {
                 const response = await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(2000) })
