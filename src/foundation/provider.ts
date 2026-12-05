@@ -1,4 +1,5 @@
 // Service providers: what an application, a package or a framework subsystem registers.
+import type { CacheStoreFactory } from '../cache/index.ts'
 import type { Config, ConfigSection } from '../config/index.ts'
 import type { Container } from '../container/index.ts'
 import type { Env } from '../env/index.ts'
@@ -47,6 +48,8 @@ export interface Registrar {
     session(): Drivers<SessionStoreFactory>
     /** Mail transports by name: `app.mail().extend('postmark', (context) => new PostmarkTransport(…))`. */
     mail(): Drivers<MailTransportFactory>
+    /** Cache stores by name: `app.cache().extend('dynamo', (context) => new DynamoCacheStore(…))`. */
+    cache(): Drivers<CacheStoreFactory>
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): { defaults(data: HeadData): void }
     /**

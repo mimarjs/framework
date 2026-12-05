@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type AuthMailer, AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
+import { CacheManager, type CacheStoreFactory } from '../cache/index.ts'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
@@ -42,6 +43,7 @@ import {
 } from '../mail/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
+import { RedisManager } from '../redis/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
@@ -179,6 +181,7 @@ export class Application implements ScopeApplication, Services {
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
     readonly #mailTransports = new Map<string, MailTransportFactory>()
+    readonly #cacheStores = new Map<string, CacheStoreFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
     #migrations: readonly MigrationSource[] = []
@@ -558,6 +561,33 @@ export class Application implements ScopeApplication, Services {
             () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
             { internal: true },
         )
+        container.singleton(
+            RedisManager,
+            (app) =>
+                new RedisManager({
+                    config: config.redis,
+                    basePath: this.basePath,
+                    log: (message, values) => app.resolve(LogManager).write('warning', message, values),
+                }),
+            { internal: true },
+        )
+        container.singleton(
+            CacheManager,
+            (app) =>
+                new CacheManager({
+                    config: config.cache,
+                    basePath: this.basePath,
+                    clock: this.#clock,
+                    drivers: this.#cacheStores,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
+                    redis: () => app.resolve(RedisManager),
+                    report: (error) => this.report(error),
+                }),
+            { internal: true },
+        )
         // The session guard: chosen by the application alone, before any provider registers, so the web group knows
         // whether to read the signed-in user.
         const authRegistry = new AuthRegistry()
@@ -854,6 +884,30 @@ export class Application implements ScopeApplication, Services {
                 `SESSION_CONNECTION is "${sessionConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
             )
         }
+        if (!CacheManager.knows(config.cache.store, this.#cacheStores)) {
+            problem(
+                'E_UNKNOWN_DRIVER',
+                `CACHE_STORE is "${config.cache.store}", which is not a cache store. Use ${CacheManager.builtInStores.join(', ')}, or register one with app.cache().extend().`,
+            )
+        }
+        if (config.cache.store === 'redis' && !this.#cacheStores.has('redis') && !this.resolve(RedisManager).installed()) {
+            problem('E_MISSING_DRIVER_PACKAGE', 'CACHE_STORE is "redis", which needs the "redis" package. Install it: npm install redis', {
+                fix: 'npm install redis',
+            })
+        }
+        const cacheConnection = config.cache.connection
+        if (cacheConnection !== null && !this.resolve(DatabaseManager).names().includes(cacheConnection)) {
+            problem(
+                'E_DATABASE_CONFIG',
+                `CACHE_CONNECTION is "${cacheConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
+            )
+        }
+        if (config.cache.store === 'redis' && config.redis.connections[config.cache.redisConnection] === undefined) {
+            problem(
+                'E_UNKNOWN_REDIS_CONNECTION',
+                `The redis cache store uses the Redis connection "${config.cache.redisConnection}", which is not configured. Use one of: ${Object.keys(config.redis.connections).join(', ')}.`,
+            )
+        }
         if (!config.app.key)
             problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: npx mimar key:generate', { fix: 'npx mimar key:generate' })
         else {
@@ -901,6 +955,7 @@ export class Application implements ScopeApplication, Services {
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
+            cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
                 add: (directory) => {

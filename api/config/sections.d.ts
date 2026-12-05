@@ -77,6 +77,41 @@ export interface SessionConfig {
     /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
     table: string;
 }
+export interface CacheConfig {
+    /**
+     * The store `cache` uses: `memory` (the default), `file`, `database`, `redis`, `null`, or one registered with
+     * `app.cache().extend()`.
+     */
+    store: string;
+    /** Put before every key and lock name, so applications sharing a store keep apart. */
+    prefix: string;
+    /** How many entries the `memory` store keeps before it drops the least recently used. */
+    memoryLimit: number;
+    /** Where the `file` store keeps its entries, from the application root. */
+    files: string;
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null;
+    /** The table of the `database` store, made by `cache.createTables()`. Its locks are in `<table>_locks`. */
+    table: string;
+    /** The Redis connection of the `redis` store. */
+    redisConnection: string;
+}
+export interface RedisConnectionConfig {
+    /** A `redis://`, `rediss://` or `unix://` URL; when set, it gives the address and the credentials. */
+    url: string | null;
+    host: string;
+    port: number;
+    username: string | null;
+    password: string | null;
+    /** The database number, from 0. */
+    database: number;
+    /** How long a command may wait to be sent, while the connection is down, before it fails (REDIS_TIMEOUT). */
+    timeout: Temporal.Duration;
+}
+export interface RedisConfig {
+    /** `default` for `redis.connection()`; `cache` for the cache, on its own database. */
+    connections: Record<string, RedisConnectionConfig>;
+}
 export interface ViteConfig {
     /** Where the development server writes its URL, from the project root (VITE_HOT_FILE). */
     hotFile: string;
@@ -145,6 +180,8 @@ export interface Config {
     auth: AuthConfig;
     mail: MailConfig;
     database: DatabaseConfig;
+    cache: CacheConfig;
+    redis: RedisConfig;
     vite: ViteConfig;
     inertia: InertiaConfig;
 }

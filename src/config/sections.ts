@@ -86,6 +86,44 @@ export interface SessionConfig {
     table: string
 }
 
+export interface CacheConfig {
+    /**
+     * The store `cache` uses: `memory` (the default), `file`, `database`, `redis`, `null`, or one registered with
+     * `app.cache().extend()`.
+     */
+    store: string
+    /** Put before every key and lock name, so applications sharing a store keep apart. */
+    prefix: string
+    /** How many entries the `memory` store keeps before it drops the least recently used. */
+    memoryLimit: number
+    /** Where the `file` store keeps its entries, from the application root. */
+    files: string
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null
+    /** The table of the `database` store, made by `cache.createTables()`. Its locks are in `<table>_locks`. */
+    table: string
+    /** The Redis connection of the `redis` store. */
+    redisConnection: string
+}
+
+export interface RedisConnectionConfig {
+    /** A `redis://`, `rediss://` or `unix://` URL; when set, it gives the address and the credentials. */
+    url: string | null
+    host: string
+    port: number
+    username: string | null
+    password: string | null
+    /** The database number, from 0. */
+    database: number
+    /** How long a command may wait to be sent, while the connection is down, before it fails (REDIS_TIMEOUT). */
+    timeout: Temporal.Duration
+}
+
+export interface RedisConfig {
+    /** `default` for `redis.connection()`; `cache` for the cache, on its own database. */
+    connections: Record<string, RedisConnectionConfig>
+}
+
 export interface ViteConfig {
     /** Where the development server writes its URL, from the project root (VITE_HOT_FILE). */
     hotFile: string
@@ -160,6 +198,8 @@ export interface Config {
     auth: AuthConfig
     mail: MailConfig
     database: DatabaseConfig
+    cache: CacheConfig
+    redis: RedisConfig
     vite: ViteConfig
     inertia: InertiaConfig
 }
@@ -281,6 +321,21 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 },
             },
         },
+        cache: {
+            store: env.string('CACHE_STORE', 'memory'),
+            prefix: env.string('CACHE_PREFIX', `${slug(name) || 'mimar'}-cache-`),
+            memoryLimit: env.number('CACHE_MEMORY_LIMIT', 10_000),
+            files: 'storage/framework/cache',
+            connection: env.string('CACHE_CONNECTION') ?? null,
+            table: env.string('CACHE_TABLE', 'cache'),
+            redisConnection: 'cache',
+        },
+        redis: {
+            connections: {
+                default: redisConnection(env, env.number('REDIS_DB', redisUrlDatabase(env) ?? 0)),
+                cache: redisConnection(env, env.number('REDIS_CACHE_DB', 1)),
+            },
+        },
         vite: {
             hotFile: env.string('VITE_HOT_FILE', 'public/hot'),
             buildDirectory: env.string('VITE_BUILD_DIRECTORY', 'build'),
@@ -304,6 +359,28 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 'SESSION_SAME_SITE is none, which browsers accept only on secure cookies. Set SESSION_SECURE_COOKIE=true (and serve the site over https), or use lax.',
         })
     }
+    const memoryLimit = config.cache.memoryLimit
+    if (!Number.isInteger(memoryLimit) || memoryLimit < 1) {
+        problems.push({ key: 'CACHE_MEMORY_LIMIT', message: `CACHE_MEMORY_LIMIT is ${memoryLimit}. Use a whole number of at least 1.` })
+    }
+    for (const [variable, database] of [
+        ['REDIS_DB', config.redis.connections.default!.database],
+        ['REDIS_CACHE_DB', config.redis.connections.cache!.database],
+    ] as const) {
+        if (!Number.isInteger(database) || database < 0) {
+            problems.push({
+                key: variable,
+                message: `${variable} is ${database}, which is not a Redis database. Use a whole number from 0.`,
+            })
+        }
+    }
+    const redisPort = config.redis.connections.default!.port
+    if (!Number.isInteger(redisPort) || redisPort < 1 || redisPort > 65_535) {
+        problems.push({
+            key: 'REDIS_PORT',
+            message: `REDIS_PORT is ${redisPort}, which is not a port. Use a whole number from 1 to 65535.`,
+        })
+    }
     if (config.hash.cost === 'low' && environment === 'production') {
         problems.push({
             key: 'HASH_COST',
@@ -311,4 +388,29 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         })
     }
     return { config, problems }
+}
+
+/** One Redis connection from the REDIS_ variables, on `database`. */
+function redisConnection(env: Env, database: number): RedisConnectionConfig {
+    return {
+        url: env.string('REDIS_URL') || null,
+        host: env.string('REDIS_HOST', '127.0.0.1'),
+        port: env.number('REDIS_PORT', 6379),
+        username: env.string('REDIS_USERNAME') || null,
+        password: env.string('REDIS_PASSWORD') || null,
+        database,
+        timeout: env.duration('REDIS_TIMEOUT', '5s'),
+    }
+}
+
+/** The database a REDIS_URL names in its path (`redis://host:6379/2`), if any. */
+function redisUrlDatabase(env: Env): number | undefined {
+    const url = env.string('REDIS_URL')
+    if (!url) return undefined
+    try {
+        const path = new URL(url).pathname.slice(1)
+        return /^\d+$/.test(path) ? Number(path) : undefined
+    } catch {
+        return undefined
+    }
 }

@@ -1,5 +1,5 @@
 // The built-in commands of this version: list, help, serve, dev, test, about, route:list, types, model:show,
-// model:check, env, key:generate, eval, docs, down, up, the database commands, the make: generators and install:api.
+// model:check, env, key:generate, eval, docs, down, up, the database and cache commands, the make: generators and install:api.
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -14,6 +14,7 @@ import { currentApplication } from '../scope/index.ts'
 import { studly } from '../str/index.ts'
 import { now } from '../time/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
+import { cacheCommands } from './cache-commands.ts'
 import { databaseCommands } from './database-commands.ts'
 import { devCommand } from './dev.ts'
 import { generators } from './generators.ts'
@@ -420,6 +421,7 @@ export const builtInCommands = Object.freeze([
     down,
     up,
     ...databaseCommands,
+    ...cacheCommands,
     ...generators,
     installApi,
 ])

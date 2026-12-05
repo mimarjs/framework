@@ -1,6 +1,11 @@
 /** Where this copy of the framework keeps its guides. */
 export declare function docsDirectory(): string;
 export declare const builtInCommands: readonly (import("../console/command.ts").CommandDefinition<{
+    readonly store: import("../console/command.ts").Arg<string | undefined>;
+}, {}> | import("../console/command.ts").CommandDefinition<{
+    readonly key: import("../console/command.ts").Arg<string>;
+    readonly store: import("../console/command.ts").Arg<string | undefined>;
+}, {}> | import("../console/command.ts").CommandDefinition<{
     readonly name: import("../console/command.ts").Arg<string | undefined>;
 }, {
     readonly connection: import("../console/command.ts").Flag<string | undefined>;
