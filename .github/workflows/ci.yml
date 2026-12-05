@@ -111,3 +111,57 @@ jobs:
                   cache: pnpm
             - run: pnpm install --frozen-lockfile
             - run: pnpm test
+
+    # The starter applications (the React one and the API one), installed against this commit packed as npm would
+    # publish it, and checked as a new application is: types, lint, the generated routes, the tests, the build, and
+    # npm audit at moderate or above.
+    starters:
+        name: Starter (${{ matrix.starter }}, ${{ matrix.os }})
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                starter: [mimar, api]
+                os: [ubuntu-latest, windows-latest]
+        defaults:
+            run:
+                shell: bash
+                working-directory: app
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  path: framework
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/${{ matrix.starter }}
+                  path: app
+            - uses: pnpm/action-setup@v4
+              with:
+                  package_json_file: framework/package.json
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  cache: pnpm
+                  cache-dependency-path: framework/pnpm-lock.yaml
+            - name: Pack the framework
+              working-directory: framework
+              run: |
+                  pnpm install --frozen-lockfile
+                  pnpm build
+                  pnpm pack --pack-destination ..
+            - name: Install the starter against it
+              run: |
+                  npm pkg set "dependencies.mimar=file:$(ls ../mimar-*.tgz)"
+                  npm install --no-fund
+            - name: Set up .env
+              run: |
+                  cp .env.example .env
+                  npx mimar key:generate
+            - run: npm run check
+            - name: The generated routes are up to date
+              if: matrix.starter == 'mimar'
+              run: npx mimar types --check
+            - run: npm test
+            - if: matrix.starter == 'mimar'
+              run: npm run build
+            - run: npm audit --audit-level=moderate
