@@ -112,16 +112,15 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - run: pnpm test
 
-    # The starter applications (the React one and the API one), installed against this commit packed as npm would
-    # publish it, and checked as a new application is: types, lint, the generated routes, the tests, the build, and
-    # npm audit at moderate or above.
-    starters:
-        name: Starter (${{ matrix.starter }}, ${{ matrix.os }})
+    # The starter application (mimarjs/mimar), installed against this commit packed as npm would publish it, and
+    # checked as a new application is: types, lint, the generated routes, the tests, the build, and npm audit at
+    # moderate or above. Then install:api adds the API, and the checks and tests run again.
+    starter:
+        name: Starter (${{ matrix.os }})
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
             matrix:
-                starter: [mimar, api]
                 os: [ubuntu-latest, windows-latest]
         defaults:
             run:
@@ -133,7 +132,7 @@ jobs:
                   path: framework
             - uses: actions/checkout@v5
               with:
-                  repository: mimarjs/${{ matrix.starter }}
+                  repository: mimarjs/mimar
                   path: app
             - uses: pnpm/action-setup@v4
               with:
@@ -159,9 +158,13 @@ jobs:
                   npx mimar key:generate
             - run: npm run check
             - name: The generated routes are up to date
-              if: matrix.starter == 'mimar'
               run: npx mimar types --check
             - run: npm test
-            - if: matrix.starter == 'mimar'
-              run: npm run build
+            - run: npm run build
             - run: npm audit --audit-level=moderate
+            - name: Add the API with install:api, then check and test again
+              run: |
+                  npx mimar install:api
+                  npm run check
+                  npx mimar types --check
+                  npm test

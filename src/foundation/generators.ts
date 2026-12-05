@@ -39,7 +39,7 @@ const reservedWords: readonly string[] = Object.freeze(
 const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]*$/
 
 /** Why a generator stops without writing: printed as the command's error, with exit code 1. */
-class Refusal extends MimarError {
+export class Refusal extends MimarError {
     constructor(message: string) {
         super('E_GENERATOR_REFUSED', message)
     }
@@ -85,7 +85,7 @@ function sentence(kebabName: string): string {
 }
 
 /** Writes the file, refusing to replace one unless `force`. Returns the path relative to the application root. */
-function write(relative: string, text: string, force: boolean): string {
+export function write(relative: string, text: string, force: boolean): string {
     const file = app().path(...relative.split('/'))
     mkdirSync(dirname(file), { recursive: true })
     try {
@@ -106,7 +106,7 @@ function report(io: Io, created: string, where: string, lines: readonly string[]
 }
 
 /** Runs a generator, turning a refusal into an error message and exit code 1. */
-function generate(io: Io, work: () => void): number | undefined {
+export function generate(io: Io, work: () => void): number | undefined {
     try {
         work()
         return undefined
@@ -302,7 +302,7 @@ const makeMigration = defineCommand({
 })
 
 /** The path of a new migration, named after the current second so that it runs after the others. */
-function migrationFile(application: Application, folder: string, name: string): string {
+export function migrationFile(application: Application, folder: string, name: string): string {
     const now = application.clock.now().toZonedDateTimeISO(application.timeZone)
     const pad = (value: number, length = 2) => String(value).padStart(length, '0')
     const stamp = `${pad(now.year, 4)}_${pad(now.month)}_${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}`
