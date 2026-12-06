@@ -77,13 +77,11 @@ export { type MaintenanceState, maintenance, readMaintenance, spoofMethod } from
 export {
     type Attempt,
     type BucketState,
+    CacheRateLimitStore,
     type Limit,
     MemoryRateLimitStore,
     RateLimiter,
     type RateLimitStore,
-    rateLimit,
-    ThrottleError,
-    type ThrottleOptions,
-    throttle,
-} from './throttle.ts'
+} from '../cache/index.ts'
+export { rateLimit, ThrottleError, type ThrottleOptions, throttle } from './throttle.ts'
 export { imageSize, sniff, UploadedFile } from './uploads.ts'

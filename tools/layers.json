@@ -39,6 +39,9 @@
             "layer": 1,
             "subpath": "./hash"
         },
+        "aws": {
+            "layer": 1
+        },
         "tracing": {
             "layer": 1,
             "subpath": "./tracing"
@@ -334,6 +337,21 @@
             "why": "the schema builder runs its statements on the database connections"
         },
         {
+            "from": "cache",
+            "to": "db",
+            "why": "the database store keeps entries and locks in tables"
+        },
+        {
+            "from": "cache",
+            "to": "schema",
+            "why": "cache.createTables() makes the database store's tables in a migration"
+        },
+        {
+            "from": "cache",
+            "to": "redis",
+            "why": "the redis store runs on the application's Redis connections"
+        },
+        {
             "from": "auth",
             "to": "http",
             "why": "auth is middleware, and its errors render responses"
@@ -392,6 +410,21 @@
             "from": "client",
             "to": "validation",
             "why": "form types are read from inputs (types only)"
+        },
+        {
+            "from": "model",
+            "to": "events",
+            "why": "a model dispatches its created, updated and deleted events"
+        },
+        {
+            "from": "events",
+            "to": "queue",
+            "why": "a queued listener runs as a job"
+        },
+        {
+            "from": "schedule",
+            "to": "queue",
+            "why": "a scheduled task can dispatch a job"
         }
     ],
     "forbidden": [

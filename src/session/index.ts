@@ -1,3 +1,4 @@
+export { CacheSessionStore } from './cache-store.ts'
 export { createSessionTable, DatabaseSessionStore, type DatabaseSessionStoreOptions, sessionColumns } from './database.ts'
 export {
     cookieLimit,

@@ -2,11 +2,15 @@
 import { randomUUID } from 'node:crypto'
 import { MimarError } from '../errors/index.ts'
 import { isJsonValue } from '../support/index.ts'
-import { type ContextKey, type Deferred, type ScopeKind, scope, withChildScope } from './scope.ts'
+import { type ContextKey, contextKeyNamed, type Deferred, type ScopeKind, scope, withChildScope } from './scope.ts'
 
-/** A typed key for a context value. The name appears in logs and in job payloads, so keep it short and stable. */
+/**
+ * A typed key for a context value. The name appears in logs and in job payloads, so keep it short and stable. Keys are
+ * one per name: `contextKey('team')` returns the same key wherever it is called, which is how a queued job finds the
+ * values its dispatcher set.
+ */
 export function contextKey<T>(name: string): ContextKey<T> {
-    return Object.freeze({ name })
+    return contextKeyNamed<T>(name)
 }
 
 function serializable(key: ContextKey<unknown>, value: unknown): void {

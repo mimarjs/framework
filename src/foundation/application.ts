@@ -5,11 +5,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type AuthMailer, AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
+import { type Cache, CacheManager, type CacheStoreFactory } from '../cache/index.ts'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
 import { Encrypter } from '../crypt/index.ts'
 import { DatabaseManager } from '../db/index.ts'
+import { type AnyListener, EventDispatcher, EventManager, isEvent, isListener } from '../events/index.ts'
 import { createEnv, type Env, type EnvValues, processEnvironment, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
 import { Faker, FactoryRegistry, isRootFactory, isSeeder, type Seeder } from '../factory/index.ts'
@@ -24,6 +26,7 @@ import {
     MiddlewareConfig,
     maintenance,
     RateLimiter,
+    CacheRateLimitStore,
     securityHeaders,
     spoofMethod,
     statusText,
@@ -42,13 +45,26 @@ import {
 } from '../mail/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
+import {
+    type AnyJob,
+    isJob,
+    JobDispatcher,
+    type QueueDriverFactory,
+    QueueManager,
+    QueueWorker,
+    SqsQueueDriver,
+    type WorkerOptions,
+    type WorkerResult,
+} from '../queue/index.ts'
+import { RedisManager } from '../redis/index.ts'
+import { isSchedule, type ScheduleDefinition, Scheduler } from '../schedule/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
 import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
-import { milliseconds } from '../time/index.ts'
+import { humanize, milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
 import { Inertia, inertiaOptionsOf } from '../inertia/index.ts'
 import { Vite } from '../vite/index.ts'
@@ -179,6 +195,8 @@ export class Application implements ScopeApplication, Services {
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
     readonly #mailTransports = new Map<string, MailTransportFactory>()
+    readonly #cacheStores = new Map<string, CacheStoreFactory>()
+    readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
     #migrations: readonly MigrationSource[] = []
@@ -228,6 +246,25 @@ export class Application implements ScopeApplication, Services {
             'E_NOT_BOOTED',
             `app.${member} needs a booted application. Call await app.boot() first (app.run() and the test harness do).`,
         )
+    }
+
+    /**
+     * Where rate limits and password reset tokens are kept: the default cache store, or `memory` when that is `null`,
+     * which turns caching off and must not turn off limits and reset links with it.
+     */
+    #stateCache(): Cache {
+        const caches = this.resolve(CacheManager)
+        return caches.config.store === 'null' && !this.#cacheStores.has('null') ? caches.store('memory') : caches.default()
+    }
+
+    /** The application's version, from its package.json: named when a worker meets a job it does not know. */
+    #version(): string {
+        try {
+            const version = (JSON.parse(readFileSync(join(this.basePath, 'package.json'), 'utf8')) as { version?: unknown }).version
+            return typeof version === 'string' ? version : 'unknown'
+        } catch {
+            return 'unknown'
+        }
     }
 
     get config(): Frozen<Config> {
@@ -378,7 +415,11 @@ export class Application implements ScopeApplication, Services {
             void handle.finish()
             throw error
         }
+        // A thenable (a job's pending dispatch) is waited for too: it is sent after `work` returns.
         if (result instanceof Promise) return result.finally(() => handle.finish()) as T
+        if (typeof (result as { then?: unknown } | null)?.then === 'function') {
+            return handle.run(() => Promise.resolve(result)).finally(() => handle.finish()) as T
+        }
         void handle.finish()
         return result
     }
@@ -468,7 +509,11 @@ export class Application implements ScopeApplication, Services {
         container.singleton(Hasher, () => new Hasher(config.hash.cost), { internal: true })
         const fakerSeed = env.string('FAKER_SEED')
         container.singleton(Faker, () => new Faker(fakerSeed), { internal: true })
-        container.singleton(RateLimiter, () => new RateLimiter({ clock: this.#clock }), { internal: true })
+        container.singleton(
+            RateLimiter,
+            () => new RateLimiter({ clock: this.#clock, store: new CacheRateLimitStore(() => this.#stateCache()) }),
+            { internal: true },
+        )
         container.singleton(
             Vite,
             () =>
@@ -540,6 +585,7 @@ export class Application implements ScopeApplication, Services {
                         const manager = app.resolve(DatabaseManager)
                         return manager.connection(name ?? manager.defaultName)
                     },
+                    redis: () => app.resolve(RedisManager),
                 }),
             { internal: true },
         )
@@ -556,6 +602,76 @@ export class Application implements ScopeApplication, Services {
         container.singleton(
             DatabaseManager,
             () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
+            { internal: true },
+        )
+        container.singleton(
+            RedisManager,
+            (app) =>
+                new RedisManager({
+                    config: config.redis,
+                    basePath: this.basePath,
+                    log: (message, values) => app.resolve(LogManager).write('warning', message, values),
+                }),
+            { internal: true },
+        )
+        container.singleton(
+            CacheManager,
+            (app) =>
+                new CacheManager({
+                    config: config.cache,
+                    basePath: this.basePath,
+                    clock: this.#clock,
+                    drivers: this.#cacheStores,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
+                    redis: () => app.resolve(RedisManager),
+                    report: (error) => this.report(error),
+                }),
+            { internal: true },
+        )
+        container.singleton(
+            QueueManager,
+            (app) =>
+                new QueueManager({
+                    config: config.queue,
+                    app: this,
+                    clock: this.#clock,
+                    drivers: this.#queueDrivers,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
+                    redis: (name) => app.resolve(RedisManager).connection(name, 'The redis queue driver'),
+                    encrypter: () => app.resolve(Encrypter),
+                    cache: () => this.#stateCache(),
+                    version: this.#version(),
+                }),
+            { internal: true },
+        )
+        container.singleton(JobDispatcher, (app) => app.resolve(QueueManager), { internal: true })
+        container.singleton(
+            EventManager,
+            (app) =>
+                new EventManager({
+                    app: this,
+                    jobs: () => app.resolve(JobDispatcher),
+                    database: () => app.resolve(DatabaseManager).connection(),
+                }),
+            { internal: true },
+        )
+        container.singleton(EventDispatcher, (app) => app.resolve(EventManager), { internal: true })
+        container.singleton(
+            Scheduler,
+            (app) =>
+                new Scheduler({
+                    app: this,
+                    console: () => this.console,
+                    cache: () => this.#stateCache(),
+                    basePath: this.basePath,
+                    jobRegistered: (job) => app.resolve(QueueManager).jobs().includes(job),
+                }),
             { internal: true },
         )
         // The session guard: chosen by the application alone, before any provider registers, so the web group knows
@@ -586,6 +702,7 @@ export class Application implements ScopeApplication, Services {
                 config: config.auth,
                 session: config.session,
                 clock: this.#clock,
+                cache: () => this.#stateCache(),
                 appUrl: config.app.url,
                 mail: (async (kind: 'reset' | 'verify', user: object, data: object) => {
                     const mailable = (
@@ -642,13 +759,24 @@ export class Application implements ScopeApplication, Services {
 
         // 4. Discovery
         const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
-        for (const key of ['commands', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders', 'factories'] as const) {
+        for (const key of [
+            'commands',
+            'jobs',
+            'events',
+            'listeners',
+            'workflows',
+            'features',
+            'seeders',
+            'factories',
+            'schedule',
+        ] as const) {
             const folder = this.#setup.discovery[key]
             if (folder === false) continue
             try {
                 discovered.push(...(await this.#discover(folder)))
             } catch (error) {
-                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+                const where = folder.endsWith('.ts') ? folder : `A file in ${folder}/`
+                problem('E_DISCOVERY_FAILED', `${where} could not be loaded: ${(error as Error).message}`)
             }
         }
         // Inputs: every input a handler can validate says who may send it. One without .authorize(...) cannot be validated,
@@ -746,6 +874,17 @@ export class Application implements ScopeApplication, Services {
         container.instance(FactoryRegistry, factories, { internal: true })
         const commands: AnyCommand[] = [...builtInCommands]
         const commandSources = new Map<string, string>()
+        const jobSources = new Map<string, string>()
+        const listeners: { value: AnyListener; source: string }[] = []
+        const schedules: { value: ScheduleDefinition; source: string }[] = []
+        const registerJob = (value: AnyJob, source: string) => {
+            if (this.resolve(QueueManager).register(value) !== null) {
+                problem('E_DUPLICATE_JOB', `Two jobs are named "${value.name}":\n  ${jobSources.get(value.name)}\n  ${source}`)
+            } else if (!jobSources.has(value.name)) {
+                jobSources.set(value.name, source)
+                this.#discovered.push(`job ${value.name} (${source})`)
+            }
+        }
         for (const { value, source } of discovered) {
             if (isCommand(value)) {
                 const earlier = commandSources.get(value.name)
@@ -772,10 +911,36 @@ export class Application implements ScopeApplication, Services {
                     problem('E_DUPLICATE_TICK', `Two ticks are named "${value.name}".`)
                 this.#ticks.push(value)
                 this.#discovered.push(`tick ${value.name} (${source})`)
+            } else if (isJob(value)) {
+                registerJob(value, source)
+            } else if (isEvent(value) && value.model === null) {
+                const duplicate = this.resolve(EventManager).registerEvent(value, source)
+                if (duplicate !== null) problem('E_DUPLICATE_EVENT', duplicate)
+                else this.#discovered.push(`event ${value.name} (${source})`)
+            } else if (isListener(value)) {
+                listeners.push({ value, source })
+            } else if (isSchedule(value)) {
+                schedules.push({ value, source })
             }
+        }
+        // Listeners after every event, so that each finds its event whatever the order the files were found in.
+        for (const { value, source } of listeners) {
+            const result = this.resolve(EventManager).registerListener(value, source)
+            if ('problem' in result) {
+                problem(result.code, result.problem)
+                continue
+            }
+            this.#discovered.push(`listener of ${value.event.name} (${source})`)
+            if (result.job !== null) registerJob(result.job, source)
         }
         this.#seeders = Object.freeze(seeders.map((seeder) => seeder.value))
         this.#console = new ConsoleKernel(this, commands, frameworkVersion())
+        // The schedule after the commands and jobs it runs. Its callback runs in a scope, so it can read configuration.
+        if (schedules.length > 0) {
+            const scheduler = this.resolve(Scheduler)
+            for (const found of this.scope(() => scheduler.load(schedules), 'boot')) problem(found.code, found.problem)
+            for (const task of scheduler.tasks()) this.#discovered.push(`scheduled task ${task.name} (${task.source})`)
+        }
 
         // 5. The application's setup callbacks: they run after every provider, so they have the last word
         const run = <T>(callbacks: readonly Callback<T>[], subject: T, method: string) => {
@@ -822,7 +987,7 @@ export class Application implements ScopeApplication, Services {
         if (!SessionManager.knows(config.session.driver, this.#sessionDrivers)) {
             problem(
                 'E_UNKNOWN_DRIVER',
-                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file or memory, or register one with app.session().extend().`,
+                `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file, memory or redis, or register one with app.session().extend().`,
             )
         }
         if (!MailManager.knows(config.mail.mailer, this.#mailTransports)) {
@@ -854,6 +1019,51 @@ export class Application implements ScopeApplication, Services {
                 `SESSION_CONNECTION is "${sessionConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
             )
         }
+        if (config.session.driver === 'redis' && !this.#sessionDrivers.has('redis')) {
+            if (!this.resolve(RedisManager).installed()) {
+                problem(
+                    'E_MISSING_DRIVER_PACKAGE',
+                    'SESSION_DRIVER is "redis", which needs the "redis" package. Install it: npm install redis',
+                    {
+                        fix: 'npm install redis',
+                    },
+                )
+            }
+            const names = Object.keys(config.redis.connections).join(', ')
+            if (config.redis.connections[sessionConnection ?? 'default'] === undefined) {
+                problem(
+                    'E_UNKNOWN_REDIS_CONNECTION',
+                    sessionConnection === null
+                        ? `The redis session driver uses the Redis connection "default", which is not configured. Set SESSION_CONNECTION to one of: ${names}.`
+                        : `SESSION_CONNECTION is "${sessionConnection}", which is not a Redis connection. Use one of: ${names}.`,
+                )
+            }
+        }
+        if (!CacheManager.knows(config.cache.store, this.#cacheStores)) {
+            problem(
+                'E_UNKNOWN_DRIVER',
+                `CACHE_STORE is "${config.cache.store}", which is not a cache store. Use ${CacheManager.builtInStores.join(', ')}, or register one with app.cache().extend().`,
+            )
+        }
+        if (config.cache.store === 'redis' && !this.#cacheStores.has('redis') && !this.resolve(RedisManager).installed()) {
+            problem('E_MISSING_DRIVER_PACKAGE', 'CACHE_STORE is "redis", which needs the "redis" package. Install it: npm install redis', {
+                fix: 'npm install redis',
+            })
+        }
+        const cacheConnection = config.cache.connection
+        if (cacheConnection !== null && !this.resolve(DatabaseManager).names().includes(cacheConnection)) {
+            problem(
+                'E_DATABASE_CONFIG',
+                `CACHE_CONNECTION is "${cacheConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
+            )
+        }
+        if (config.cache.store === 'redis' && config.redis.connections[config.cache.redisConnection] === undefined) {
+            problem(
+                'E_UNKNOWN_REDIS_CONNECTION',
+                `The redis cache store uses the Redis connection "${config.cache.redisConnection}", which is not configured. Use one of: ${Object.keys(config.redis.connections).join(', ')}.`,
+            )
+        }
+        for (const message of this.#queueProblems()) problem(message.code, message.message)
         if (!config.app.key)
             problem('E_MISSING_APP_KEY', 'APP_KEY is missing. Generate one with: npx mimar key:generate', { fix: 'npx mimar key:generate' })
         else {
@@ -901,6 +1111,8 @@ export class Application implements ScopeApplication, Services {
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
+            cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
+            queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
                 add: (directory) => {
@@ -909,6 +1121,82 @@ export class Application implements ScopeApplication, Services {
                 },
             }),
         }
+    }
+
+    /** The queue configuration's problems: unknown connections and drivers, and a retry-after too short for a job. */
+    #queueProblems(): StartupProblem[] {
+        const problems: StartupProblem[] = []
+        const config = this.config.queue
+        const connections = Object.keys(config.connections)
+        const databases = this.resolve(DatabaseManager).names()
+        if (config.connections[config.default] === undefined) {
+            problems.push({
+                code: 'E_UNKNOWN_QUEUE_CONNECTION',
+                message: `QUEUE_CONNECTION is "${config.default}", which is not a queue connection. Use one of: ${connections.join(', ')}.`,
+            })
+        }
+        for (const [name, connection] of Object.entries(config.connections)) {
+            if (!QueueManager.knows(connection.driver, this.#queueDrivers)) {
+                problems.push({
+                    code: 'E_UNKNOWN_DRIVER',
+                    message: `The queue connection "${name}" uses the driver "${connection.driver}", which is not a queue driver. Use ${QueueManager.builtInDrivers.join(', ')}, or register one with app.queue().extend().`,
+                })
+            }
+            if (connection.driver === 'database' && connection.connection != null && !databases.includes(connection.connection)) {
+                problems.push({
+                    code: 'E_DATABASE_CONFIG',
+                    message: `The queue connection "${name}" uses the database connection "${connection.connection}" (DB_QUEUE_CONNECTION), which is not configured. Use one of: ${databases.join(', ')}.`,
+                })
+            }
+        }
+        // The connections jobs go to: QUEUE_CONNECTION and those a job names. A configured one nobody uses is not checked.
+        const used = new Set([
+            config.default,
+            ...this.resolve(QueueManager)
+                .jobs()
+                .map((job) => job.connection ?? config.default),
+        ])
+        for (const name of used) {
+            const connection = config.connections[name]
+            if (connection === undefined || this.#queueDrivers.has(connection.driver)) continue
+            if (connection.driver === 'redis') {
+                const redisName = connection.connection ?? 'default'
+                if (!this.resolve(RedisManager).installed()) {
+                    problems.push({
+                        code: 'E_MISSING_DRIVER_PACKAGE',
+                        message: `The queue connection "${name}" uses Redis, which needs the "redis" package. Install it: npm install redis`,
+                        fix: 'npm install redis',
+                    })
+                } else if (this.config.redis.connections[redisName] === undefined) {
+                    problems.push({
+                        code: 'E_QUEUE_CONFIG',
+                        message: `The queue connection "${name}" uses the Redis connection "${redisName}" (REDIS_QUEUE_CONNECTION), which is not configured. Use one of: ${Object.keys(this.config.redis.connections).join(', ')}.`,
+                    })
+                }
+            } else if (connection.driver === 'sqs') {
+                const problem = SqsQueueDriver.problem(name, connection)
+                if (problem !== null) problems.push({ code: 'E_QUEUE_CONFIG', message: problem })
+            }
+        }
+        if (config.failed.connection !== null && !databases.includes(config.failed.connection)) {
+            problems.push({
+                code: 'E_DATABASE_CONFIG',
+                message: `Failed jobs are recorded on the database connection "${config.failed.connection}", which is not configured. Use one of: ${databases.join(', ')}.`,
+            })
+        }
+        // A job that may run longer than QUEUE_RETRY_AFTER would be taken for lost and run twice.
+        const retryAfter = milliseconds(config.retryAfter)
+        const grace = milliseconds(config.timeoutGrace)
+        for (const job of this.resolve(QueueManager).jobs()) {
+            const connection = config.connections[job.connection ?? config.default]
+            if (connection === undefined || connection.driver === 'sync' || connection.driver === 'null') continue
+            if (job.timeout + grace < retryAfter) continue
+            problems.push({
+                code: 'E_QUEUE_RETRY_AFTER',
+                message: `The job "${job.name}" may run for ${humanize(`${job.timeout}ms`, { exact: true })} (its timeout) plus ${humanize(`${grace}ms`, { exact: true })} (QUEUE_TIMEOUT_GRACE), but QUEUE_RETRY_AFTER is ${humanize(`${retryAfter}ms`, { exact: true })}: a worker would take it for lost while it runs and start it again. Set QUEUE_RETRY_AFTER above ${humanize(`${job.timeout + grace}ms`, { exact: true })}, or lower the job's timeout.`,
+            })
+        }
+        return problems
     }
 
     async #discover(folder: string) {
@@ -1027,6 +1315,53 @@ export class Application implements ScopeApplication, Services {
         await server.stop()
         await this.#ticker.stop()
         this.#ticker = null
+    }
+
+    /**
+     * Runs the scheduled tasks due at `at` (default now), as `schedule:run` would at that minute, and gives the names
+     * of those that ran or failed: `await app.runSchedule('2026-12-25T08:00:00+01:00')`. Tasks that repeat within the
+     * minute run once, if `at` falls on their second. A failure is reported, not thrown.
+     */
+    async runSchedule(at?: string | Temporal.Instant | Temporal.ZonedDateTime): Promise<string[]> {
+        await this.boot()
+        let instant: Temporal.Instant
+        if (at === undefined) instant = this.#clock.now()
+        else if (at instanceof Temporal.ZonedDateTime) instant = at.toInstant()
+        else if (at instanceof Temporal.Instant) instant = at
+        else {
+            try {
+                instant = Temporal.Instant.from(at)
+            } catch {
+                throw new MimarError(
+                    'E_INVALID_DATE',
+                    `app.runSchedule() was given "${String(at)}", which is not an instant. Give one with its offset, such as '2026-12-25T08:00:00+01:00' or '2026-12-25T07:00:00Z'.`,
+                )
+            }
+        }
+        const outcomes = await this.resolve(Scheduler).runDue(instant)
+        return outcomes.filter((outcome) => outcome.status !== 'skipped').map((outcome) => outcome.name)
+    }
+
+    /**
+     * Works the queue until `signal` aborts (a SIGTERM or SIGINT in `run()`), `queue:restart`, or a limit in `options`,
+     * running the worker ticks alongside. The worker of `queue:work`.
+     */
+    async work(options: WorkerOptions = {}): Promise<WorkerResult> {
+        await this.boot()
+        const worker = new QueueWorker(this.resolve(QueueManager), {
+            ...options,
+            shutdownTimeout: options.shutdownTimeout ?? milliseconds(this.config.server.shutdownTimeout),
+        })
+        this.#host = { kind: 'worker', connection: worker.connection, queues: worker.queues }
+        const ticker = new TickRunner(this, this.#ticks, 'worker')
+        this.#ticker = ticker
+        ticker.start()
+        try {
+            return await worker.run()
+        } finally {
+            await ticker.stop()
+            if (this.#ticker === ticker) this.#ticker = null
+        }
     }
 
     /** Boots, then serves HTTP (no arguments, or `serve`) or runs the command in `argv`. Sets `process.exitCode`. */

@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { DatabaseConnectionConfig } from '../../config/index.ts'
 import { Encrypter, generateKey } from '../../crypt/index.ts'
 import { type DatabaseConnection, DatabaseManager, type DriverFactory, resolveConnection } from '../../db/index.ts'
+import { EventDispatcher } from '../../events/index.ts'
 import { FactoryRegistry, Faker } from '../../factory/index.ts'
 import { Hasher } from '../../hash/index.ts'
 import { openScope, type ScopeApplication } from '../../scope/index.ts'
@@ -57,6 +58,12 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
     const hasher = new Hasher('low')
     const encrypter = Encrypter.fromConfig({ key: generateKey(), previousKeys: [] })
     const factories = new FactoryRegistry()
+    // Nothing listens to the models' events here: a write asks, and dispatches nothing.
+    const events: EventDispatcher = Object.assign(Object.create(EventDispatcher.prototype) as EventDispatcher, {
+        listening: () => false,
+        dispatch: async () => {},
+        dispatchLater: () => {},
+    })
     const applicationOf = (database: DatabaseManager): ScopeApplication => ({
         environment: 'testing',
         clock,
@@ -67,8 +74,9 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
             if (key === Encrypter) return encrypter as T
             if (key === Faker) return harness.faker as T
             if (key === FactoryRegistry) return factories as T
+            if (key === EventDispatcher) return events as T
             throw new Error(
-                'The conformance suite resolves only the database manager, the hasher, the encrypter, the fake generator and the factories.',
+                'The conformance suite resolves only the database manager, the hasher, the encrypter, the fake generator, the factories and the event dispatcher.',
             )
         },
         report: (error) => void reported.push(error),

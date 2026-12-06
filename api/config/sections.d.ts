@@ -72,10 +72,92 @@ export interface SessionConfig {
     sameSite: 'lax' | 'strict' | 'none';
     /** Where the `file` driver keeps sessions, relative to the application root. */
     files: string;
-    /** The connection the `database` driver keeps sessions on; null for the default connection. */
+    /** The connection the `database` driver (a database connection) or the `redis` driver (a Redis connection) keeps sessions on; null for the default one. */
     connection: string | null;
     /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
     table: string;
+}
+export interface CacheConfig {
+    /**
+     * The store `cache` uses: `memory` (the default), `file`, `database`, `redis`, `null`, or one registered with
+     * `app.cache().extend()`.
+     */
+    store: string;
+    /** Put before every key and lock name, so applications sharing a store keep apart. */
+    prefix: string;
+    /** How many entries the `memory` store keeps before it drops the least recently used. */
+    memoryLimit: number;
+    /** Where the `file` store keeps its entries, from the application root. */
+    files: string;
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null;
+    /** The table of the `database` store, made by `cache.createTables()`. Its locks are in `<table>_locks`. */
+    table: string;
+    /** The Redis connection of the `redis` store. */
+    redisConnection: string;
+}
+/** A queue connection: the driver that keeps its jobs, and where. */
+export interface QueueConnectionConfig {
+    /** `sync`, `database`, `redis`, `sqs`, `null`, or one registered with `app.queue().extend()`. */
+    driver: string;
+    /** The queue a job goes on when neither its definition nor its dispatch names one. */
+    queue: string;
+    /** The `database` driver's database connection (null for the default one), or the `redis` driver's Redis connection. */
+    connection?: string | null;
+    /** The `database` driver's table, made by `queue.createTables()`. */
+    table?: string;
+    /**
+     * Put before a queue's name: the `redis` driver's key prefix (`myapp-queues:` gives `myapp-queues:default`), or
+     * the `sqs` driver's queue URL prefix (`https://sqs.us-east-1.amazonaws.com/123456789012`).
+     */
+    prefix?: string;
+    /** Put after a queue's name by the `sqs` driver: `-production` gives `default-production`. */
+    suffix?: string;
+    /** How long the `redis` driver's worker waits on Redis for a job when there is none; null to poll instead. */
+    blockFor?: Temporal.Duration | null;
+    /** How long the `sqs` driver's worker waits on SQS for a job when it works one queue (long polling): at most 20 seconds. */
+    wait?: Temporal.Duration;
+    /** The `sqs` driver's AWS region, such as `us-east-1`. */
+    region?: string;
+    /** The `sqs` driver's AWS credentials. */
+    key?: string | null;
+    secret?: string | null;
+    token?: string | null;
+}
+export interface QueueConfig {
+    /** The connection jobs go to unless their definition or dispatch names another (QUEUE_CONNECTION). */
+    default: string;
+    connections: Record<string, QueueConnectionConfig>;
+    /** How long a reserved job may run before it is taken to be lost and reserved again. More than any job's timeout plus the grace. */
+    retryAfter: Temporal.Duration;
+    /** How long after its timeout a job may still run before its worker stops. */
+    timeoutGrace: Temporal.Duration;
+    /** Where failed jobs are recorded: a table on a database connection (null for the default). */
+    failed: {
+        connection: string | null;
+        table: string;
+    };
+    /** Where batches keep their progress: a table on a database connection (null for the default). */
+    batches: {
+        connection: string | null;
+        table: string;
+    };
+}
+export interface RedisConnectionConfig {
+    /** A `redis://`, `rediss://` or `unix://` URL; when set, it gives the address and the credentials. */
+    url: string | null;
+    host: string;
+    port: number;
+    username: string | null;
+    password: string | null;
+    /** The database number, from 0. */
+    database: number;
+    /** How long a command may wait to be sent, while the connection is down, before it fails (REDIS_TIMEOUT). */
+    timeout: Temporal.Duration;
+}
+export interface RedisConfig {
+    /** `default` for `redis.connection()`; `cache` for the cache, on its own database. */
+    connections: Record<string, RedisConnectionConfig>;
 }
 export interface ViteConfig {
     /** Where the development server writes its URL, from the project root (VITE_HOT_FILE). */
@@ -145,6 +227,9 @@ export interface Config {
     auth: AuthConfig;
     mail: MailConfig;
     database: DatabaseConfig;
+    cache: CacheConfig;
+    redis: RedisConfig;
+    queue: QueueConfig;
     vite: ViteConfig;
     inertia: InertiaConfig;
 }

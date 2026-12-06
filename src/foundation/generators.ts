@@ -13,7 +13,10 @@ import { type HandlerStub, handlerStub } from './stubs/handler.ts'
 import { displayName, type RuntimeModel, relationKeys, relationsOf } from '../model/index.ts'
 import {
     commandStub,
+    eventStub,
     factoryStub,
+    jobStub,
+    listenerStub,
     middlewareStub,
     migrationStub,
     modelStub,
@@ -535,6 +538,93 @@ const makeSeeder = defineCommand({
     },
 })
 
+/** The name a job or an event is known by: `orders.placed`, from the path typed (`orders/placed`) unless --name gives it. */
+function definitionName(given: string | undefined, name: Name, kind: string): string {
+    const chosen = given ?? [...name.folders, name.parts[0]!].join('.')
+    if (!/^[A-Za-z0-9][\w.:-]*$/.test(chosen)) {
+        throw new Refusal(`"${chosen}" cannot name ${kind}. Use letters, digits, ".", ":", "-" and "_": orders.placed.`)
+    }
+    return chosen
+}
+
+const makeEvent = defineCommand({
+    name: 'make:event',
+    description: 'Create an event in app/events.',
+    args: { name: arg.string('The file: order-placed, OrderPlaced, orders/placed.') },
+    flags: {
+        name: flag.string("The event's name (default: the path, with dots: order-placed).").optional(),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:event order-placed' })
+            const base = name.parts[0]!
+            const exported = identifier(studly(base), ['defineEvent'])
+            const event = definitionName(flags.name, name, 'an event')
+            const file = [...name.folders, base].join('/')
+            const created = write(`app/events/${file}.ts`, eventStub({ name: exported, event }), flags.force)
+            io.line(`Created ${created}`)
+            io.line(`Events in app/events are found when the application starts. Dispatch it: await ${exported}.dispatch({ id: 1 })`)
+            io.line(`Listen to it: npx mimar make:listener <name> --event=${file}`)
+        })
+    },
+})
+
+const makeListener = defineCommand({
+    name: 'make:listener',
+    description: 'Create a listener of an event in app/listeners.',
+    args: { name: arg.string('The file: send-receipt, SendReceipt.') },
+    flags: {
+        event: flag.string("The event's file in app/events: order-placed, orders/placed."),
+        queued: flag.boolean('Run the listener on a worker, as a job.'),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:listener send-receipt --event=order-placed' })
+            const event = parseName(flags.event.replace(/^app\/events\//, '').replace(/\.ts$/, ''), {
+                example: 'make:listener send-receipt --event=order-placed',
+            })
+            const base = name.parts[0]!
+            const eventExport = identifier(studly(event.parts[0]!), ['listen'])
+            const exported = identifier(camel(base), ['listen', eventExport])
+            const module = `app/events/${[...event.folders, event.parts[0]!].join('/')}`
+            const created = write(
+                `app/listeners/${[...name.folders, base].join('/')}.ts`,
+                listenerStub({ name: exported, event: eventExport, module, queued: flags.queued }),
+                flags.force,
+            )
+            io.line(`Created ${created}`)
+            io.line(
+                flags.queued
+                    ? 'Listeners in app/listeners are found when the application starts. It runs on a worker: npx mimar queue:work'
+                    : 'Listeners in app/listeners are found when the application starts.',
+            )
+        })
+    },
+})
+
+const makeJob = defineCommand({
+    name: 'make:job',
+    description: 'Create a job in app/jobs.',
+    args: { name: arg.string('The file: publish-post, PublishPost, posts/publish.') },
+    flags: {
+        name: flag.string("The job's name, stored with each queued job (default: the path, with dots: publish-post).").optional(),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:job publish-post' })
+            const base = name.parts[0]!
+            const exported = identifier(studly(base), ['defineJob'])
+            const job = definitionName(flags.name, name, 'a job')
+            const created = write(`app/jobs/${[...name.folders, base].join('/')}.ts`, jobStub({ name: exported, job }), flags.force)
+            io.line(`Created ${created}`)
+            io.line(`Jobs in app/jobs are found when the application starts. Dispatch it: await ${exported}.dispatch({ id: 1 })`)
+        })
+    },
+})
+
 export const generators = Object.freeze([
     makeHandler,
     makeMiddleware,
@@ -546,4 +636,7 @@ export const generators = Object.freeze([
     makeFactory,
     makeSeeder,
     makePolicy,
+    makeEvent,
+    makeListener,
+    makeJob,
 ])

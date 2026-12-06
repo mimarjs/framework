@@ -1,3 +1,5 @@
+import { type AnyEvent } from '../events/index.ts';
+import { type PlainDataDescription, plainDataKey } from '../support/index.ts';
 import { type Columns } from './columns.ts';
 import { ModelQuery, type QueryModel } from './query.ts';
 import { type Relation } from './relations.ts';
@@ -42,6 +44,12 @@ export declare class ModelBase {
     static routeKey: string | undefined;
     /** Functions run around the model's own writes. */
     static hooks: RuntimeHooks;
+    /** Dispatched after a row is created (after the transaction commits, inside one): `listen(Post.created, ({ model }) => …)`. */
+    static get created(): AnyEvent;
+    /** Dispatched after a row is updated, with the properties written: `listen(Post.updated, ({ model, changed }) => …)`. */
+    static get updated(): AnyEvent;
+    /** Dispatched after a row is deleted: `listen(Post.deleted, ({ model }) => …)`. */
+    static get deleted(): AnyEvent;
     constructor();
     static query(this: RuntimeModel): ModelQuery;
     static on(this: RuntimeModel, connection: string): ModelQuery;
@@ -85,6 +93,8 @@ export declare class ModelBase {
     related(name: unknown): ModelQuery;
     /** The row as `toWire()` sends it: the same as its JSON. */
     [toWireKey](): Record<string, unknown>;
+    /** What a row is called when it is passed where plain data belongs: a cached value, a job's payload. */
+    [plainDataKey](): PlainDataDescription;
     /** The columns, minus hidden ones, and the relationships loaded, recursively. */
     toJSON(): Record<string, unknown>;
 }

@@ -12,6 +12,7 @@ import { type Factory, type FactoryOverrides, runSeeder, type Seeder } from '../
 import { type Application, type AppOverrides, CommandResult, type Registrar } from '../foundation/index.ts'
 import { decryptCookie, encryptCookie } from '../http/index.ts'
 import type { AnyModel, UpdateValues } from '../model/index.ts'
+import type { WorkerOptions, WorkerResult } from '../queue/index.ts'
 import { currentScope, userSlot } from '../scope/index.ts'
 import { type SessionData, SessionManager } from '../session/index.ts'
 import type { DurationInput, Frozen, Key } from '../support/index.ts'
@@ -334,6 +335,23 @@ export class TestApplication {
         options: { answers?: Readonly<Record<string, unknown>> } = {},
     ): Promise<CommandResult> {
         return this.app.command(command, args, options)
+    }
+
+    /**
+     * Runs the scheduled tasks due at `at` (default the clock's now) and gives the names of those that ran:
+     * `await app.runSchedule('2026-12-25T08:00:00+01:00')`.
+     */
+    runSchedule(at?: string | Temporal.Instant | Temporal.ZonedDateTime): Promise<string[]> {
+        return this.app.runSchedule(at)
+    }
+
+    /**
+     * Runs a queue worker in this application, as `queue:work` does: `await app.work({ stopWhenEmpty: true })` runs the
+     * jobs waiting, for a test that sets QUEUE_CONNECTION to a real connection. No watchdog thread is started unless
+     * `watchdog: true` asks for one.
+     */
+    work(options: WorkerOptions = {}): Promise<WorkerResult> {
+        return this.app.work({ watchdog: false, ...options })
     }
 
     /** Moves the application's clock forward (or back). */

@@ -1,9 +1,11 @@
+import type { CacheStoreFactory } from '../cache/index.ts';
 import type { Config, ConfigSection } from '../config/index.ts';
 import type { Container } from '../container/index.ts';
 import type { Env } from '../env/index.ts';
 import type { MiddlewareConfig } from '../http/index.ts';
 import type { LogChannelFactory } from '../log/index.ts';
 import type { MailTransportFactory } from '../mail/index.ts';
+import type { QueueDriverFactory } from '../queue/index.ts';
 import type { Routing } from '../routing/index.ts';
 import type { SessionStoreFactory } from '../session/index.ts';
 import type { HeadData } from '../view/index.ts';
@@ -33,7 +35,7 @@ export interface Registrar {
     routing(): Routing;
     middleware(): MiddlewareConfig;
     exceptions(): Exceptions;
-    /** Adds definitions a package or an unusual location holds: commands, ticks (and, as they arrive, jobs, events, listeners…). */
+    /** Adds definitions a package or an unusual location holds: commands, jobs, ticks (and, as they arrive, events, listeners…). */
     add(...definitions: unknown[]): void;
     /** Log channels by name. */
     log(): Drivers<LogChannelFactory>;
@@ -41,6 +43,10 @@ export interface Registrar {
     session(): Drivers<SessionStoreFactory>;
     /** Mail transports by name: `app.mail().extend('postmark', (context) => new PostmarkTransport(…))`. */
     mail(): Drivers<MailTransportFactory>;
+    /** Cache stores by name: `app.cache().extend('dynamo', (context) => new DynamoCacheStore(…))`. */
+    cache(): Drivers<CacheStoreFactory>;
+    /** Queue drivers by name: `app.queue().extend('rabbitmq', (context) => new RabbitQueueDriver(…))`. */
+    queue(): Drivers<QueueDriverFactory>;
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): {
         defaults(data: HeadData): void;

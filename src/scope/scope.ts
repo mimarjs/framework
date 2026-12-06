@@ -1,7 +1,7 @@
 // The scope: one per unit of work (a request, a command, a job, a test). It holds the current application and what
 // belongs to this unit of work, and it is how helpers such as `config()`, `resolve()` and `auth.user()` find them.
 //
-// This file holds the framework's only module-level state: the AsyncLocalStorage instance.
+// This file holds the framework's only module-level state: the AsyncLocalStorage instance and the context keys by name.
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { MimarError } from '../errors/index.ts'
 import type { Clock, Key } from '../support/index.ts'
@@ -53,6 +53,19 @@ export interface Scope {
 }
 
 const storage = new AsyncLocalStorage<Scope>()
+
+/** Context keys by name: one key per name, so a queued job's values, restored by name, are found by the same key. */
+const contextKeys = new Map<string, ContextKey<unknown>>()
+
+/** The context key named `name`: the same key for every call with that name. */
+export function contextKeyNamed<T>(name: string): ContextKey<T> {
+    let key = contextKeys.get(name)
+    if (key === undefined) {
+        key = Object.freeze({ name })
+        contextKeys.set(name, key)
+    }
+    return key as ContextKey<T>
+}
 
 /**
  * The abort reason of a finished scope. One frozen value, not an Error per unit of work: building an Error captures a

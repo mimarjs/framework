@@ -80,10 +80,91 @@ export interface SessionConfig {
     sameSite: 'lax' | 'strict' | 'none'
     /** Where the `file` driver keeps sessions, relative to the application root. */
     files: string
-    /** The connection the `database` driver keeps sessions on; null for the default connection. */
+    /** The connection the `database` driver (a database connection) or the `redis` driver (a Redis connection) keeps sessions on; null for the default one. */
     connection: string | null
     /** The table the `database` driver keeps sessions in, made by `session.createTable()` in a migration. */
     table: string
+}
+
+export interface CacheConfig {
+    /**
+     * The store `cache` uses: `memory` (the default), `file`, `database`, `redis`, `null`, or one registered with
+     * `app.cache().extend()`.
+     */
+    store: string
+    /** Put before every key and lock name, so applications sharing a store keep apart. */
+    prefix: string
+    /** How many entries the `memory` store keeps before it drops the least recently used. */
+    memoryLimit: number
+    /** Where the `file` store keeps its entries, from the application root. */
+    files: string
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null
+    /** The table of the `database` store, made by `cache.createTables()`. Its locks are in `<table>_locks`. */
+    table: string
+    /** The Redis connection of the `redis` store. */
+    redisConnection: string
+}
+
+/** A queue connection: the driver that keeps its jobs, and where. */
+export interface QueueConnectionConfig {
+    /** `sync`, `database`, `redis`, `sqs`, `null`, or one registered with `app.queue().extend()`. */
+    driver: string
+    /** The queue a job goes on when neither its definition nor its dispatch names one. */
+    queue: string
+    /** The `database` driver's database connection (null for the default one), or the `redis` driver's Redis connection. */
+    connection?: string | null
+    /** The `database` driver's table, made by `queue.createTables()`. */
+    table?: string
+    /**
+     * Put before a queue's name: the `redis` driver's key prefix (`myapp-queues:` gives `myapp-queues:default`), or
+     * the `sqs` driver's queue URL prefix (`https://sqs.us-east-1.amazonaws.com/123456789012`).
+     */
+    prefix?: string
+    /** Put after a queue's name by the `sqs` driver: `-production` gives `default-production`. */
+    suffix?: string
+    /** How long the `redis` driver's worker waits on Redis for a job when there is none; null to poll instead. */
+    blockFor?: Temporal.Duration | null
+    /** How long the `sqs` driver's worker waits on SQS for a job when it works one queue (long polling): at most 20 seconds. */
+    wait?: Temporal.Duration
+    /** The `sqs` driver's AWS region, such as `us-east-1`. */
+    region?: string
+    /** The `sqs` driver's AWS credentials. */
+    key?: string | null
+    secret?: string | null
+    token?: string | null
+}
+
+export interface QueueConfig {
+    /** The connection jobs go to unless their definition or dispatch names another (QUEUE_CONNECTION). */
+    default: string
+    connections: Record<string, QueueConnectionConfig>
+    /** How long a reserved job may run before it is taken to be lost and reserved again. More than any job's timeout plus the grace. */
+    retryAfter: Temporal.Duration
+    /** How long after its timeout a job may still run before its worker stops. */
+    timeoutGrace: Temporal.Duration
+    /** Where failed jobs are recorded: a table on a database connection (null for the default). */
+    failed: { connection: string | null; table: string }
+    /** Where batches keep their progress: a table on a database connection (null for the default). */
+    batches: { connection: string | null; table: string }
+}
+
+export interface RedisConnectionConfig {
+    /** A `redis://`, `rediss://` or `unix://` URL; when set, it gives the address and the credentials. */
+    url: string | null
+    host: string
+    port: number
+    username: string | null
+    password: string | null
+    /** The database number, from 0. */
+    database: number
+    /** How long a command may wait to be sent, while the connection is down, before it fails (REDIS_TIMEOUT). */
+    timeout: Temporal.Duration
+}
+
+export interface RedisConfig {
+    /** `default` for `redis.connection()`; `cache` for the cache, on its own database. */
+    connections: Record<string, RedisConnectionConfig>
 }
 
 export interface ViteConfig {
@@ -160,6 +241,9 @@ export interface Config {
     auth: AuthConfig
     mail: MailConfig
     database: DatabaseConfig
+    cache: CacheConfig
+    redis: RedisConfig
+    queue: QueueConfig
     vite: ViteConfig
     inertia: InertiaConfig
 }
@@ -281,6 +365,62 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 },
             },
         },
+        cache: {
+            store: env.string('CACHE_STORE', 'memory'),
+            prefix: env.string('CACHE_PREFIX', `${slug(name) || 'mimar'}-cache-`),
+            memoryLimit: env.number('CACHE_MEMORY_LIMIT', 10_000),
+            files: 'storage/framework/cache',
+            connection: env.string('CACHE_CONNECTION') ?? null,
+            table: env.string('CACHE_TABLE', 'cache'),
+            redisConnection: 'cache',
+        },
+        queue: {
+            // Jobs go to the database once the application names one, and run inline before that and in tests.
+            default: env.string(
+                'QUEUE_CONNECTION',
+                environment !== 'testing' && (env.has('DATABASE_URL') || env.has('DB_CONNECTION') || env.has('DB_DATABASE'))
+                    ? 'database'
+                    : 'sync',
+            ),
+            connections: {
+                sync: { driver: 'sync', queue: 'default' },
+                database: {
+                    driver: 'database',
+                    queue: 'default',
+                    connection: env.string('DB_QUEUE_CONNECTION') ?? null,
+                    table: env.string('DB_QUEUE_TABLE', 'jobs'),
+                },
+                redis: {
+                    driver: 'redis',
+                    queue: env.string('REDIS_QUEUE', 'default'),
+                    connection: env.string('REDIS_QUEUE_CONNECTION', 'default'),
+                    prefix: `${slug(name) || 'mimar'}-queues:`,
+                    blockFor: env.has('REDIS_QUEUE_BLOCK_FOR') ? env.duration('REDIS_QUEUE_BLOCK_FOR', '0s') : null,
+                },
+                sqs: {
+                    driver: 'sqs',
+                    queue: env.string('SQS_QUEUE', 'default'),
+                    prefix: env.string('SQS_PREFIX', ''),
+                    suffix: env.string('SQS_SUFFIX', ''),
+                    wait: env.duration('SQS_WAIT', '20s'),
+                    region: env.string('AWS_DEFAULT_REGION', 'us-east-1'),
+                    key: env.string('AWS_ACCESS_KEY_ID') || null,
+                    secret: env.string('AWS_SECRET_ACCESS_KEY') || null,
+                    token: env.string('AWS_SESSION_TOKEN') || null,
+                },
+                null: { driver: 'null', queue: 'default' },
+            },
+            retryAfter: env.duration('QUEUE_RETRY_AFTER', '90s'),
+            timeoutGrace: env.duration('QUEUE_TIMEOUT_GRACE', '10s'),
+            failed: { connection: env.string('DB_QUEUE_CONNECTION') ?? null, table: env.string('QUEUE_FAILED_TABLE', 'failed_jobs') },
+            batches: { connection: env.string('DB_QUEUE_CONNECTION') ?? null, table: 'job_batches' },
+        },
+        redis: {
+            connections: {
+                default: redisConnection(env, env.number('REDIS_DB', redisUrlDatabase(env) ?? 0)),
+                cache: redisConnection(env, env.number('REDIS_CACHE_DB', 1)),
+            },
+        },
         vite: {
             hotFile: env.string('VITE_HOT_FILE', 'public/hot'),
             buildDirectory: env.string('VITE_BUILD_DIRECTORY', 'build'),
@@ -304,6 +444,28 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 'SESSION_SAME_SITE is none, which browsers accept only on secure cookies. Set SESSION_SECURE_COOKIE=true (and serve the site over https), or use lax.',
         })
     }
+    const memoryLimit = config.cache.memoryLimit
+    if (!Number.isInteger(memoryLimit) || memoryLimit < 1) {
+        problems.push({ key: 'CACHE_MEMORY_LIMIT', message: `CACHE_MEMORY_LIMIT is ${memoryLimit}. Use a whole number of at least 1.` })
+    }
+    for (const [variable, database] of [
+        ['REDIS_DB', config.redis.connections.default!.database],
+        ['REDIS_CACHE_DB', config.redis.connections.cache!.database],
+    ] as const) {
+        if (!Number.isInteger(database) || database < 0) {
+            problems.push({
+                key: variable,
+                message: `${variable} is ${database}, which is not a Redis database. Use a whole number from 0.`,
+            })
+        }
+    }
+    const redisPort = config.redis.connections.default!.port
+    if (!Number.isInteger(redisPort) || redisPort < 1 || redisPort > 65_535) {
+        problems.push({
+            key: 'REDIS_PORT',
+            message: `REDIS_PORT is ${redisPort}, which is not a port. Use a whole number from 1 to 65535.`,
+        })
+    }
     if (config.hash.cost === 'low' && environment === 'production') {
         problems.push({
             key: 'HASH_COST',
@@ -311,4 +473,29 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         })
     }
     return { config, problems }
+}
+
+/** One Redis connection from the REDIS_ variables, on `database`. */
+function redisConnection(env: Env, database: number): RedisConnectionConfig {
+    return {
+        url: env.string('REDIS_URL') || null,
+        host: env.string('REDIS_HOST', '127.0.0.1'),
+        port: env.number('REDIS_PORT', 6379),
+        username: env.string('REDIS_USERNAME') || null,
+        password: env.string('REDIS_PASSWORD') || null,
+        database,
+        timeout: env.duration('REDIS_TIMEOUT', '5s'),
+    }
+}
+
+/** The database a REDIS_URL names in its path (`redis://host:6379/2`), if any. */
+function redisUrlDatabase(env: Env): number | undefined {
+    const url = env.string('REDIS_URL')
+    if (!url) return undefined
+    try {
+        const path = new URL(url).pathname.slice(1)
+        return /^\d+$/.test(path) ? Number(path) : undefined
+    } catch {
+        return undefined
+    }
 }

@@ -1,6 +1,7 @@
 // `mimar dev`: the processes of development under one command. The server runs as `node main.ts serve` and starts
-// again when one of its files changes; Vite's development server runs beside it when the application has a
-// vite.config; `mimar types` writes the browser's routes at the start and whenever the routes may have changed. Every
+// again when one of its files changes; a queue worker (`queue:work`) runs beside it when QUEUE_CONNECTION is not sync,
+// and starts again with it; Vite's development server runs when the application has a vite.config; `mimar types`
+// writes the browser's routes at the start and whenever the routes may have changed. Every
 // line a process writes is shown with its name in front. A process that stops on its own is reported and started
 // again, while the others keep running. Ctrl+C stops them all.
 //
@@ -16,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { styleText } from 'node:util'
 import { defineCommand, flag, type Io } from '../console/index.ts'
 import { processEnvironment } from '../env/index.ts'
+import { QueueManager } from '../queue/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { isServerFile, routeFiles, serverFiles } from '../vite/index.ts'
 import type { Application } from './application.ts'
@@ -45,11 +47,13 @@ export interface DevelopmentOptions {
     readonly port?: number | undefined
     /** Whether to run Vite's development server, when there is a vite.config. */
     readonly vite: boolean
+    /** Whether to run a queue worker: QUEUE_CONNECTION is not sync, and --no-queue was not given. */
+    readonly queue?: boolean
     /** Where the output goes; its signal stops everything. */
     readonly io: Io
 }
 
-/** Runs the server, Vite and `mimar types` until `io.signal` aborts, then stops them all. Returns the exit code. */
+/** Runs the server, the queue worker, Vite and `mimar types` until `io.signal` aborts, then stops them all. Returns the exit code. */
 export async function runDevelopment(options: DevelopmentOptions): Promise<number> {
     const { root, io } = options
     const main = join(root, 'main.ts')
@@ -66,9 +70,17 @@ export async function runDevelopment(options: DevelopmentOptions): Promise<numbe
 
     const viteConfig = options.vite ? viteConfigs.find((name) => existsSync(join(root, name))) : undefined
     const viteInstalled = viteConfig !== undefined && resolves(root, 'vite')
-    const output = new Output(io, ['server', 'types', ...(viteConfig !== undefined ? ['vite'] : [])])
+    const output = new Output(io, [
+        'server',
+        'types',
+        ...(options.queue === true ? ['queue'] : []),
+        ...(viteConfig !== undefined ? ['vite'] : []),
+    ])
     const context: Context = { root, env, output }
     const server = new Supervised({ name: 'server', color: 'blue', args: [...node, main, 'serve'] }, context)
+    // Jobs are the server's files too, so the worker starts again with the server, and runs the code as it is now.
+    const worker =
+        options.queue === true ? new Supervised({ name: 'queue', color: 'green', args: [...node, main, 'queue:work'] }, context) : null
     const vite = viteInstalled
         ? new Supervised(
               {
@@ -94,6 +106,7 @@ export async function runDevelopment(options: DevelopmentOptions): Promise<numbe
     }
 
     server.start()
+    worker?.start()
     vite?.start()
     types.run()
 
@@ -106,7 +119,9 @@ export async function runDevelopment(options: DevelopmentOptions): Promise<numbe
         settle = setTimeout(() => {
             const paths = [...changes].sort()
             changes.clear()
-            server.restart(paths.length === 1 ? `${paths[0]} changed` : `${paths.length} files changed`)
+            const reason = paths.length === 1 ? `${paths[0]} changed` : `${paths.length} files changed`
+            server.restart(reason)
+            worker?.restart(reason)
             if (paths.some((changed) => isServerFile(changed, routeFiles))) types.run()
         }, settleMs)
     })
@@ -117,7 +132,7 @@ export async function runDevelopment(options: DevelopmentOptions): Promise<numbe
     })
     clearTimeout(settle)
     watcher.close()
-    await Promise.all([server.close(), vite?.close(), types.close()])
+    await Promise.all([server.close(), worker?.close(), vite?.close(), types.close()])
     return 0
 }
 
@@ -426,20 +441,23 @@ function contents(file: string): string | null {
 
 export const devCommand = defineCommand({
     name: 'dev',
-    description: 'Run the application for development: the server, restarted when its files change, Vite and mimar types.',
+    description: 'Run the application for development: the server, restarted when its files change, a queue worker, Vite and mimar types.',
     flags: {
         host: flag.string('The address the server listens on (SERVER_HOST).').optional(),
         port: flag.number('The port the server listens on (SERVER_PORT).').optional(),
         vite: flag.boolean("Run Vite's development server when there is a vite.config; --no-vite leaves it out.").default(true),
+        queue: flag.boolean('Run a queue worker when QUEUE_CONNECTION is not sync; --no-queue leaves it out.').default(true),
     },
     run({ flags, io }) {
         const application = currentApplication('mimar dev') as Application
+        const queues = application.resolve(QueueManager)
         return runDevelopment({
             root: application.basePath,
             hotFile: application.config.vite.hotFile,
             host: flags.host,
             port: flags.port,
             vite: flags.vite,
+            queue: flags.queue && !queues.isSync(queues.config.default),
             io,
         })
     },
