@@ -154,9 +154,9 @@ describe('transports', () => {
             assert.equal(recording.messages.length, 2)
             assert.deepEqual(contexts, ['recording shop@example.com'])
             assert.equal(app.resolve(MailManager).transport('array').messages.length, 1)
-            await assert.rejects(mail.mailer('smtp').to(ada).send(Welcome.with()), {
+            await assert.rejects(mail.mailer('postmark').to(ada).send(Welcome.with()), {
                 code: 'E_UNKNOWN_MAILER',
-                message: 'There is no mail transport named "smtp". The transports are: log, array and recording.',
+                message: 'There is no mailer named "postmark". The mailers are: smtp, resend, ses, failover, log, array and recording.',
             })
         })
     })
@@ -279,7 +279,7 @@ describe('startup', () => {
         const app = Application.configure({ basePath })
             .withDiscovery({ mail: 'app/duplicate-mail' })
             .create()
-            .fresh({ env: { ...env, MAIL_MAILER: 'smtp', MAIL_FROM_ADDRESS: 'shop', MAIL_ALWAYS_TO: 'me' } })
+            .fresh({ env: { ...env, MAIL_MAILER: 'postmark', MAIL_FROM_ADDRESS: 'shop', MAIL_ALWAYS_TO: 'me' } })
         await assert.rejects(app.boot(), (error: unknown) => {
             assert.ok(error instanceof StartupError)
             const messages = error.problems
@@ -287,7 +287,7 @@ describe('startup', () => {
                 .map((problem) => `${problem.code}: ${problem.message}`)
             assert.deepEqual(messages, [
                 'E_DUPLICATE_MAIL: Two mailables are named "welcome":\n  app/duplicate-mail/first.ts Welcome\n  app/duplicate-mail/second.ts WelcomeAgain',
-                'E_UNKNOWN_MAILER: MAIL_MAILER is "smtp", which is not a mail transport. Use log or array, or register one with app.mail().extend().',
+                'E_UNKNOWN_MAILER: MAIL_MAILER is "postmark", which is not a mailer. Use one of: smtp, resend, ses, failover, log and array, or register a transport with app.mail().extend().',
                 'E_MAIL_CONFIG: MAIL_FROM_ADDRESS "shop" is not an email address.',
                 'E_MAIL_CONFIG: MAIL_ALWAYS_TO "me" is not an email address.',
             ])

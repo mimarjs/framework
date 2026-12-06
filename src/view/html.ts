@@ -205,12 +205,15 @@ function places(strings: readonly string[]): Place[] {
     return result
 }
 
-/** A URL attribute's value with a scheme other than http, https, mailto or tel becomes `about:invalid#unsafe`. */
+/**
+ * A URL attribute's value with a scheme other than http, https, mailto, tel or cid becomes `about:invalid#unsafe`.
+ * `cid:` names a part of the same mail message (an inline image); a browser resolves it to nothing.
+ */
 export function safeUrl(value: string): string {
     // Browsers ignore control characters and spaces inside a scheme (`java\tscript:`), so the check does too.
     const compact = [...value].filter((character) => character > ' ' && character !== '\u007f').join('')
     const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(compact)
-    if (scheme === null || ['http', 'https', 'mailto', 'tel'].includes(scheme[1]!.toLowerCase())) return value
+    if (scheme === null || ['http', 'https', 'mailto', 'tel', 'cid'].includes(scheme[1]!.toLowerCase())) return value
     return 'about:invalid#unsafe'
 }
 

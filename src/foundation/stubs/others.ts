@@ -186,3 +186,19 @@ export const ${stub.name} = defineJob({
 })
 `
 }
+
+export function mailStub(stub: { readonly name: string; readonly mail: string | null; readonly subject: string }): string {
+    return `import { button, defineMail, mailLayout } from 'mimarjs/mail'
+import { html } from 'mimarjs/view'
+
+export const ${stub.name} = defineMail({
+${stub.mail === null ? '' : `    name: '${stub.mail}',\n`}    subject: '${stub.subject}',
+    view: (data: { name: string; url: string }) =>
+        mailLayout(html\`
+            <h1>Hello ${'$'}{data.name}</h1>
+            <p>Write the message here.</p>
+            ${'$'}{button(data.url, 'Open it')}
+        \`),
+})
+`
+}

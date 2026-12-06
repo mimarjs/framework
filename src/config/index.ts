@@ -14,6 +14,7 @@ export {
     type HashCost,
     type LogConfig,
     type MailConfig,
+    type MailerConfig,
     type LogLevel,
     logLevels,
     type QueueConfig,

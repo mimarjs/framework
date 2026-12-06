@@ -1,12 +1,26 @@
 // Transports: what carries a built message. `log` (the default) writes it to the log and sends nothing; `array` keeps
-// it in memory (the default in tests). Others are registered by name with `app.mail().extend(name, factory)`.
-import type { MailConfig } from '../config/index.ts'
+// it in memory (the default in tests); `smtp`, `resend`, `ses` and `failover` send it. Others are registered by name
+// with `app.mail().extend(name, factory)`.
+import type { MailConfig, MailerConfig } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
 import type { Frozen } from '../support/index.ts'
 import { formatAddress, type MailAddress } from './address.ts'
 
-/** A message ready for a transport: checked addresses, the subject, both parts. */
+/** A file the message carries, read and ready to send. */
+export interface MailAttachment {
+    readonly filename: string
+    readonly contentType: string
+    readonly content: Uint8Array
+    /** An inline image's content id, which the HTML names as `cid:<contentId>`; null for an attachment. */
+    readonly contentId: string | null
+}
+
+/** A message ready for a transport: checked addresses, the subject, both parts, its files. */
 export interface BuiltMessage {
+    /** The Message-ID, without angle brackets: `<uuid>@<the sender's domain>`. */
+    readonly id: string
+    /** When it was built, on the application's clock. */
+    readonly date: Temporal.Instant
     /** The mailable's name, when it has one. */
     readonly mailable: string | null
     readonly from: MailAddress
@@ -20,18 +34,26 @@ export interface BuiltMessage {
     readonly headers: Readonly<Record<string, string>>
     readonly tags: readonly string[]
     readonly metadata: Readonly<Record<string, string>>
+    /** Attachments and inline images, in order. */
+    readonly attachments: readonly MailAttachment[]
 }
 
-/** Carries messages: `send` resolves once the message is accepted, with the provider's id when it gives one. */
+/**
+ * Carries messages: `send` resolves once the message is accepted, with the provider's id when it gives one, and
+ * rejects when it is not. `close`, when there is one, runs when the application stops.
+ */
 export interface MailTransport {
     send(message: BuiltMessage): Promise<{ id?: string }>
+    close?(): Promise<void>
 }
 
 /** What a transport factory receives. */
 export interface MailTransportContext {
-    /** The name the transport is registered under. */
+    /** The mailer's name: MAIL_MAILER, or the name given to `mail.mailer()`. */
     readonly name: string
     readonly config: Frozen<MailConfig>
+    /** The mailer's settings in `mailers`, or `{ transport: name }` for a mailer that has none. */
+    readonly options: Frozen<MailerConfig>
 }
 
 /** Builds a transport: `app.mail().extend('postmark', (context) => new PostmarkTransport(…))`. */
@@ -67,6 +89,7 @@ export class LogTransport implements MailTransport {
             ...(message.bcc.length > 0 ? { bcc: message.bcc.map(formatAddress) } : {}),
             subject: message.subject,
             text: message.text,
+            ...(message.attachments.length > 0 ? { attachments: message.attachments.map((file) => file.filename) } : {}),
         })
         return {}
     }
