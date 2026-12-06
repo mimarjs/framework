@@ -59,6 +59,12 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly queued: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string>;
+}, {
+    readonly name: import("../console/command.ts").Flag<string | undefined>;
+    readonly queued: import("../console/command.ts").Flag<boolean>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly connection: import("../console/command.ts").Arg<string | undefined>;
 }, {
     readonly queue: import("../console/command.ts").Flag<string | undefined>;

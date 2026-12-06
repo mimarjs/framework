@@ -46,6 +46,7 @@ import {
     ResetPasswordMail,
     VerifyEmailMail,
 } from '../mail/index.ts'
+import { type AnyNotification, isNotification, type NotificationChannelFactory, NotificationManager } from '../notification/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
 import {
@@ -198,6 +199,7 @@ export class Application implements ScopeApplication, Services {
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
     readonly #mailTransports = new Map<string, MailTransportFactory>()
+    readonly #notificationChannels = new Map<string, NotificationChannelFactory>()
     readonly #cacheStores = new Map<string, CacheStoreFactory>()
     readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
@@ -605,6 +607,11 @@ export class Application implements ScopeApplication, Services {
                 }),
             { internal: true },
         )
+        container.singleton(
+            NotificationManager,
+            () => new NotificationManager({ channels: this.#notificationChannels, models: () => this.#models, clock: this.#clock }),
+            { internal: true },
+        )
         container.singleton(HttpClientManager, () => new HttpClientManager(), { internal: true })
         container.singleton(
             StorageManager,
@@ -850,6 +857,41 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
             }
         }
+        // Notifications: named by their export when they have no name; a name given with defineNotification({ name }) is
+        // unique. A queued one gets the job that delivers it: `notification:<name>`, else `notification:<file>#<export>`.
+        const notificationNames = new Map<string, { notification: AnyNotification; source: string }>()
+        const queueableNotifications: { notification: AnyNotification; identity: string; source: string }[] = []
+        const addNotification = (notification: AnyNotification, source: string, exportName: string | null, file: string | null) => {
+            if (exportName !== null) this.resolve(NotificationManager).discovered(notification, exportName)
+            if (notification.name === null) {
+                if (file !== null && exportName !== null) {
+                    queueableNotifications.push({ notification, identity: `${file}#${exportName}`, source })
+                }
+                return
+            }
+            const earlier = notificationNames.get(notification.name)
+            if (earlier === undefined) {
+                notificationNames.set(notification.name, { notification, source })
+                queueableNotifications.push({ notification, identity: notification.name, source })
+            } else if (earlier.notification !== notification) {
+                problem('E_DUPLICATE_NOTIFICATION', `Two notifications are named "${notification.name}":\n  ${earlier.source}\n  ${source}`)
+            }
+        }
+        for (const value of definitions) if (isNotification(value)) addNotification(value, 'app.add()', null, null)
+        if (this.#setup.discovery.notifications !== false) {
+            const folder = this.#setup.discovery.notifications
+            try {
+                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                    for (const [name, value] of Object.entries(exports)) {
+                        if (!isNotification(value)) continue
+                        addNotification(value, `${file} ${name}`, name, file)
+                        this.#discovered.push(`notification ${value.name ?? name} (${file} ${name})`)
+                    }
+                }
+            } catch (error) {
+                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+            }
+        }
         // Models: every file in the folder declares one, so that the checks see them all.
         const models: FoundModel[] = []
         const addModel = (model: RuntimeModel, source: string) => {
@@ -915,6 +957,10 @@ export class Application implements ScopeApplication, Services {
         }
         for (const { mail, identity, source } of queueableMail) {
             const job = this.resolve(MailManager).queueable(mail, identity)
+            if (job !== null) registerJob(job, source)
+        }
+        for (const { notification, identity, source } of queueableNotifications) {
+            const job = this.resolve(NotificationManager).queueable(notification, identity)
             if (job !== null) registerJob(job, source)
         }
         for (const { value, source } of discovered) {
@@ -1165,6 +1211,7 @@ export class Application implements ScopeApplication, Services {
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
+            notification: () => ({ extend: (name, factory) => void this.#notificationChannels.set(name, factory) }),
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
             storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
             queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),

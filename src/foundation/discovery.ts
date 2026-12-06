@@ -24,6 +24,8 @@ export interface DiscoveryOptions {
     inputs?: string | false
     /** Mailables: named by their export in messages, and checked for duplicate names. */
     mail?: string | false
+    /** Notifications: named by their export when they have no name, and checked for duplicate names. */
+    notifications?: string | false
     /** The schedule: a file, not a folder. */
     schedule?: string | false
 }
@@ -43,6 +45,7 @@ export const defaultDiscovery: Readonly<Required<DiscoveryOptions>> = Object.fre
     handlers: 'app/http/handlers',
     inputs: 'app/http/inputs',
     mail: 'app/mail',
+    notifications: 'app/notifications',
     schedule: 'app/console/schedule.ts',
 })
 

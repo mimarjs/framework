@@ -202,3 +202,13 @@ ${stub.mail === null ? '' : `    name: '${stub.mail}',\n`}    subject: '${stub.s
 })
 `
 }
+
+export function notificationStub(stub: { readonly name: string; readonly notification: string | null; readonly queued: boolean }): string {
+    return `import { defineNotification } from 'mimarjs/notification'
+
+export const ${stub.name} = defineNotification({
+${stub.notification === null ? '' : `    name: '${stub.notification}',\n`}    via: ['database'],
+    database: (_recipient, data: { message: string }) => ({ message: data.message }),
+${stub.queued ? '    queue: true,\n' : ''}})
+`
+}

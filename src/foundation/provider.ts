@@ -7,6 +7,7 @@ import { MimarError } from '../errors/index.ts'
 import type { MiddlewareConfig } from '../http/index.ts'
 import type { LogChannelFactory } from '../log/index.ts'
 import type { MailTransportFactory } from '../mail/index.ts'
+import type { NotificationChannelFactory } from '../notification/index.ts'
 import type { QueueDriverFactory } from '../queue/index.ts'
 import type { Routing } from '../routing/index.ts'
 import type { SessionStoreFactory } from '../session/index.ts'
@@ -50,6 +51,8 @@ export interface Registrar {
     session(): Drivers<SessionStoreFactory>
     /** Mail transports by name: `app.mail().extend('postmark', (context) => new PostmarkTransport(…))`. */
     mail(): Drivers<MailTransportFactory>
+    /** Notification channels by name: `app.notification().extend('sms', () => smsChannel)`. */
+    notification(): Drivers<NotificationChannelFactory>
     /** Cache stores by name: `app.cache().extend('dynamo', (context) => new DynamoCacheStore(…))`. */
     cache(): Drivers<CacheStoreFactory>
     /** Queue drivers by name: `app.queue().extend('rabbitmq', (context) => new RabbitQueueDriver(…))`. */

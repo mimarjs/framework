@@ -176,6 +176,12 @@ describe('make:*', () => {
         ;(await instance.command('make:mail OrderShipped'))
             .assertOutputContains('Created app/mail/order-shipped.ts')
             .assertOutputContains('Send it: await mail.to(user).send(OrderShipped.with({ name: user.name, url }))')
+        ;(await instance.command('make:notification InvoicePaid'))
+            .assertOutputContains('Created app/notifications/invoice-paid.ts')
+            .assertOutputContains("Send it: await notify(user, InvoicePaid.with({ message: 'Hello' }))")
+        ;(await instance.command('make:notification invoices/paid --name=invoices!'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('"invoices!" cannot name a notification.')
         await instance.app.close()
     })
 
@@ -321,6 +327,8 @@ describe('make:*', () => {
         await run('make:job publish-post --name=posts.publish')
         await run('make:mail order-shipped')
         await run('make:mail invoices/paid --name=invoices.paid')
+        await run('make:notification invoice-paid --queued')
+        await run('make:notification orders/shipped --name=orders.shipped')
         await run('make:test posts')
         await run('make:test money --unit')
         await run('make:model blog-post --migration')
@@ -374,6 +382,7 @@ describe('make:*', () => {
             'app/jobs',
             'app/listeners',
             'app/models',
+            'app/notifications',
             'app/policies',
             'app/providers/billing-service-provider.ts',
             'tests/feature',
