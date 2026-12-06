@@ -127,6 +127,24 @@ export interface Subscriber {
      * succeeded; null once it was told.
      */
     pending: string[] | null
+    /**
+     * On a presence channel scaled through Redis, the keys of the members it knows of once it was told the subscription
+     * succeeded: those the list named, then each join and leave it heard of since. Null otherwise.
+     */
+    known: Set<string> | null
+}
+
+/**
+ * Whether a subscriber hears of a presence member joining or leaving: not when it already knows, as when another
+ * process announces a member its list named, or a leave from before the list was made. Notes what it hears.
+ */
+function news(subscriber: Subscriber, change: { readonly added: boolean; readonly key: string }): boolean {
+    const known = subscriber.known
+    if (known === null) return true
+    if (change.added === known.has(change.key)) return false
+    if (change.added) known.add(change.key)
+    else known.delete(change.key)
+    return true
 }
 
 /** What pusher_internal:subscription_succeeded carries on a presence channel. */
@@ -175,7 +193,7 @@ export class Channel {
         pending: boolean,
     ): { subscriber: Subscriber; joins: boolean } {
         this.unsubscribe(connection.socketId)
-        const subscriber: Subscriber = { connection, member, channelData, pending: pending ? [] : null }
+        const subscriber: Subscriber = { connection, member, channelData, pending: pending ? [] : null, known: null }
         this.subscribers.set(connection.socketId, subscriber)
         if (this.kind !== 'presence') return { subscriber, joins: false }
         const key = member?.key ?? null
@@ -213,13 +231,18 @@ export class Channel {
         return subscriber.member
     }
 
-    /** Sends a message to every subscriber but `except`, and says how many received it. */
+    /**
+     * Sends a message to every subscriber but `except`, and says how many received it. A presence member's join or
+     * leave skips the subscribers that already know of it.
+     */
     broadcast(text: string, except: string | null): number {
+        const change = this.kind === 'presence' ? memberChange(text) : null
         let recipients = 0
         for (const [socket, subscriber] of this.subscribers) {
             if (socket === except) continue
-            if (subscriber.pending === null) subscriber.connection.send(text)
-            else subscriber.pending.push(text)
+            if (subscriber.pending !== null) subscriber.pending.push(text)
+            else if (change === null || news(subscriber, change)) subscriber.connection.send(text)
+            else continue
             recipients++
         }
         return recipients
@@ -227,21 +250,18 @@ export class Channel {
 
     /**
      * Sends a subscriber the messages held back for it, and stops holding them back. On a presence channel, `members` are
-     * those its subscription_succeeded listed: a join or leave held back that the list already shows is left out, so
-     * each member is announced once. Another process may announce a member after the list was made with them in it.
+     * those its subscription_succeeded listed: from then on it hears only of the joins and leaves that change what it
+     * knows, so each member is announced once. Another process may announce a member after the list was made with them
+     * in it, and the announcement may arrive after the subscriber was told the list: the two come over different Redis
+     * connections.
      */
     release(subscriber: Subscriber, members: readonly Member[] = []): void {
         const pending = subscriber.pending ?? []
         subscriber.pending = null
-        const present = new Set(members.map((member) => member.key))
+        if (this.kind === 'presence') subscriber.known = new Set(members.flatMap((member) => (member.key === null ? [] : [member.key])))
         for (const text of pending) {
-            const change = this.kind === 'presence' ? memberChange(text) : null
-            if (change !== null) {
-                if (change.added === present.has(change.key)) continue
-                if (change.added) present.add(change.key)
-                else present.delete(change.key)
-            }
-            subscriber.connection.send(text)
+            const change = subscriber.known === null ? null : memberChange(text)
+            if (change === null || news(subscriber, change)) subscriber.connection.send(text)
         }
     }
 

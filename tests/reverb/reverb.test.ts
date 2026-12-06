@@ -446,9 +446,9 @@ describe('private, presence and cache channels, and client events', () => {
         })
     })
 
-    test('a subscriber held back while its subscription is recorded hears of each member once, as its list left them', () => {
+    test('a subscriber scaled through Redis hears of each member once, as its list left them, while held back and after', () => {
         // Scaled through Redis, another process may announce a join that the subscriber's member list already shows, or a
-        // leave from before the list was made.
+        // leave from before the list was made, while the subscription is being recorded or after it was told the list.
         const sent: string[] = []
         const socket = { readyState: wsOpen, send: (text: string) => sent.push(text) } as unknown as WsSocket
         const connection = new Connection(new ReverbApp(app(), () => {}), '1.1', socket, 0)
@@ -463,8 +463,10 @@ describe('private, presence and cache channels, and client events', () => {
 
         channel.release(subscriber, [{ id: 1, key: '1', info: null }, { id: 4, key: '4', info: null }, grace])
         assert.deepEqual(sent, [news, removed(1), added(1)])
-        channel.broadcast(added(5), null)
-        assert.equal(sent.at(-1), added(5), 'sent at once after')
+        assert.equal(channel.broadcast(added('4'), null), 0, 'already in its list')
+        assert.equal(channel.broadcast(removed(2), null), 0, 'never in its list')
+        for (const text of [added(5), added(5), news, removed(5), removed(5)]) channel.broadcast(text, null)
+        assert.deepEqual(sent.slice(3), [added(5), news, removed(5)], 'sent at once after, each change once')
     })
 })
 
