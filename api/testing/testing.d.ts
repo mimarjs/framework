@@ -101,6 +101,11 @@ export declare class TestApplication {
     command(command: string | CommandDefinition<any, any>, args?: readonly string[], options?: {
         answers?: Readonly<Record<string, unknown>>;
     }): Promise<CommandResult>;
+    /**
+     * Runs the scheduled tasks due at `at` (default the clock's now) and gives the names of those that ran:
+     * `await app.runSchedule('2026-12-25T08:00:00+01:00')`.
+     */
+    runSchedule(at?: string | Temporal.Instant | Temporal.ZonedDateTime): Promise<string[]>;
     /** Moves the application's clock forward (or back). */
     travel(duration: DurationInput): void;
     travelTo(instant: Temporal.Instant): void;

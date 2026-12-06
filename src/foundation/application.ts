@@ -57,6 +57,7 @@ import {
     type WorkerResult,
 } from '../queue/index.ts'
 import { RedisManager } from '../redis/index.ts'
+import { isSchedule, type ScheduleDefinition, Scheduler } from '../schedule/index.ts'
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
@@ -661,6 +662,18 @@ export class Application implements ScopeApplication, Services {
             { internal: true },
         )
         container.singleton(EventDispatcher, (app) => app.resolve(EventManager), { internal: true })
+        container.singleton(
+            Scheduler,
+            (app) =>
+                new Scheduler({
+                    app: this,
+                    console: () => this.console,
+                    cache: () => this.#stateCache(),
+                    basePath: this.basePath,
+                    jobRegistered: (job) => app.resolve(QueueManager).jobs().includes(job),
+                }),
+            { internal: true },
+        )
         // The session guard: chosen by the application alone, before any provider registers, so the web group knows
         // whether to read the signed-in user.
         const authRegistry = new AuthRegistry()
@@ -746,13 +759,24 @@ export class Application implements ScopeApplication, Services {
 
         // 4. Discovery
         const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
-        for (const key of ['commands', 'jobs', 'events', 'listeners', 'workflows', 'features', 'seeders', 'factories'] as const) {
+        for (const key of [
+            'commands',
+            'jobs',
+            'events',
+            'listeners',
+            'workflows',
+            'features',
+            'seeders',
+            'factories',
+            'schedule',
+        ] as const) {
             const folder = this.#setup.discovery[key]
             if (folder === false) continue
             try {
                 discovered.push(...(await this.#discover(folder)))
             } catch (error) {
-                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+                const where = folder.endsWith('.ts') ? folder : `A file in ${folder}/`
+                problem('E_DISCOVERY_FAILED', `${where} could not be loaded: ${(error as Error).message}`)
             }
         }
         // Inputs: every input a handler can validate says who may send it. One without .authorize(...) cannot be validated,
@@ -852,6 +876,7 @@ export class Application implements ScopeApplication, Services {
         const commandSources = new Map<string, string>()
         const jobSources = new Map<string, string>()
         const listeners: { value: AnyListener; source: string }[] = []
+        const schedules: { value: ScheduleDefinition; source: string }[] = []
         const registerJob = (value: AnyJob, source: string) => {
             if (this.resolve(QueueManager).register(value) !== null) {
                 problem('E_DUPLICATE_JOB', `Two jobs are named "${value.name}":\n  ${jobSources.get(value.name)}\n  ${source}`)
@@ -894,6 +919,8 @@ export class Application implements ScopeApplication, Services {
                 else this.#discovered.push(`event ${value.name} (${source})`)
             } else if (isListener(value)) {
                 listeners.push({ value, source })
+            } else if (isSchedule(value)) {
+                schedules.push({ value, source })
             }
         }
         // Listeners after every event, so that each finds its event whatever the order the files were found in.
@@ -908,6 +935,12 @@ export class Application implements ScopeApplication, Services {
         }
         this.#seeders = Object.freeze(seeders.map((seeder) => seeder.value))
         this.#console = new ConsoleKernel(this, commands, frameworkVersion())
+        // The schedule after the commands and jobs it runs. Its callback runs in a scope, so it can read configuration.
+        if (schedules.length > 0) {
+            const scheduler = this.resolve(Scheduler)
+            for (const found of this.scope(() => scheduler.load(schedules), 'boot')) problem(found.code, found.problem)
+            for (const task of scheduler.tasks()) this.#discovered.push(`scheduled task ${task.name} (${task.source})`)
+        }
 
         // 5. The application's setup callbacks: they run after every provider, so they have the last word
         const run = <T>(callbacks: readonly Callback<T>[], subject: T, method: string) => {
@@ -1282,6 +1315,31 @@ export class Application implements ScopeApplication, Services {
         await server.stop()
         await this.#ticker.stop()
         this.#ticker = null
+    }
+
+    /**
+     * Runs the scheduled tasks due at `at` (default now), as `schedule:run` would at that minute, and gives the names
+     * of those that ran or failed: `await app.runSchedule('2026-12-25T08:00:00+01:00')`. Tasks that repeat within the
+     * minute run once, if `at` falls on their second. A failure is reported, not thrown.
+     */
+    async runSchedule(at?: string | Temporal.Instant | Temporal.ZonedDateTime): Promise<string[]> {
+        await this.boot()
+        let instant: Temporal.Instant
+        if (at === undefined) instant = this.#clock.now()
+        else if (at instanceof Temporal.ZonedDateTime) instant = at.toInstant()
+        else if (at instanceof Temporal.Instant) instant = at
+        else {
+            try {
+                instant = Temporal.Instant.from(at)
+            } catch {
+                throw new MimarError(
+                    'E_INVALID_DATE',
+                    `app.runSchedule() was given "${String(at)}", which is not an instant. Give one with its offset, such as '2026-12-25T08:00:00+01:00' or '2026-12-25T07:00:00Z'.`,
+                )
+            }
+        }
+        const outcomes = await this.resolve(Scheduler).runDue(instant)
+        return outcomes.filter((outcome) => outcome.status !== 'skipped').map((outcome) => outcome.name)
     }
 
     /**

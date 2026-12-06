@@ -24,6 +24,8 @@ export interface DiscoveryOptions {
     inputs?: string | false
     /** Mailables: named by their export in messages, and checked for duplicate names. */
     mail?: string | false
+    /** The schedule: a file, not a folder. */
+    schedule?: string | false
 }
 
 export const defaultDiscovery: Readonly<Required<DiscoveryOptions>> = Object.freeze({
@@ -41,6 +43,7 @@ export const defaultDiscovery: Readonly<Required<DiscoveryOptions>> = Object.fre
     handlers: 'app/http/handlers',
     inputs: 'app/http/inputs',
     mail: 'app/mail',
+    schedule: 'app/console/schedule.ts',
 })
 
 /** One export found by discovery, with where it came from. */
@@ -52,6 +55,7 @@ export interface Discovered {
 
 function files(directory: string): string[] {
     if (!existsSync(directory)) return []
+    if (statSync(directory).isFile()) return [directory]
     const found: string[] = []
     const visit = (current: string) => {
         for (const entry of readdirSync(current).sort()) {

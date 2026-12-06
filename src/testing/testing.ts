@@ -336,6 +336,14 @@ export class TestApplication {
         return this.app.command(command, args, options)
     }
 
+    /**
+     * Runs the scheduled tasks due at `at` (default the clock's now) and gives the names of those that ran:
+     * `await app.runSchedule('2026-12-25T08:00:00+01:00')`.
+     */
+    runSchedule(at?: string | Temporal.Instant | Temporal.ZonedDateTime): Promise<string[]> {
+        return this.app.runSchedule(at)
+    }
+
     /** Moves the application's clock forward (or back). */
     travel(duration: DurationInput): void {
         this.clock.travel(duration)

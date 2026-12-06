@@ -18,6 +18,8 @@ export interface DiscoveryOptions {
     inputs?: string | false;
     /** Mailables: named by their export in messages, and checked for duplicate names. */
     mail?: string | false;
+    /** The schedule: a file, not a folder. */
+    schedule?: string | false;
 }
 export declare const defaultDiscovery: Readonly<Required<DiscoveryOptions>>;
 /** One export found by discovery, with where it came from. */
