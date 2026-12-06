@@ -74,7 +74,7 @@
             "subpath": "./cache"
         },
         "storage": {
-            "layer": 2,
+            "layer": 4,
             "subpath": "./storage"
         },
         "http-client": {
@@ -350,6 +350,11 @@
             "from": "cache",
             "to": "redis",
             "why": "the redis store runs on the application's Redis connections"
+        },
+        {
+            "from": "storage",
+            "to": "http",
+            "why": "a disk answers requests for its files: responses with Range, downloads, signed URLs, and uploaded files it stores"
         },
         {
             "from": "auth",

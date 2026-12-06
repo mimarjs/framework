@@ -1,0 +1,47 @@
+// Path containment: every path a disk is given passes through here before any driver sees it. A path is relative to
+// the disk's root, written with forward slashes, and never leaves the root: `..`, absolute paths, drive letters,
+// backslashes, NUL and other control characters are refused rather than repaired.
+import { MimarError } from '../errors/index.ts'
+
+/** A path a disk refuses: it could leave the disk's root, or no disk can store it. */
+export class UnsafePathError extends MimarError {
+    constructor(path: string, reason: string) {
+        super('E_STORAGE_PATH', `The path ${JSON.stringify(path)} cannot be used on a disk: ${reason}.`)
+    }
+}
+
+/** The longest path, in UTF-8 bytes: S3's limit for a key. */
+const maxBytes = 1024
+
+function check(path: unknown, kind: 'file' | 'directory'): string {
+    if (typeof path !== 'string') throw new UnsafePathError(String(path), `a ${kind} path is text, not ${typeof path}`)
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
+    if (/[\u0000-\u001f\u007f]/.test(path)) throw new UnsafePathError(path, 'it contains a control character such as NUL or a line break')
+    if (path.includes('\\')) throw new UnsafePathError(path, 'it contains a backslash; separate folders with /')
+    if (path.startsWith('/')) throw new UnsafePathError(path, 'it starts with /, but paths are relative to the disk; leave the / out')
+    if (/^[a-z]:/i.test(path)) throw new UnsafePathError(path, 'it starts with a drive letter')
+    if (new TextEncoder().encode(path).byteLength > maxBytes) throw new UnsafePathError(path, `it is longer than ${maxBytes} bytes`)
+    const segments = path.split('/')
+    if (segments.includes('..')) throw new UnsafePathError(path, 'it contains a .. segment')
+    return segments.filter((segment) => segment !== '' && segment !== '.').join('/')
+}
+
+/** A file's path on a disk: `reports/2026.csv`. `.` segments and repeated slashes are dropped. */
+export function filePath(path: string): string {
+    const normalized = check(path, 'file')
+    if (normalized === '') throw new UnsafePathError(path, 'it names no file')
+    if (path.endsWith('/')) throw new UnsafePathError(path, 'it ends with /, which names a folder, not a file')
+    return normalized
+}
+
+/** A folder's path on a disk: `reports`, or `''` for the disk's root. */
+export function directoryPath(path: string): string {
+    return check(path, 'directory')
+}
+
+/** The path joined with a file name, both checked: `joinPath('avatars', 'a.png')`. */
+export function joinPath(directory: string, name: string): string {
+    const folder = directoryPath(directory)
+    if (name.includes('/')) throw new UnsafePathError(name, 'a file name cannot contain /')
+    return filePath(folder === '' ? name : `${folder}/${name}`)
+}

@@ -96,6 +96,27 @@ export interface CacheConfig {
     /** The Redis connection of the `redis` store. */
     redisConnection: string;
 }
+/** A disk: where files are kept. The driver reads its own settings from the rest. */
+export interface StorageDiskConfig {
+    /** `local`, `s3`, or one registered with `app.storage().extend()`. */
+    driver: string;
+    /** The folder (local, from the application root unless absolute) or the prefix in the bucket (s3). */
+    root?: string;
+    /** Where the disk's files can be read publicly, or null. */
+    url?: string | null;
+    /**
+     * A local disk's files over HTTP: `'public'` serves them to anyone at the path of `url`, `'signed'` only through
+     * temporary URLs, false never.
+     */
+    serve?: 'public' | 'signed' | false;
+    [option: string]: unknown;
+}
+export interface StorageConfig {
+    /** The disk `storage` uses (FILESYSTEM_DISK). */
+    default: string;
+    /** The disks by name: `local`, `public` and `s3` to start with. */
+    disks: Record<string, StorageDiskConfig>;
+}
 /** A queue connection: the driver that keeps its jobs, and where. */
 export interface QueueConnectionConfig {
     /** `sync`, `database`, `redis`, `sqs`, `null`, or one registered with `app.queue().extend()`. */
@@ -228,6 +249,7 @@ export interface Config {
     mail: MailConfig;
     database: DatabaseConfig;
     cache: CacheConfig;
+    storage: StorageConfig;
     redis: RedisConfig;
     queue: QueueConfig;
     vite: ViteConfig;

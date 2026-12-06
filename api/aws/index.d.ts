@@ -1,1 +1,1 @@
-export { type AwsCredentials, type AwsRequest, type AwsSigningOptions, amzDate, awsEncode, type SignedAwsRequest, signAwsRequest, signingKey, } from './signer.ts';
+export { type AwsCredentials, type AwsPresignOptions, type AwsRequest, type AwsSigningOptions, amzDate, presignAwsUrl, awsEncode, type SignedAwsRequest, signAwsRequest, signingKey, } from './signer.ts';

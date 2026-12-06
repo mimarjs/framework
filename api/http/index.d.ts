@@ -14,4 +14,4 @@ export { buildForm, parseForm } from './form.ts';
 export { type MaintenanceState, maintenance, readMaintenance, spoofMethod } from './maintenance.ts';
 export { type Attempt, type BucketState, CacheRateLimitStore, type Limit, MemoryRateLimitStore, RateLimiter, type RateLimitStore, } from '../cache/index.ts';
 export { rateLimit, ThrottleError, type ThrottleOptions, throttle } from './throttle.ts';
-export { imageSize, sniff, UploadedFile } from './uploads.ts';
+export { imageSize, type StoreUploadedFileOptions, sniff, UploadedFile, UploadedFileStore } from './uploads.ts';

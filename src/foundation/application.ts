@@ -31,8 +31,10 @@ import {
     spoofMethod,
     statusText,
     trustHosts,
+    UploadedFileStore,
 } from '../http/index.ts'
 import { HttpClientManager } from '../http-client/index.ts'
+import { type DiskDriverFactory, DiskUploadedFileStore, S3Disk, StorageManager } from '../storage/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
 import {
     checkAddress,
@@ -197,6 +199,7 @@ export class Application implements ScopeApplication, Services {
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
     readonly #mailTransports = new Map<string, MailTransportFactory>()
     readonly #cacheStores = new Map<string, CacheStoreFactory>()
+    readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
@@ -601,6 +604,19 @@ export class Application implements ScopeApplication, Services {
             { internal: true },
         )
         container.singleton(HttpClientManager, () => new HttpClientManager(), { internal: true })
+        container.singleton(
+            StorageManager,
+            () =>
+                new StorageManager({
+                    config: config.storage,
+                    basePath: this.basePath,
+                    clock: this.#clock,
+                    appUrl: config.app.url,
+                    drivers: this.#storageDrivers,
+                }),
+            { internal: true },
+        )
+        container.singleton(UploadedFileStore, (app) => new DiskUploadedFileStore(() => app.resolve(StorageManager)), { internal: true })
         container.singleton(
             DatabaseManager,
             () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
@@ -1041,6 +1057,24 @@ export class Application implements ScopeApplication, Services {
                 )
             }
         }
+        const disks = Object.keys(config.storage.disks).sort()
+        if (config.storage.disks[config.storage.default] === undefined) {
+            problem(
+                'E_UNKNOWN_DISK',
+                `FILESYSTEM_DISK is "${config.storage.default}", which is not a disk. Use one of: ${disks.join(', ')}, or add one in config/storage.ts.`,
+            )
+        }
+        for (const [name, disk] of Object.entries(config.storage.disks)) {
+            if (!StorageManager.knows(disk.driver, this.#storageDrivers)) {
+                problem(
+                    'E_UNKNOWN_DRIVER',
+                    `The ${name} disk uses the driver "${disk.driver}", which is not a storage driver. Use ${StorageManager.builtInDrivers.join(' or ')}, or register one with app.storage().extend().`,
+                )
+            } else if (disk.driver === 's3' && !this.#storageDrivers.has('s3') && name === config.storage.default) {
+                const message = S3Disk.problem(name, disk)
+                if (message !== null) problem('E_STORAGE_CONFIG', message)
+            }
+        }
         if (!CacheManager.knows(config.cache.store, this.#cacheStores)) {
             problem(
                 'E_UNKNOWN_DRIVER',
@@ -1114,6 +1148,7 @@ export class Application implements ScopeApplication, Services {
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
+            storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
             queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
@@ -1249,6 +1284,7 @@ export class Application implements ScopeApplication, Services {
             appUrl: config.app.url,
             health: this.#routing.healthRoute,
             publicDirectory: existsSync(publicDirectory) ? publicDirectory : null,
+            files: (request, path) => this.resolve(StorageManager).serve(request, path),
             log: this.resolve(LogManager),
         })
         return this.#http

@@ -69,6 +69,8 @@ jobs:
         env:
             # The sqs queue driver's conformance suite also runs against ElasticMQ, an SQS emulator.
             TEST_SQS_URL: http://127.0.0.1:59324
+            # The s3 disk driver's conformance suite also runs against S3Mock, an S3 emulator.
+            TEST_S3_URL: http://127.0.0.1:59090
         services:
             postgres:
                 image: postgres:17
@@ -94,6 +96,9 @@ jobs:
             elasticmq:
                 image: softwaremill/elasticmq-native
                 ports: ["59324:9324"]
+            s3mock:
+                image: adobe/s3mock
+                ports: ["59090:9090"]
         steps:
             - uses: actions/checkout@v5
             - uses: pnpm/action-setup@v4

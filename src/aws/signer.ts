@@ -168,3 +168,58 @@ export function signAwsRequest(request: AwsRequest, options: AwsSigningOptions):
     sent.authorization = `AWS4-HMAC-SHA256 Credential=${options.credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
     return { headers: sent, canonicalRequest, stringToSign, signature }
 }
+
+export interface AwsPresignOptions {
+    readonly region: string
+    readonly service: string
+    readonly credentials: AwsCredentials
+    /** When the URL is signed: its lifetime counts from here. */
+    readonly at: Temporal.Instant
+    /** How long the URL works, in seconds. S3 accepts at most 604800 (7 days). */
+    readonly expires: number
+    /** As for signAwsRequest. S3 signs the path as written. Default true. */
+    readonly normalizePath?: boolean
+}
+
+/**
+ * A URL that carries its own signature in the query (a presigned URL): anyone holding it can make this one request
+ * until it expires. Headers given are signed, and the request must send them. The body is not signed.
+ */
+export function presignAwsUrl(
+    request: { readonly method: string; readonly url: string; readonly headers?: Readonly<Record<string, string>> },
+    options: AwsPresignOptions,
+): string {
+    const { host, path, query } = split(request.url)
+    const stamp = amzDate(options.at)
+    const day = stamp.slice(0, 8)
+    const scope = `${day}/${options.region}/${options.service}/aws4_request`
+    const headers = new Map<string, string>([['host', host]])
+    for (const [name, value] of Object.entries(request.headers ?? {})) headers.set(name.toLowerCase(), value)
+    const names = [...headers.keys()].sort()
+    const signedHeaders = names.join(';')
+    const added: [string, string][] = [
+        ['X-Amz-Algorithm', 'AWS4-HMAC-SHA256'],
+        ['X-Amz-Credential', `${options.credentials.accessKeyId}/${scope}`],
+        ['X-Amz-Date', stamp],
+        ['X-Amz-Expires', String(options.expires)],
+        ['X-Amz-SignedHeaders', signedHeaders],
+    ]
+    const token = options.credentials.sessionToken
+    if (token !== undefined && token !== null && token !== '') added.push(['X-Amz-Security-Token', token])
+    const extra = added.map(([name, value]) => `${awsEncode(name)}=${awsEncode(value)}`).join('&')
+    const fullQuery = query === '' ? extra : `${query}&${extra}`
+    const canonicalRequest = [
+        request.method.toUpperCase(),
+        canonicalPath(path, options.normalizePath ?? true),
+        canonicalQuery(fullQuery),
+        names.map((name) => `${name}:${headers.get(name)!.trim().replace(/\s+/g, ' ')}\n`).join(''),
+        signedHeaders,
+        'UNSIGNED-PAYLOAD',
+    ].join('\n')
+    const stringToSign = ['AWS4-HMAC-SHA256', stamp, scope, sha256(canonicalRequest)].join('\n')
+    const signature = createHmac('sha256', signingKey(options.credentials.secretAccessKey, day, options.region, options.service))
+        .update(stringToSign)
+        .digest('hex')
+    const base = request.url.replace(/[?#].*$/, '')
+    return `${base}?${fullQuery}&X-Amz-Signature=${signature}`
+}
