@@ -1,17 +1,20 @@
 // Time. "Now" is read only through `now()`, which asks the current application's clock, so a test moves time for its
 // own application without touching any other. This module is the only place in the framework that touches `Date`.
 import { MimarError } from '../errors/index.ts'
-import { currentScope, scope } from '../scope/index.ts'
+import { currentScope, refuseOutsideStep, scope } from '../scope/index.ts'
 import { type Clock, type DurationInput, millisecondsToDuration, parseDurationMilliseconds } from '../support/index.ts'
 
 /** The current instant, from the application's clock. */
 export function now(): Temporal.Instant {
-    return scope('now()').app.clock.now()
+    const app = scope('now()').app
+    refuseOutsideStep('read the clock with now()', 'clock')
+    return app.clock.now()
 }
 
 /** Today's date in `timeZone`, or in the application's zone (APP_TIMEZONE). */
 export function today(timeZone?: string): Temporal.PlainDate {
     const app = scope('today()').app
+    refuseOutsideStep('read the clock with today()', 'clock')
     return app.clock
         .now()
         .toZonedDateTimeISO(timeZone ?? app.timeZone)

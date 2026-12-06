@@ -124,6 +124,15 @@ export interface FeatureConfig {
     /** The table of the `database` store, made by `feature.createTable()`. */
     table: string;
 }
+export interface WorkflowConfig {
+    /**
+     * The store workflow runs are kept in: `database` once the application names a database (outside tests), else
+     * `memory`; or one registered with `app.workflow().extend()`.
+     */
+    store: string;
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null;
+}
 /** A broadcast connection: `driver`, and the driver's own settings. */
 export interface BroadcastConnectionConfig {
     /** `reverb`, `pusher`, `log`, `null`, or a driver registered with `app.broadcast().extend()`. */
@@ -359,6 +368,7 @@ export interface Config {
     database: DatabaseConfig;
     cache: CacheConfig;
     feature: FeatureConfig;
+    workflow: WorkflowConfig;
     storage: StorageConfig;
     redis: RedisConfig;
     queue: QueueConfig;

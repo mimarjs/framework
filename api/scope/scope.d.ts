@@ -92,6 +92,29 @@ export interface ScopeSlot<T> {
     entry(value: T): [symbol, unknown];
 }
 export declare function scopeSlot<T>(name: string): ScopeSlot<T>;
+/**
+ * A workflow's handler as the engine replays it. Its code outside steps runs again on every advance, so framework I/O
+ * there refuses to run: the engine sets `step` only while a step's function runs.
+ */
+export interface WorkflowReplay {
+    /** The workflow's name, for the error. */
+    readonly workflow: string;
+    /** The step whose function runs, where I/O belongs; null in the workflow's own code. */
+    readonly step: string | null;
+}
+/** The workflow replay the current code is part of, set by the workflow engine. */
+export declare const workflowReplaySlot: ScopeSlot<WorkflowReplay>;
+/** What a refused call did: I/O, reading the clock, or making a random value. */
+export type ReplayRefusal = 'io' | 'clock' | 'random';
+/** Thrown when a workflow's code outside a step does what only a step may do. */
+export declare class WorkflowOutsideStepError extends MimarError {
+    constructor(workflow: string, did: string, kind?: ReplayRefusal);
+}
+/**
+ * Throws when the current code is a workflow's code outside a step: `did` completes the sentence, such as
+ * `ran a database query`. Framework helpers that do I/O, read the clock or make random values call it first.
+ */
+export declare function refuseOutsideStep(did: string, kind?: ReplayRefusal): void;
 /** The application of the current scope. */
 export declare function currentApplication(helper?: string): ScopeApplication;
 /**

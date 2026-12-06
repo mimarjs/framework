@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import diagnostics from 'node:diagnostics_channel'
 import { setTimeout as wait } from 'node:timers/promises'
 import { MimarError } from '../errors/index.ts'
-import { currentScope, defer } from '../scope/index.ts'
+import { currentScope, defer, refuseOutsideStep } from '../scope/index.ts'
 import { type Clock, type DurationInput, decodePlainData, encodePlainData, NotPlainDataError } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import type { CacheStore } from './store.ts'
@@ -73,8 +73,12 @@ function ttlOf(ttl: DurationInput): number {
     return milliseconds(ttl)
 }
 
+/** The operations that only read; the others write, which a workflow's code outside a step may not do. */
+const reads: readonly string[] = ['get', 'many']
+
 /** Runs `work`, traced on `mimar:cache.operation` when something listens. */
 function traced<T>(event: CacheOperationEvent, work: () => Promise<T>): Promise<T> {
+    if (!reads.includes(event.operation)) refuseOutsideStep('wrote to the cache')
     return cacheOperationChannel.hasSubscribers ? cacheOperationChannel.tracePromise(work, event) : work()
 }
 

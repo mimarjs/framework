@@ -2,7 +2,7 @@
 // them. Every modifier returns a new client, so a configured client is a template that requests start from.
 import diagnostics from 'node:diagnostics_channel'
 import { MimarError } from '../errors/index.ts'
-import { type Scope, scope } from '../scope/index.ts'
+import { refuseOutsideStep, type Scope, scope } from '../scope/index.ts'
 import { type DurationInput, parseSizeBytes, type SizeInput } from '../support/index.ts'
 import { sleep } from '../task/index.ts'
 import { clockIsFrozen, milliseconds } from '../time/index.ts'
@@ -274,6 +274,7 @@ export class HttpClient {
     // Mistakes in the call (a bad URL, two bodies, no scope) are thrown here, at the call; failures of the request reject.
     #send(method: string, url: string, options: HttpRequestOptions): Promise<HttpResponse> {
         const current = scope(`http.${method.toLowerCase()}()`)
+        refuseOutsideStep('sent an HTTP request')
         const manager = current.app.resolve(HttpClientManager)
         const target = this.#url(url)
         if (options.query !== undefined) appendParameters(target.searchParams, options.query)

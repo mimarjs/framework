@@ -133,6 +133,16 @@ export interface FeatureConfig {
     table: string
 }
 
+export interface WorkflowConfig {
+    /**
+     * The store workflow runs are kept in: `database` once the application names a database (outside tests), else
+     * `memory`; or one registered with `app.workflow().extend()`.
+     */
+    store: string
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null
+}
+
 /** A broadcast connection: `driver`, and the driver's own settings. */
 export interface BroadcastConnectionConfig {
     /** `reverb`, `pusher`, `log`, `null`, or a driver registered with `app.broadcast().extend()`. */
@@ -370,6 +380,7 @@ export interface Config {
     database: DatabaseConfig
     cache: CacheConfig
     feature: FeatureConfig
+    workflow: WorkflowConfig
     storage: StorageConfig
     redis: RedisConfig
     queue: QueueConfig
@@ -610,6 +621,16 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             ),
             connection: env.string('DB_FEATURE_CONNECTION') ?? null,
             table: env.string('DB_FEATURE_TABLE', 'features'),
+        },
+        workflow: {
+            // Runs go to the database once the application names one, and stay in memory before that and in tests.
+            store: env.string(
+                'WORKFLOW_STORE',
+                environment !== 'testing' && (env.has('DATABASE_URL') || env.has('DB_CONNECTION') || env.has('DB_DATABASE'))
+                    ? 'database'
+                    : 'memory',
+            ),
+            connection: env.string('DB_WORKFLOW_CONNECTION') ?? null,
         },
         storage: {
             default: env.string('FILESYSTEM_DISK', 'local'),

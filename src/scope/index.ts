@@ -9,6 +9,8 @@ export {
     type OpenScopeOptions,
     OutsideScopeError,
     openScope,
+    refuseOutsideStep,
+    type ReplayRefusal,
     report,
     requestUrlSlot,
     runInScope,
@@ -23,4 +25,7 @@ export {
     type UserRef,
     userSlot,
     withChildScope,
+    WorkflowOutsideStepError,
+    type WorkflowReplay,
+    workflowReplaySlot,
 } from './scope.ts'
