@@ -171,6 +171,11 @@ export interface TestSetup extends TestOverrides {
      * build nor the development server.
      */
     withoutVite?: boolean;
+    /**
+     * Makes every test's outgoing request fail unless an `http.fake()` route answers it, so no test reaches the network
+     * by accident.
+     */
+    preventStrayRequests?: boolean;
     /** Another runner's `test` function (Vitest), instead of node:test. */
     runner?: (name: string, fn: () => Promise<void>) => unknown;
     /** With `runner`: its hook that runs once after the tests (Vitest's `afterAll`), which closes the test database. */

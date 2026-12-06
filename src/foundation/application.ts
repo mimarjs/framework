@@ -32,6 +32,7 @@ import {
     statusText,
     trustHosts,
 } from '../http/index.ts'
+import { HttpClientManager } from '../http-client/index.ts'
 import { type LogChannelFactory, LogManager, serializeError } from '../log/index.ts'
 import {
     checkAddress,
@@ -599,6 +600,7 @@ export class Application implements ScopeApplication, Services {
                 }),
             { internal: true },
         )
+        container.singleton(HttpClientManager, () => new HttpClientManager(), { internal: true })
         container.singleton(
             DatabaseManager,
             () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
