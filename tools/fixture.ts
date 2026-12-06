@@ -1,7 +1,14 @@
-// Builds a throwaway copy of the repository layout for the tools' own tests.
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+// Builds a throwaway copy of the repository layout for the tools' own tests, removed when the tests end.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { after } from 'node:test'
+
+const roots: string[] = []
+
+after(() => {
+    for (const root of roots) rmSync(root, { recursive: true, force: true })
+})
 
 export const layers = {
     layers: ['support', 'core', 'infrastructure', 'domain plumbing', 'http', 'composed', 'foundation'],
@@ -47,6 +54,7 @@ export function exportsMap(): Record<string, unknown> {
 /** A repository with every module of `layers` present and valid, plus `files` written over it. */
 export function makeRepository(files: Record<string, string> = {}, manifest: Record<string, unknown> = {}): string {
     const root = mkdtempSync(join(tmpdir(), 'mimar-tools-'))
+    roots.push(root)
     const all: Record<string, string> = {
         'tools/layers.json': JSON.stringify(layers),
         'package.json': JSON.stringify({ name: 'mimarjs', exports: exportsMap(), ...manifest }),

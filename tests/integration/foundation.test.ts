@@ -266,8 +266,9 @@ describe('discovery and commands', () => {
         rmSync(folder, { recursive: true, force: true })
     })
 
-    test('key:generate writes the key into .env, asking first in production', async () => {
+    test('key:generate writes the key into .env, asking first in production', async (t) => {
         const folder = mkdtempSync(join(tmpdir(), 'mimar-key-'))
+        t.after(() => rmSync(folder, { recursive: true, force: true }))
         writeFileSync(join(folder, '.env'), 'APP_NAME=Shop\nAPP_KEY=\n')
         const app = await Application.configure({ basePath: folder }).create().fresh({ env }).boot()
         ;(await app.command('key:generate')).assertSuccessful()

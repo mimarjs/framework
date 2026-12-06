@@ -1,9 +1,9 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the tests are about ${NAME} references in .env files
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { createEnv, interpolate, resolveEnvironment } from '../../src/env/env.ts'
 
 describe('readers', () => {
@@ -118,8 +118,15 @@ describe('interpolation', () => {
 })
 
 describe('sources', () => {
+    const folders: string[] = []
+
+    after(() => {
+        for (const directory of folders) rmSync(directory, { recursive: true, force: true })
+    })
+
     function folder(files: Record<string, string>) {
         const directory = mkdtempSync(join(tmpdir(), 'mimar-env-'))
+        folders.push(directory)
         for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text)
         return directory
     }

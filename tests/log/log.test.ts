@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { createEnv } from '../../src/env/index.ts'
 import { frameworkConfig, type LogConfig } from '../../src/config/index.ts'
@@ -14,6 +14,19 @@ import { type LogChannel, type LogRecord, LogManager, log, logFields } from '../
 
 function logConfig(values: Record<string, string> = {}): LogConfig {
     return frameworkConfig(createEnv(values)).config.log
+}
+
+const folders: string[] = []
+
+after(() => {
+    for (const folder of folders) rmSync(folder, { recursive: true, force: true })
+})
+
+/** A new folder in the temporary directory, removed when the tests end. */
+function temporaryFolder(prefix: string): string {
+    const folder = mkdtempSync(join(tmpdir(), prefix))
+    folders.push(folder)
+    return folder
 }
 
 class Memory implements LogChannel {
@@ -31,7 +44,7 @@ function setup(values: Record<string, string> = {}) {
     clock.freeze(Temporal.Instant.from('2026-12-04T10:15:30.123Z'))
     const manager = new LogManager({
         config: logConfig({ LOG_CHANNEL: 'memory', ...values }),
-        basePath: mkdtempSync(join(tmpdir(), 'mimar-log-')),
+        basePath: temporaryFolder('mimar-log-'),
         clock,
         custom: new Map([['memory', () => memory]]),
         colors: false,
@@ -173,7 +186,7 @@ describe('log', () => {
     test('daily files rotate with the application clock and old ones are removed', async () => {
         const clock = new TestClock()
         clock.freeze(Temporal.Instant.from('2026-12-01T12:00:00Z'))
-        const basePath = mkdtempSync(join(tmpdir(), 'mimar-daily-'))
+        const basePath = temporaryFolder('mimar-daily-')
         const manager = new LogManager({ config: logConfig({ LOG_CHANNEL: 'daily', LOG_DAILY_DAYS: '2' }), basePath, clock, colors: false })
         manager.write('info', 'first day')
         clock.travel('1d')
@@ -189,7 +202,7 @@ describe('log', () => {
 
     test('no line is lost when the process dies right after writing', () => {
         // The script imports by file URL: on Windows an absolute path such as D:\… is not a module specifier.
-        const directory = mkdtempSync(join(tmpdir(), 'mimar-crash-'))
+        const directory = temporaryFolder('mimar-crash-')
         const script = join(directory, 'crash.ts')
         writeFileSync(
             script,

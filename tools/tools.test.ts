@@ -1,10 +1,10 @@
 // Tests of the repository checks themselves: each check must fail on the defect it exists to catch, with a message
 // that names the fix.
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { compareSnapshot, updateSnapshot } from './api-snapshot.ts'
 import { checkDocs, extractSamples } from './check-docs.ts'
 import { checkExports } from './check-exports.ts'
@@ -235,9 +235,15 @@ describe('api-snapshot', () => {
 
 describe('check-docs', () => {
     const root = join(import.meta.dirname, '..')
+    const folders: string[] = []
+
+    after(() => {
+        for (const directory of folders) rmSync(directory, { recursive: true, force: true })
+    })
 
     function docs(markdown: string) {
         const directory = mkdtempSync(join(tmpdir(), 'mimar-docs-'))
+        folders.push(directory)
         mkdirSync(join(directory, 'docs'))
         mkdirSync(join(directory, 'app'))
         writeFileSync(join(directory, 'docs', 'guide.md'), markdown)

@@ -1,7 +1,7 @@
 // A large file streams to a disk in constant memory: the local driver pipes it to a file, the s3 driver sends it one
 // part at a time. The size is MIMAR_STREAM_TEST_MB megabytes (default 512); memory must stay far below it.
 import assert from 'node:assert/strict'
-import { mkdtemp, stat } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -48,8 +48,9 @@ async function peakGrowth(disk: DiskDriver, path: string): Promise<number> {
     return peak
 }
 
-test(`a ${megabytes} MB stream goes to a local disk in constant memory`, async () => {
+test(`a ${megabytes} MB stream goes to a local disk in constant memory`, async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'mimar-stream-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
     const growth = await peakGrowth(new LocalDisk({ root }), 'large.bin')
     assert.equal((await stat(join(root, 'large.bin'))).size, size)
     assert.ok(growth < budget, `memory grew by ${Math.round(growth / 1024 / 1024)} MB`)

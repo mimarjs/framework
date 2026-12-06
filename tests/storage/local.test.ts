@@ -1,19 +1,22 @@
 // The local driver's own guarantees: symbolic links cannot lead a read, a write, a copy, a listing or a delete outside
 // the root; writes are atomic; temporary files never show in a listing.
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { before, describe, test } from 'node:test'
+import { after, before, describe, test } from 'node:test'
 import { LocalDisk, UnsafePathError } from '../../src/storage/index.ts'
 
 const type = { contentType: 'text/plain' }
+let base = ''
 let root = ''
 let outside = ''
 let disk: LocalDisk
 
+after(() => rm(base, { recursive: true, force: true }))
+
 before(async () => {
-    const base = await mkdtemp(join(tmpdir(), 'mimar-local-'))
+    base = await mkdtemp(join(tmpdir(), 'mimar-local-'))
     root = join(base, 'disk')
     outside = join(base, 'outside')
     await mkdir(root)
