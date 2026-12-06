@@ -3,6 +3,7 @@
 import { createReadStream } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
 import type { Readable } from 'node:stream'
+import { scope } from '../scope/index.ts'
 
 interface Signature {
     readonly type: string
@@ -77,6 +78,18 @@ export function imageSize(bytes: Uint8Array): { width: number; height: number } 
     return null
 }
 
+/** Options of `file.store()` and `file.storeAs()`. */
+export interface StoreUploadedFileOptions {
+    /** The disk: `public`, `s3`… Default: the default disk (FILESYSTEM_DISK). */
+    readonly disk?: string
+}
+
+/** Puts uploaded files on a disk, for `file.store()`. The storage module provides it. */
+export abstract class UploadedFileStore {
+    /** Stores `file` as `name` in `directory` on `disk` (null for the default one); gives the path. */
+    abstract store(file: UploadedFile, directory: string, name: string, disk: string | null): Promise<string>
+}
+
 /** A file from a multipart request, already on disk in a temporary folder that is removed after the response. */
 export class UploadedFile {
     /** The client's name for the file. Untrusted: shown to people, never used for a path. */
@@ -119,6 +132,21 @@ export class UploadedFile {
 
     bytes(): Promise<Uint8Array> {
         return readFile(this.path)
+    }
+
+    /**
+     * Stores the file on a disk under a new random name, with the extension of its detected type, and gives its path:
+     * `await avatar.store('avatars', { disk: 'public' })`.
+     */
+    store(directory: string, options: StoreUploadedFileOptions = {}): Promise<string> {
+        return this.storeAs(directory, `${crypto.randomUUID()}.${this.extension}`, options)
+    }
+
+    /** Stores the file on a disk as `name` in `directory`, and gives its path. Choose the name yourself, never from `name`. */
+    storeAs(directory: string, name: string, options: StoreUploadedFileOptions = {}): Promise<string> {
+        return scope('file.store()')
+            .app.resolve(UploadedFileStore)
+            .store(this, directory, name, options.disk ?? null)
     }
 
     toJSON(): Record<string, unknown> {

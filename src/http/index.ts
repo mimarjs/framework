@@ -84,4 +84,4 @@ export {
     type RateLimitStore,
 } from '../cache/index.ts'
 export { rateLimit, ThrottleError, type ThrottleOptions, throttle } from './throttle.ts'
-export { imageSize, sniff, UploadedFile } from './uploads.ts'
+export { imageSize, type StoreUploadedFileOptions, sniff, UploadedFile, UploadedFileStore } from './uploads.ts'

@@ -10,6 +10,7 @@ import type { MailTransportFactory } from '../mail/index.ts'
 import type { QueueDriverFactory } from '../queue/index.ts'
 import type { Routing } from '../routing/index.ts'
 import type { SessionStoreFactory } from '../session/index.ts'
+import type { DiskDriverFactory } from '../storage/index.ts'
 import type { HeadData } from '../view/index.ts'
 import type { Draft, Frozen, Key } from '../support/index.ts'
 import type { Exceptions } from './exceptions.ts'
@@ -53,6 +54,8 @@ export interface Registrar {
     cache(): Drivers<CacheStoreFactory>
     /** Queue drivers by name: `app.queue().extend('rabbitmq', (context) => new RabbitQueueDriver(…))`. */
     queue(): Drivers<QueueDriverFactory>
+    /** Storage drivers by name: `app.storage().extend('dropbox', (context) => new DropboxDisk(context.config))`. */
+    storage(): Drivers<DiskDriverFactory>
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): { defaults(data: HeadData): void }
     /**

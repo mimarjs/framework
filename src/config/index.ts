@@ -24,4 +24,6 @@ export {
     type SessionConfig,
     type SslMode,
     sslModes,
+    type StorageConfig,
+    type StorageDiskConfig,
 } from './sections.ts'

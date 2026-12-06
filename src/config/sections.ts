@@ -106,6 +106,29 @@ export interface CacheConfig {
     redisConnection: string
 }
 
+/** A disk: where files are kept. The driver reads its own settings from the rest. */
+export interface StorageDiskConfig {
+    /** `local`, `s3`, or one registered with `app.storage().extend()`. */
+    driver: string
+    /** The folder (local, from the application root unless absolute) or the prefix in the bucket (s3). */
+    root?: string
+    /** Where the disk's files can be read publicly, or null. */
+    url?: string | null
+    /**
+     * A local disk's files over HTTP: `'public'` serves them to anyone at the path of `url`, `'signed'` only through
+     * temporary URLs, false never.
+     */
+    serve?: 'public' | 'signed' | false
+    [option: string]: unknown
+}
+
+export interface StorageConfig {
+    /** The disk `storage` uses (FILESYSTEM_DISK). */
+    default: string
+    /** The disks by name: `local`, `public` and `s3` to start with. */
+    disks: Record<string, StorageDiskConfig>
+}
+
 /** A queue connection: the driver that keeps its jobs, and where. */
 export interface QueueConnectionConfig {
     /** `sync`, `database`, `redis`, `sqs`, `null`, or one registered with `app.queue().extend()`. */
@@ -242,6 +265,7 @@ export interface Config {
     mail: MailConfig
     database: DatabaseConfig
     cache: CacheConfig
+    storage: StorageConfig
     redis: RedisConfig
     queue: QueueConfig
     vite: ViteConfig
@@ -373,6 +397,25 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             connection: env.string('CACHE_CONNECTION') ?? null,
             table: env.string('CACHE_TABLE', 'cache'),
             redisConnection: 'cache',
+        },
+        storage: {
+            default: env.string('FILESYSTEM_DISK', 'local'),
+            disks: {
+                local: { driver: 'local', root: 'storage/app/private', serve: 'signed' },
+                public: { driver: 'local', root: 'storage/app/public', url: `${url.replace(/\/+$/, '')}/storage`, serve: 'public' },
+                s3: {
+                    driver: 's3',
+                    key: env.string('AWS_ACCESS_KEY_ID') || null,
+                    secret: env.string('AWS_SECRET_ACCESS_KEY') || null,
+                    token: env.string('AWS_SESSION_TOKEN') || null,
+                    region: env.string('AWS_DEFAULT_REGION', 'us-east-1'),
+                    bucket: env.string('AWS_BUCKET') || null,
+                    url: env.string('AWS_URL') || null,
+                    endpoint: env.string('AWS_ENDPOINT') || null,
+                    usePathStyleEndpoint: env.boolean('AWS_USE_PATH_STYLE_ENDPOINT', false),
+                    serve: false,
+                },
+            },
         },
         queue: {
             // Jobs go to the database once the application names one, and run inline before that and in tests.

@@ -44,3 +44,23 @@ export declare function signingKey(secretAccessKey: string, day: string, region:
  * Its result also holds the canonical request and the string to sign, for messages and tests.
  */
 export declare function signAwsRequest(request: AwsRequest, options: AwsSigningOptions): SignedAwsRequest;
+export interface AwsPresignOptions {
+    readonly region: string;
+    readonly service: string;
+    readonly credentials: AwsCredentials;
+    /** When the URL is signed: its lifetime counts from here. */
+    readonly at: Temporal.Instant;
+    /** How long the URL works, in seconds. S3 accepts at most 604800 (7 days). */
+    readonly expires: number;
+    /** As for signAwsRequest. S3 signs the path as written. Default true. */
+    readonly normalizePath?: boolean;
+}
+/**
+ * A URL that carries its own signature in the query (a presigned URL): anyone holding it can make this one request
+ * until it expires. Headers given are signed, and the request must send them. The body is not signed.
+ */
+export declare function presignAwsUrl(request: {
+    readonly method: string;
+    readonly url: string;
+    readonly headers?: Readonly<Record<string, string>>;
+}, options: AwsPresignOptions): string;

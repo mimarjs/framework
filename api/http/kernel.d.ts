@@ -52,6 +52,8 @@ export interface KernelOptions {
     } | null;
     /** Serves files from this folder when no route matches a GET or HEAD (the `public/` folder). */
     publicDirectory?: string | null;
+    /** Answers a GET or HEAD no route or public file matched, or gives null: the files of storage disks. */
+    files?: ((request: HttpRequest, path: string) => Promise<HttpResponse | null>) | null;
     log?: LogManager | null;
 }
 /** Publishes start, end and error events for every request: `mimar:http.request`. */

@@ -66,6 +66,8 @@ export interface KernelOptions {
     health?: { path: string; checks: readonly HealthCheck[] } | null
     /** Serves files from this folder when no route matches a GET or HEAD (the `public/` folder). */
     publicDirectory?: string | null
+    /** Answers a GET or HEAD no route or public file matched, or gives null: the files of storage disks. */
+    files?: ((request: HttpRequest, path: string) => Promise<HttpResponse | null>) | null
     log?: LogManager | null
 }
 
@@ -344,6 +346,8 @@ export class HttpKernel {
         if (request.method === 'GET' || request.method === 'HEAD') {
             const asset = this.#publicFile(path)
             if (asset !== null) return file(asset).header('cache-control', 'public, max-age=3600')
+            const served = (await this.#options.files?.(request, path)) ?? null
+            if (served !== null) return served
         }
         const fallback = matcher.fallback()
         if (fallback !== null) {
