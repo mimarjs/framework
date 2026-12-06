@@ -220,12 +220,18 @@ export class Scheduler {
         return Promise.all(runs)
     }
 
-    /** Runs each minute as it starts, until `signal` stops it, then waits for the runs still going. */
+    /**
+     * Runs each minute as it starts, until `signal` stops it, then waits for the runs still going. A minute runs once,
+     * even when the clock is set back a little within it.
+     */
     async work(options: ScheduleRunOptions = {}): Promise<void> {
         const running = new Set<Promise<unknown>>()
+        let last: Temporal.Instant | null = null
         while (options.signal?.aborted !== true) {
-            const next = minuteOf(this.#options.app.clock.now()).add({ minutes: 1 })
+            let next = minuteOf(this.#options.app.clock.now()).add({ minutes: 1 })
+            if (last !== null && next.equals(last)) next = next.add({ minutes: 1 })
             if (!(await this.#waitUntil(next, options.signal))) break
+            last = next
             const run: Promise<unknown> = this.runMinute(next, options).finally(() => running.delete(run))
             running.add(run)
         }
@@ -242,23 +248,27 @@ export class Scheduler {
         return this.#execute(state, this.#options.app.clock.now(), { force: true, output: options.output })
     }
 
-    /** Waits until `instant`; false if `signal` stopped the wait. A frozen test clock is moved there instead. */
+    /**
+     * Waits until the clock reads `instant`; false if `signal` stopped the wait. A timer can fire a millisecond or two
+     * before the clock gets there, so the clock is read again after each one. A frozen test clock is moved there instead.
+     */
     async #waitUntil(instant: Temporal.Instant, signal: AbortSignal | undefined): Promise<boolean> {
         const clock = this.#options.app.clock
-        const left = instant.epochMilliseconds - clock.now().epochMilliseconds
+        const left = () => Math.ceil(Number(instant.epochNanoseconds - clock.now().epochNanoseconds) / 1_000_000)
         if (clock instanceof TestClock && clock.frozen) {
             // Lets the runs started so far go on before time moves, as they would while waiting.
             await setImmediate()
-            if (left > 0) clock.travelTo(instant)
+            if (left() > 0) clock.travelTo(instant)
             return signal?.aborted !== true
         }
-        if (left <= 0) return signal?.aborted !== true
-        try {
-            await wait(left, undefined, signal === undefined ? undefined : { signal })
-            return true
-        } catch {
-            return false
+        for (let milliseconds = left(); milliseconds > 0; milliseconds = left()) {
+            try {
+                await wait(milliseconds, undefined, signal === undefined ? undefined : { signal })
+            } catch {
+                return false
+            }
         }
+        return signal?.aborted !== true
     }
 
     async #start(state: TaskState, slot: Temporal.Instant, options: ScheduleRunOptions): Promise<TaskOutcome> {
