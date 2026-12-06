@@ -1,9 +1,11 @@
 // The WebSocket server: a Pusher-protocol server that Laravel Echo and pusher-js connect to, and that applications
-// publish to through the signed HTTP API. It keeps its connections and channels in memory, in one process.
+// publish to through the signed HTTP API. It keeps its connections and channels in memory, in one process, or shares
+// them with other processes through Redis when scaling is enabled.
 //
 // Browsers connect to `/app/{key}`; the HTTP API answers under `/apps/{id}`; `/up` says the server is running. Each
 // route sits under REVERB_SERVER_PATH when one is set.
 import { randomInt } from 'node:crypto'
+import diagnostics from 'node:diagnostics_channel'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
@@ -22,7 +24,14 @@ import {
     parseMessage,
     pusherErrors,
 } from './protocol.ts'
+import { Backplane, type ReverbScaling } from './scaling.ts'
 import type { WsModule, WsServer, WsSocket } from './ws.ts'
+
+/**
+ * Each connection, subscription, message and event of every server, for counting them: subscribe with
+ * `diagnostics.subscribe('mimar:reverb.activity', listener)`.
+ */
+export const reverbActivityChannel = diagnostics.channel('mimar:reverb.activity')
 
 /** Thrown when the server's settings cannot work, before it starts. */
 export class ReverbConfigError extends MimarError {
@@ -39,6 +48,8 @@ export interface ReverbServerOptions {
     readonly activity?: (activity: ReverbActivity) => void
     /** Milliseconds since the epoch. */
     readonly now?: () => number
+    /** Redis, to serve as one with the other processes given the same channel; without it the server serves alone. */
+    readonly scaling?: ReverbScaling
 }
 
 /** What is wrong with the applications in the settings, so the server cannot start. */
@@ -112,6 +123,7 @@ export class ReverbServer {
     readonly #wss: WsServer
     readonly #now: () => number
     readonly #activity: (activity: ReverbActivity) => void
+    readonly #backplane: Backplane | null
     #http: Server | null = null
     #sweep: ReturnType<typeof setInterval> | null = null
     #sequence = 0
@@ -123,8 +135,19 @@ export class ReverbServer {
         if (problems.length > 0) throw new ReverbConfigError(problems.join('\n'))
         this.#config = options.config
         this.#now = options.now ?? (() => Temporal.Now.instant().epochMilliseconds)
-        this.#activity = options.activity ?? (() => {})
-        this.#apps = options.config.apps.map((app) => new ReverbApp(app, this.#activity))
+        const activity = options.activity ?? (() => {})
+        this.#activity = (entry) => {
+            activity(entry)
+            if (reverbActivityChannel.hasSubscribers) reverbActivityChannel.publish(entry)
+        }
+        this.#backplane =
+            options.scaling === undefined
+                ? null
+                : new Backplane(
+                      options.scaling,
+                      options.config.apps.map((app) => app.id),
+                  )
+        this.#apps = options.config.apps.map((app) => new ReverbApp(app, this.#activity, this.#backplane))
         const trimmed = options.config.server.path.replace(/^\/+|\/+$/g, '')
         this.#prefix = trimmed === '' ? '' : `/${trimmed}`
         // Each application checks its own message size; the socket refuses anything larger than the largest.
@@ -141,17 +164,38 @@ export class ReverbServer {
     /** Starts listening, on the configured host and port unless others are given. Resolves once it listens. */
     async listen(port: number = this.#config.server.port, host: string = this.#config.server.host): Promise<AddressInfo> {
         if (this.#http !== null) throw new ReverbConfigError('The WebSocket server is already listening.')
+        await this.#backplane?.start({
+            receive: (message) =>
+                void this.#app(message.app)
+                    ?.receive(message)
+                    .catch(() => {}),
+            departed: (departures) => {
+                for (const { app, channel, member } of departures)
+                    void this.#app(app)
+                        ?.departed(channel, member)
+                        .catch(() => {})
+            },
+            rejoin: () => {
+                for (const app of this.#apps) void app.rejoin().catch(() => {})
+            },
+        })
         const http = createServer((request, response) => void this.#request(request, response))
         http.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => this.#upgrade(request, socket, head))
         http.on('clientError', (_error, socket) => socket.destroy())
         this.#http = http
-        await new Promise<void>((resolve, reject) => {
-            http.once('error', reject)
-            http.listen(port, host, () => {
-                http.off('error', reject)
-                resolve()
+        try {
+            await new Promise<void>((resolve, reject) => {
+                http.once('error', reject)
+                http.listen(port, host, () => {
+                    http.off('error', reject)
+                    resolve()
+                })
             })
-        })
+        } catch (error) {
+            this.#http = null
+            await this.#backplane?.stop().catch(() => [])
+            throw error
+        }
         const interval = Math.min(...this.#apps.map((app) => app.config.pingInterval.total('milliseconds')))
         this.#sweep = setInterval(() => this.#ping(), Math.max(10, Math.floor(interval / 4)))
         this.#sweep.unref()
@@ -165,16 +209,19 @@ export class ReverbServer {
 
     /**
      * Stops: tells every connection to reconnect (4200) and closes it, stops listening, and waits up to `grace` ms for
-     * the browsers to answer the close before cutting the rest off.
+     * the browsers to answer the close before cutting the rest off. With scaling, it forgets its subscriptions in Redis
+     * and tells the other processes' subscribers which presence members left with them.
      */
     async close(grace = 3000): Promise<void> {
         if (this.#sweep !== null) clearInterval(this.#sweep)
         this.#sweep = null
-        for (const app of this.#apps) {
-            for (const connection of [...app.connections.values()]) {
-                connection.close(pusherErrors.shuttingDown)
-                app.disconnect(connection)
-            }
+        await Promise.all(this.#apps.map((app) => app.closeAll(pusherErrors.shuttingDown)))
+        if (this.#backplane !== null) {
+            const departures = await this.#backplane.stop().catch(() => [])
+            for (const { app, channel, member } of departures)
+                await this.#app(app)
+                    ?.departed(channel, member)
+                    .catch(() => {})
         }
         this.#wss.close()
         const http = this.#http
@@ -189,6 +236,10 @@ export class ReverbServer {
         while (this.#sockets.size > 0 && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
         for (const socket of this.#sockets) socket.terminate()
         this.#sockets.clear()
+    }
+
+    #app(id: string): ReverbApp | undefined {
+        return this.#apps.find((app) => app.id === id)
     }
 
     /** The path after the server's prefix, or null when the path is not under it. */
@@ -276,8 +327,8 @@ export class ReverbServer {
             connection.touch(this.#now())
         })
         ws.on('pong', () => connection.touch(this.#now()))
-        ws.on('close', () => app.disconnect(connection))
-        ws.on('error', () => app.disconnect(connection))
+        ws.on('close', () => void app.disconnect(connection).catch(() => {}))
+        ws.on('error', () => void app.disconnect(connection).catch(() => {}))
         const activityTimeout = Math.max(1, Math.round(app.config.activityTimeout.total('seconds')))
         connection.send(frame('pusher:connection_established', { socket_id: socketId, activity_timeout: activityTimeout }))
         this.#activity({ kind: 'connected', app: app.id, socket: socketId, origin })
@@ -300,6 +351,18 @@ export class ReverbServer {
             return
         }
         const message = isBinary ? ({ kind: 'invalid' } as const) : parseMessage(text)
+        connection
+            .enqueue(() => (connection.closed ? undefined : this.#handle(connection, message)))
+            .catch(() => {
+                // Redis failed, with scaling: the browser reconnects and subscribes again.
+                this.#fail(connection, pusherErrors.serverError)
+                connection.close()
+                void app.disconnect(connection).catch(() => {})
+            })
+    }
+
+    async #handle(connection: Connection, message: ClientMessage): Promise<void> {
+        const { app } = connection
         switch (message.kind) {
             case 'ping':
                 connection.send(frame('pusher:pong'))
@@ -311,13 +374,13 @@ export class ReverbServer {
                 this.#fail(connection, pusherErrors.invalidMessage)
                 return
             case 'subscribe':
-                this.#subscribe(connection, message)
+                await this.#subscribe(connection, message)
                 return
             case 'unsubscribe':
-                app.unsubscribe(connection, message.channel)
+                await app.unsubscribe(connection, message.channel)
                 return
             case 'client': {
-                const error = app.whisper(connection, message.event, message.channel, message.data)
+                const error = await app.whisper(connection, message.event, message.channel, message.data)
                 if (error !== null) this.#fail(connection, error)
                 return
             }
@@ -334,7 +397,7 @@ export class ReverbServer {
      * application's signature, which /broadcasting/auth gave the browser. A wrong one is answered with 4009 and the
      * connection stays open, as Laravel Reverb answers it.
      */
-    #subscribe(connection: Connection, message: Extract<ClientMessage, { kind: 'subscribe' }>): void {
+    async #subscribe(connection: Connection, message: Extract<ClientMessage, { kind: 'subscribe' }>): Promise<void> {
         const name = message.channel
         if (name === '' || name.length > maxChannelName) {
             const reason = name === '' ? 'Channel name is empty' : 'Channel name is too long'
@@ -346,7 +409,7 @@ export class ReverbServer {
             this.#fail(connection, pusherErrors.unauthorized)
             return
         }
-        app.subscribe(connection, name, message.channelData, message.member)
+        await app.subscribe(connection, name, message.channelData, message.member)
     }
 
     /** Pings each connection silent for its ping interval, and closes one that stayed silent as long again. */
@@ -358,7 +421,7 @@ export class ReverbServer {
                 if (now - connection.lastActive < interval) continue
                 if (connection.pinged) {
                     connection.close(pusherErrors.pongNotReceived)
-                    app.disconnect(connection)
+                    void app.disconnect(connection).catch(() => {})
                     continue
                 }
                 connection.pinged = true

@@ -119,8 +119,10 @@ function parseObject(body: string): Record<string, unknown> | null {
     }
 }
 
-function infoFor(app: ReverbApp, channels: readonly string[], want: InfoFields): Record<string, Record<string, unknown>> {
-    return Object.fromEntries([...new Set(channels)].map((name) => [name, app.info(name, want)]))
+async function infoFor(app: ReverbApp, channels: readonly string[], want: InfoFields): Promise<Record<string, Record<string, unknown>>> {
+    const names = [...new Set(channels)]
+    const details = await Promise.all(names.map((name) => app.info(name, want)))
+    return Object.fromEntries(names.map((name, index) => [name, details[index]!]))
 }
 
 export interface ApiContext {
@@ -131,7 +133,7 @@ export interface ApiContext {
 }
 
 /** The API's routes, after the server's path prefix: what each method and path answers with. */
-type Route = (app: ReverbApp, request: SignedRequest, params: Readonly<Record<string, string>>) => [number, unknown]
+type Route = (app: ReverbApp, request: SignedRequest, params: Readonly<Record<string, string>>) => Promise<[number, unknown]>
 
 const routes: readonly { readonly method: string; readonly pattern: RegExp; readonly names: readonly string[]; readonly answer: Route }[] =
     [
@@ -141,29 +143,32 @@ const routes: readonly { readonly method: string; readonly pattern: RegExp; read
             method: 'GET',
             pattern: /^\/apps\/([^/]+)\/connections$/,
             names: ['app'],
-            answer: (app) => [200, { connections: app.subscribed() }],
+            answer: async (app) => [200, { connections: await app.subscribed() }],
         },
         {
             method: 'GET',
             pattern: /^\/apps\/([^/]+)\/channels$/,
             names: ['app'],
-            answer: (app, request) => [
+            answer: async (app, request) => [
                 200,
-                { channels: app.list(request.query.get('filter_by_prefix') ?? '', parseInfo(request.query.get('info'))) },
+                { channels: await app.list(request.query.get('filter_by_prefix') ?? '', parseInfo(request.query.get('info'))) },
             ],
         },
         {
             method: 'GET',
             pattern: /^\/apps\/([^/]+)\/channels\/([^/]+)$/,
             names: ['app', 'channel'],
-            answer: (app, request, params) => [200, app.info(params.channel!, { ...parseInfo(request.query.get('info')), occupied: true })],
+            answer: async (app, request, params) => [
+                200,
+                await app.info(params.channel!, { ...parseInfo(request.query.get('info')), occupied: true }),
+            ],
         },
         {
             method: 'GET',
             pattern: /^\/apps\/([^/]+)\/channels\/([^/]+)\/users$/,
             names: ['app', 'channel'],
-            answer: (app, _request, params) => {
-                const users = app.users(params.channel!)
+            answer: async (app, _request, params) => {
+                const users = await app.users(params.channel!)
                 if (users === 'unoccupied') return [404, {}]
                 if (users === 'not presence') return [400, {}]
                 return [200, { users: users.map((id) => ({ id })) }]
@@ -173,8 +178,8 @@ const routes: readonly { readonly method: string; readonly pattern: RegExp; read
             method: 'POST',
             pattern: /^\/apps\/([^/]+)\/users\/([^/]+)\/terminate_connections$/,
             names: ['app', 'user'],
-            answer: (app, _request, params) => {
-                app.terminate(params.user!)
+            answer: async (app, _request, params) => {
+                await app.terminate(params.user!)
                 return [200, {}]
             },
         },
@@ -227,12 +232,12 @@ export async function answerApi(
         send(response, 401, 'Authentication signature invalid.')
         return true
     }
-    const [status, answer] = route.answer(app, { method: request.method ?? 'GET', path, query, body }, params)
+    const [status, answer] = await route.answer(app, { method: request.method ?? 'GET', path, query, body }, params)
     send(response, status, answer)
     return true
 }
 
-function events(app: ReverbApp, request: SignedRequest): [number, unknown] {
+async function events(app: ReverbApp, request: SignedRequest): Promise<[number, unknown]> {
     const body = parseObject(request.body)
     if (body === null) return [400, 'The request body must be a JSON object.']
     const errors = new FieldErrors()
@@ -242,12 +247,12 @@ function events(app: ReverbApp, request: SignedRequest): [number, unknown] {
     errors.optionalString(body.socket_id, 'socket_id')
     errors.optionalString(body.info, 'info')
     if (errors.any) return [422, errors.errors]
-    app.publish(body.name as string, body.data as string, channels, (body.socket_id as string | null | undefined) ?? null)
+    await app.publish(body.name as string, body.data as string, channels, (body.socket_id as string | null | undefined) ?? null)
     if (typeof body.info !== 'string') return [200, {}]
-    return [200, { channels: infoFor(app, channels, parseInfo(body.info)) }]
+    return [200, { channels: await infoFor(app, channels, parseInfo(body.info)) }]
 }
 
-function batchEvents(app: ReverbApp, request: SignedRequest): [number, unknown] {
+async function batchEvents(app: ReverbApp, request: SignedRequest): Promise<[number, unknown]> {
     const body = parseObject(request.body)
     if (body === null) return [400, 'The request body must be a JSON object.']
     const errors = new FieldErrors()
@@ -268,12 +273,16 @@ function batchEvents(app: ReverbApp, request: SignedRequest): [number, unknown] 
     })
     if (errors.any) return [422, errors.errors]
     let answered = false
-    const results = items.map((item) => {
+    const results: Record<string, unknown>[] = []
+    for (const item of items) {
         const channel = item.channel as string
-        app.publish(item.name as string, item.data as string, [channel], (item.socket_id as string | null | undefined) ?? null)
-        if (typeof item.info !== 'string') return {}
+        await app.publish(item.name as string, item.data as string, [channel], (item.socket_id as string | null | undefined) ?? null)
+        if (typeof item.info !== 'string') {
+            results.push({})
+            continue
+        }
         answered = true
-        return app.info(channel, parseInfo(item.info))
-    })
+        results.push(await app.info(channel, parseInfo(item.info)))
+    }
     return [200, { batch: answered ? results : {} }]
 }

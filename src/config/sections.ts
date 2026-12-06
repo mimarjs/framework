@@ -192,6 +192,17 @@ export interface ReverbConfig {
         path: string
         /** The largest body an HTTP API request may have, in bytes (REVERB_MAX_REQUEST_SIZE). */
         maxRequestSize: number
+        /**
+         * Several server processes serving as one, through Redis: events, client events, presence members and channel
+         * counts reach every process (REVERB_SCALING_ENABLED, default false).
+         */
+        scaling: {
+            enabled: boolean
+            /** The Redis pub/sub channel the processes share, and the prefix of their keys (REVERB_SCALING_CHANNEL). */
+            channel: string
+            /** The Redis connection of config/redis.ts they use. Default: `default`. */
+            connection: string
+        }
     }
     /** The applications it serves: the one in REVERB_APP_* when REVERB_APP_ID is set. */
     apps: ReverbAppConfig[]
@@ -561,6 +572,11 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 path: env.string('REVERB_SERVER_PATH', ''),
                 // Room for the largest broadcast the application sends: 10 KB of data, escaped, on 100 channels.
                 maxRequestSize: env.bytes('REVERB_MAX_REQUEST_SIZE', '64kb'),
+                scaling: {
+                    enabled: env.boolean('REVERB_SCALING_ENABLED', false),
+                    channel: env.string('REVERB_SCALING_CHANNEL', 'reverb'),
+                    connection: 'default',
+                },
             },
             apps: env.has('REVERB_APP_ID')
                 ? [

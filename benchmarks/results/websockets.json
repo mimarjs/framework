@@ -1,0 +1,75 @@
+{
+    "benchmark": "websockets",
+    "measured": "2026-12-06",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "idleConnections": 10000,
+        "subscribers": 1000,
+        "events": 50,
+        "burstEvents": 200,
+        "loadGenerator": "ws 8 clients in the harness process, same machine; the server in its own process",
+        "notes": "Each event is published through the signed HTTP API and timed from just before the request to its arrival at each subscriber, one event at a time; the burst sends every event before waiting for any. The subscribers are among the idle connections, which stay open throughout. Memory is the server process after a garbage collection. Redis on the same machine."
+    },
+    "idle": {
+        "connections": 10000,
+        "secondsToConnect": 0.57,
+        "rssMegabytesBefore": 127.4,
+        "rssMegabytesAfter": 212.4,
+        "heapMegabytesBefore": 21.2,
+        "heapMegabytesAfter": 59.8,
+        "kilobytesPerConnection": 8.7,
+        "heapKilobytesPerConnection": 4
+    },
+    "fanOut": [
+        {
+            "scenario": "one process",
+            "subscribers": 1000,
+            "events": 50,
+            "deliveries": 50000,
+            "lost": 0,
+            "latencyP50": 1.9,
+            "latencyP99": 12.38,
+            "latencyMax": 14.16,
+            "burst": {
+                "events": 200,
+                "deliveries": 200000,
+                "lost": 0,
+                "deliveriesPerSecond": 300215
+            }
+        },
+        {
+            "scenario": "two processes through Redis, published to the first",
+            "subscribers": 1000,
+            "events": 50,
+            "deliveries": 50000,
+            "lost": 0,
+            "latencyP50": 2.16,
+            "latencyP99": 5.46,
+            "latencyMax": 5.98,
+            "byProcess": {
+                "same process": {
+                    "latencyP50": 2.12,
+                    "latencyP99": 5.37,
+                    "latencyMax": 5.77
+                },
+                "other process": {
+                    "latencyP50": 2.21,
+                    "latencyP99": 5.54,
+                    "latencyMax": 5.98
+                }
+            },
+            "burst": {
+                "events": 200,
+                "deliveries": 200000,
+                "lost": 0,
+                "deliveriesPerSecond": 285296
+            }
+        }
+    ]
+}

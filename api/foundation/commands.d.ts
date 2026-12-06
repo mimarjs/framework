@@ -146,6 +146,7 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly port: import("../console/command.ts").Flag<number | undefined>;
     readonly vite: import("../console/command.ts").Flag<boolean>;
     readonly queue: import("../console/command.ts").Flag<boolean>;
+    readonly reverb: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {

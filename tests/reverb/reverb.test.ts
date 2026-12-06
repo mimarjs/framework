@@ -6,214 +6,38 @@
 // through it, and real pusher-js and Laravel Echo subscribing through the application's auth endpoint, end to end; and
 // the reverb:start command.
 import assert from 'node:assert/strict'
+import diagnostics from 'node:diagnostics_channel'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import Echo from 'laravel-echo'
 import { Application } from 'mimarjs'
-import { BroadcastManager, type PusherClient, signChannel, signedQuery } from 'mimarjs/broadcast'
+import { BroadcastManager, type PusherClient, signChannel } from 'mimarjs/broadcast'
 import { Password } from 'mimarjs/hash'
 import { json } from 'mimarjs/http'
 import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import Pusher from 'pusher-js'
 import WebSocket from 'ws'
-import type { ReverbAppConfig, ReverbConfig } from '../../src/config/index.ts'
 import { frameworkConfig } from '../../src/config/index.ts'
 import { createEnv } from '../../src/env/index.ts'
 import { describeActivity } from '../../src/foundation/reverb-commands.ts'
-import { loadWs, originAllowed, type ReverbActivity, ReverbServer, verifySignature } from '../../src/reverb/index.ts'
+import {
+    Channel,
+    Connection,
+    frame,
+    originAllowed,
+    type ReverbActivity,
+    ReverbApp,
+    ReverbServer,
+    verifySignature,
+    type WsSocket,
+    wsOpen,
+} from '../../src/reverb/index.ts'
 import { createUsersTable, User } from '../auth/fixture.ts'
 import { Announcement } from '../fixtures/broadcast-app/app/events/announcement.ts'
 import { OrderShipped } from '../fixtures/broadcast-app/app/events/order-shipped.ts'
 import channels from '../fixtures/broadcast-app/routes/channels.ts'
-
-const ws = loadWs(import.meta.dirname)!
-
-function app(overrides: Partial<ReverbAppConfig> = {}): ReverbAppConfig {
-    return {
-        id: 'app-id',
-        key: 'app-key',
-        secret: 'app-secret',
-        allowedOrigins: ['*'],
-        pingInterval: Temporal.Duration.from({ seconds: 60 }),
-        activityTimeout: Temporal.Duration.from({ seconds: 30 }),
-        maxMessageSize: 10_000,
-        maxConnections: null,
-        acceptClientEventsFrom: 'members',
-        rateLimiting: { enabled: false, maxAttempts: 60, decay: Temporal.Duration.from({ seconds: 1 }), terminate: false },
-        ...overrides,
-    }
-}
-
-function settings(apps: ReverbAppConfig[] = [app()], server: Partial<ReverbConfig['server']> = {}): ReverbConfig {
-    return { server: { host: '127.0.0.1', port: 0, path: '', maxRequestSize: 65_536, ...server }, apps }
-}
-
-interface Running {
-    readonly server: ReverbServer
-    readonly http: string
-    readonly ws: string
-    readonly activity: ReverbActivity[]
-}
-
-async function withServer(config: ReverbConfig, body: (running: Running) => Promise<void>): Promise<void> {
-    const activity: ReverbActivity[] = []
-    const server = new ReverbServer({ config, ws, activity: (entry) => activity.push(entry) })
-    const address = await server.listen()
-    try {
-        await body({ server, http: `http://127.0.0.1:${address.port}`, ws: `ws://127.0.0.1:${address.port}`, activity })
-    } finally {
-        await server.close()
-    }
-}
-
-interface Message {
-    readonly event: string
-    readonly data?: unknown
-    readonly channel?: string
-    readonly [field: string]: unknown
-}
-
-/** A raw WebSocket client that keeps what it receives, to wait for. */
-class Client {
-    /** What it received and nobody waited for yet. */
-    readonly received: Message[] = []
-    /** Everything it received, in order. */
-    readonly log: Message[] = []
-    readonly #waiting: { test: (message: Message) => boolean; resolve: (message: Message) => void }[] = []
-    readonly socket: WebSocket
-    readonly closed: Promise<{ code: number; reason: string }>
-    pings = 0
-    /** The socket id the server gave it, once connected. */
-    socketId = ''
-
-    constructor(socket: WebSocket) {
-        this.socket = socket
-        socket.on('message', (data) => {
-            const message = JSON.parse(String(data)) as Message
-            this.log.push(message)
-            const waiter = this.#waiting.findIndex((entry) => entry.test(message))
-            if (waiter === -1) this.received.push(message)
-            else this.#waiting.splice(waiter, 1)[0]!.resolve(message)
-        })
-        socket.on('ping', () => {
-            this.pings++
-        })
-        this.closed = new Promise((resolve) => socket.on('close', (code, reason) => resolve({ code, reason: String(reason) })))
-    }
-
-    static async open(url: string, options: { origin?: string } = {}): Promise<Client> {
-        const socket = new WebSocket(url, options.origin === undefined ? {} : { origin: options.origin })
-        const client = new Client(socket)
-        await new Promise<void>((resolve, reject) => {
-            socket.once('open', () => resolve())
-            socket.once('error', reject)
-        })
-        return client
-    }
-
-    /** Connects to the app with `key` and waits for pusher:connection_established. */
-    static async connect(base: string, key = 'app-key', options: { origin?: string } = {}): Promise<{ client: Client; socketId: string }> {
-        const client = await Client.open(`${base}/app/${key}?protocol=7&client=js&version=8.4.0&flash=false`, options)
-        const established = await client.next('pusher:connection_established')
-        client.socketId = (JSON.parse(established.data as string) as { socket_id: string }).socket_id
-        return { client, socketId: client.socketId }
-    }
-
-    send(message: object | string): void {
-        this.socket.send(typeof message === 'string' ? message : JSON.stringify(message))
-    }
-
-    /** The next message with this event (the first already received, or the next to come), within two seconds. */
-    next(event: string, channel?: string): Promise<Message> {
-        const test = (message: Message) => message.event === event && (channel === undefined || message.channel === channel)
-        const at = this.received.findIndex(test)
-        if (at !== -1) return Promise.resolve(this.received.splice(at, 1)[0]!)
-        return new Promise((resolve, reject) => {
-            const timer = setTimeout(
-                () => reject(new Error(`No ${event} message within 2 s. Received: ${JSON.stringify(this.received)}`)),
-                2000,
-            )
-            this.#waiting.push({
-                test,
-                resolve: (message) => {
-                    clearTimeout(timer)
-                    resolve(message)
-                },
-            })
-        })
-    }
-
-    /** Subscribes, with the application's signature for a private or presence channel, and waits for the answer. */
-    subscribe(channel: string, data: object = { auth: '', channel }): Promise<Message> {
-        this.send({ event: 'pusher:subscribe', data })
-        return this.next('pusher_internal:subscription_succeeded', channel)
-    }
-
-    /** Subscribes to a private or presence channel as the application signs it, as `member` on a presence one. */
-    join(channel: string, member?: object): Promise<Message> {
-        return this.subscribe(channel, signed(this.socketId, channel, member))
-    }
-
-    /** Lets messages in flight arrive, then says whether any with this event came. */
-    async quiet(event: string): Promise<boolean> {
-        await delay(100)
-        return !this.received.some((message) => message.event === event)
-    }
-
-    close(): void {
-        this.socket.close()
-    }
-}
-
-function decode(message: Message): unknown {
-    return JSON.parse(message.data as string)
-}
-
-/** A subscription as /broadcasting/auth signs it: `auth`, and a presence member's `channel_data`. */
-function signed(socketId: string, channel: string, member?: object): { channel: string; auth: string; channel_data?: string } {
-    return {
-        channel,
-        ...signChannel('app-key', 'app-secret', socketId, channel, member === undefined ? undefined : JSON.stringify(member)),
-    }
-}
-
-/** A signed HTTP API request, as Pusher's libraries sign it. */
-async function api(
-    base: string,
-    method: 'GET' | 'POST',
-    path: string,
-    options: {
-        body?: unknown
-        params?: Record<string, string>
-        secret?: string
-        timestamp?: number
-        prefix?: string
-        signPrefix?: boolean
-    } = {},
-): Promise<{ status: number; body: unknown }> {
-    const body = options.body === undefined ? null : typeof options.body === 'string' ? options.body : JSON.stringify(options.body)
-    const prefix = options.prefix ?? ''
-    const query = signedQuery({
-        method,
-        path: options.signPrefix === true ? `${prefix}${path}` : path,
-        key: 'app-key',
-        secret: options.secret ?? 'app-secret',
-        body,
-        timestamp: options.timestamp ?? Math.floor(Date.now() / 1000),
-        ...(options.params === undefined ? {} : { params: options.params }),
-    })
-    const response = await fetch(`${base}${prefix}${path}?${query}`, {
-        method,
-        ...(body === null ? {} : { body, headers: { 'content-type': 'application/json' } }),
-    })
-    const text = await response.text()
-    let parsed: unknown = text
-    try {
-        parsed = JSON.parse(text)
-    } catch {}
-    return { status: response.status, body: parsed }
-}
+import { api, app, Client, decode, settings, signed, withServer, ws } from './helpers.ts'
 
 describe('the connection', () => {
     test('a browser gets its socket id and the activity timeout; the data is JSON in a string, as pusher-js reads it', async () => {
@@ -619,6 +443,27 @@ describe('private, presence and cache channels, and client events', () => {
             })
             client.close()
         })
+    })
+
+    test('a subscriber held back while its subscription is recorded hears of each member once, as its list left them', () => {
+        // Scaled through Redis, another process may announce a join that the subscriber's member list already shows, or a
+        // leave from before the list was made.
+        const sent: string[] = []
+        const socket = { readyState: wsOpen, send: (text: string) => sent.push(text) } as unknown as WsSocket
+        const connection = new Connection(new ReverbApp(app(), () => {}), '1.1', socket, 0)
+        const channel = new Channel('presence-room')
+        const grace = { id: 3, key: '3', info: null }
+        const { subscriber } = channel.subscribe(connection, grace, JSON.stringify({ user_id: 3 }), true)
+        const added = (id: unknown) => frame('pusher_internal:member_added', JSON.stringify({ user_id: id }), 'presence-room')
+        const removed = (id: unknown) => frame('pusher_internal:member_removed', { user_id: id }, 'presence-room')
+        const news = frame('news', { title: 'Hello' }, 'presence-room')
+        for (const text of [added(1), removed(2), added('4'), news, removed(1), added(1)]) channel.broadcast(text, null)
+        assert.deepEqual(sent, [], 'held back')
+
+        channel.release(subscriber, [{ id: 1, key: '1', info: null }, { id: 4, key: '4', info: null }, grace])
+        assert.deepEqual(sent, [news, removed(1), added(1)])
+        channel.broadcast(added(5), null)
+        assert.equal(sent.at(-1), added(5), 'sent at once after')
     })
 })
 
@@ -1096,7 +941,18 @@ describe('the settings and the command', () => {
             REVERB_APP_MAX_CONNECTIONS: '500',
             REVERB_SERVER_PATH: '/reverb',
         })
-        assert.deepEqual(config.server, { host: '0.0.0.0', port: 8080, path: '/reverb', maxRequestSize: 65_536 })
+        assert.deepEqual(config.server, {
+            host: '0.0.0.0',
+            port: 8080,
+            path: '/reverb',
+            maxRequestSize: 65_536,
+            scaling: { enabled: false, channel: 'reverb', connection: 'default' },
+        })
+        assert.deepEqual(read({ REVERB_SCALING_ENABLED: 'true', REVERB_SCALING_CHANNEL: 'shop' }).server.scaling, {
+            enabled: true,
+            channel: 'shop',
+            connection: 'default',
+        })
         const only = config.apps[0]!
         assert.deepEqual(
             [only.id, only.key, only.secret, only.allowedOrigins, only.maxConnections],
@@ -1174,6 +1030,25 @@ describe('the settings and the command', () => {
             assert.match(result.errorOutput, /no application to serve\. Set REVERB_APP_ID, REVERB_APP_KEY and REVERB_APP_SECRET\./)
         } finally {
             await instance.app.close()
+        }
+    })
+
+    test('every server reports what happens on the mimar:reverb.activity channel, for counting it', async () => {
+        const seen: ReverbActivity[] = []
+        const listener = (entry: unknown) => seen.push(entry as ReverbActivity)
+        diagnostics.subscribe('mimar:reverb.activity', listener)
+        try {
+            await withServer(settings(), async ({ ws: base }) => {
+                const { client, socketId } = await Client.connect(base)
+                await client.subscribe('news')
+                assert.deepEqual(
+                    seen.filter((entry) => 'socket' in entry && entry.socket === socketId).map((entry) => entry.kind),
+                    ['connected', 'received', 'subscribed'],
+                )
+                client.close()
+            })
+        } finally {
+            diagnostics.unsubscribe('mimar:reverb.activity', listener)
         }
     })
 

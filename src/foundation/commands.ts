@@ -21,6 +21,7 @@ import { databaseCommands } from './database-commands.ts'
 import { devCommand } from './dev.ts'
 import { generators } from './generators.ts'
 import { installApi } from './install-api.ts'
+import { installReverb } from './install-reverb.ts'
 import { queueCommands } from './queue-commands.ts'
 import { reverbCommands } from './reverb-commands.ts'
 import { scheduleCommands } from './schedule-commands.ts'
@@ -433,4 +434,5 @@ export const builtInCommands = Object.freeze([
     ...scheduleCommands,
     ...generators,
     installApi,
+    installReverb,
 ])

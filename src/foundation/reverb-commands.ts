@@ -1,6 +1,7 @@
 // The WebSocket server's command: reverb:start, which serves Laravel Echo and pusher-js until stopped.
 import { defineCommand, flag } from '../console/index.ts'
-import { loadWs, type ReverbActivity, ReverbServer, reverbProblems } from '../reverb/index.ts'
+import { type RedisClient, RedisManager } from '../redis/index.ts'
+import { loadWs, type ReverbActivity, type ReverbScaling, ReverbServer, reverbProblems } from '../reverb/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Application } from './application.ts'
 
@@ -58,16 +59,37 @@ const start = defineCommand({
             for (const problem of problems) io.error(problem)
             return 1
         }
+        // With scaling, the processes meet in Redis: one client for commands, and one that only listens to the others.
+        const { scaling } = config.server
+        let subscriber: RedisClient | null = null
+        let shared: ReverbScaling | undefined
+        if (scaling.enabled) {
+            try {
+                const redis = app.resolve(RedisManager).connection(scaling.connection, 'Scaling the WebSocket server')
+                subscriber = redis.duplicate()
+                subscriber.on('error', () => {
+                    // The commands client reports the connection failing; this one retries with it.
+                })
+                await subscriber.connect()
+                shared = { redis, subscriber, channel: scaling.channel }
+            } catch (error) {
+                subscriber?.destroy()
+                io.error(`The WebSocket server could not reach Redis to scale: ${(error as Error).message}`)
+                return 1
+            }
+        }
         const server = new ReverbServer({
             config,
             ws,
             ...(flags.debug ? { activity: (activity: ReverbActivity) => io.line(describeActivity(activity)) } : {}),
+            ...(shared === undefined ? {} : { scaling: shared }),
         })
         const host = flags.host ?? config.server.host
         const port = flags.port ?? config.server.port
         try {
             await server.listen(port, host)
         } catch (error) {
+            subscriber?.destroy()
             const code = (error as { code?: string }).code
             io.error(
                 code === 'EADDRINUSE'
@@ -78,9 +100,11 @@ const start = defineCommand({
         }
         const address = server.address!
         const apps = config.apps.map((entry) => entry.id).join(', ')
-        io.line(`The WebSocket server listens on ${address.address}:${address.port} for ${apps} (Ctrl+C to stop).`)
+        const together = shared === undefined ? '' : ` with the others on the Redis channel "${scaling.channel}"`
+        io.line(`The WebSocket server listens on ${address.address}:${address.port} for ${apps}${together} (Ctrl+C to stop).`)
         await stopped(io.signal)
         await server.close()
+        await subscriber?.close().catch(() => subscriber?.destroy())
         io.line('The WebSocket server stopped.')
         return 0
     },
