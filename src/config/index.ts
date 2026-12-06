@@ -3,6 +3,8 @@ export {
     type AppConfig,
     type AuthConfig,
     type CacheConfig,
+    type BroadcastConfig,
+    type BroadcastConnectionConfig,
     type FeatureConfig,
     type Config,
     type ConfigProblem,

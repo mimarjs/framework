@@ -397,6 +397,26 @@
             "why": "the root view loads the assets, and the asset version is the build manifest hash"
         },
         {
+            "from": "broadcast",
+            "to": "http",
+            "why": "the auth endpoint reads the request and answers it, and { toOthers: true } reads the request's socket"
+        },
+        {
+            "from": "broadcast",
+            "to": "routing",
+            "why": "channel patterns' parameters are typed like route paths' (the type only)"
+        },
+        {
+            "from": "broadcast",
+            "to": "auth",
+            "why": "channel callbacks receive the signed-in user (the type only)"
+        },
+        {
+            "from": "routing",
+            "to": "broadcast",
+            "why": "routing.channels() takes the channel authorization file (the type only)"
+        },
+        {
             "from": "client",
             "to": "http",
             "why": "page and wire types are read from requests, responses and uploads (types only)"

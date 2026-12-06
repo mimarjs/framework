@@ -10,6 +10,6 @@ export {
     type SingletonHandlers,
     where,
 } from './router.ts'
-export { type ChannelFile, type RouteFile, Routing } from './routing.ts'
+export { type RouteFile, Routing } from './routing.ts'
 export { describeHandlers, type RouteListing, RouteTable } from './table.ts'
 export { type Query, type RouteArgs, type RouteKey, redirectRoute, route, signedRoute, temporarySignedRoute, url } from './urls.ts'

@@ -1,9 +1,8 @@
+import type { ChannelFile } from '../broadcast/index.ts';
 import type { HealthCheck } from '../http/index.ts';
 import { type RouteDefinition, type Router } from './router.ts';
 /** A route file: `export default (route: Router) => { … }`. */
 export type RouteFile = (route: Router) => void;
-/** Channel authorization (broadcasting arrives in a later version; the file is recorded now). */
-export type ChannelFile = (channels: unknown) => void;
 export declare class Routing {
     #private;
     /** Browser routes: the `web` middleware group (sessions, CSRF, Inertia). */
@@ -12,7 +11,10 @@ export declare class Routing {
     api(file: RouteFile, options?: {
         prefix?: string;
     }): this;
-    /** Broadcast channel authorization. */
+    /**
+     * Who may subscribe to private and presence channels: `routes/channels.ts`. With one, the application answers
+     * `POST /broadcasting/auth` in the `web` group.
+     */
     channels(file: ChannelFile): this;
     /** Routes with no middleware group and no prefix: webhooks. */
     routes(file: RouteFile): this;

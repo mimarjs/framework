@@ -124,6 +124,23 @@ export interface FeatureConfig {
     /** The table of the `database` store, made by `feature.createTable()`. */
     table: string;
 }
+/** A broadcast connection: `driver`, and the driver's own settings. */
+export interface BroadcastConnectionConfig {
+    /** `reverb`, `pusher`, `log`, `null`, or a driver registered with `app.broadcast().extend()`. */
+    driver: string;
+    [option: string]: unknown;
+}
+export interface BroadcastConfig {
+    /** The connection broadcasts go through (BROADCAST_CONNECTION): `null` (the default: they go nowhere), `log`, `reverb` or `pusher`. */
+    connection: string;
+    /** The connections, by name. */
+    connections: Record<string, BroadcastConnectionConfig>;
+    /** Where broadcasts are queued: a queue connection and a queue; null for the queue's own defaults. */
+    queue: {
+        connection: string | null;
+        name: string | null;
+    };
+}
 /** A disk: where files are kept. The driver reads its own settings from the rest. */
 export interface StorageDiskConfig {
     /** `local`, `s3`, or one registered with `app.storage().extend()`. */
@@ -275,6 +292,7 @@ export interface Config {
     session: SessionConfig;
     auth: AuthConfig;
     mail: MailConfig;
+    broadcasting: BroadcastConfig;
     database: DatabaseConfig;
     cache: CacheConfig;
     feature: FeatureConfig;

@@ -1,11 +1,13 @@
 // The application's events: the events and listeners it registered (found in app/events/ and app/listeners/, or
 // added with app.add()), and the dispatch that runs them. Listeners run one after another in a fixed order; inside a
-// database transaction they wait for it to commit, unless one asks to run at dispatch.
+// database transaction they wait for it to commit, unless one asks to run at dispatch. An event that broadcasts is
+// handed to the broadcaster first, which queues it (the queue waits for the commit too).
 import type { DatabaseConnection } from '../db/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { type AnyJob, defineJob, type JobDispatcher } from '../queue/index.ts'
 import { currentScope, defer, type ScopeApplication } from '../scope/index.ts'
-import { type AnyEvent, checkEventPayload, EventDispatcher } from './event.ts'
+import type { DispatchOptions, EventBroadcaster } from './broadcast.ts'
+import { type AnyEvent, broadcastOf, checkEventPayload, EventDispatcher } from './event.ts'
 import { EventFake } from './fake.ts'
 import type { AnyListener } from './listener.ts'
 
@@ -32,6 +34,8 @@ export interface EventManagerOptions {
     readonly jobs: () => JobDispatcher
     /** The default database connection, whose transaction events wait for. Throws when there is none. */
     readonly database: () => DatabaseConnection
+    /** The broadcaster, for events that broadcast. */
+    readonly broadcaster?: () => EventBroadcaster
 }
 
 export class EventManager extends EventDispatcher {
@@ -115,7 +119,11 @@ export class EventManager extends EventDispatcher {
 
     /** Whether dispatching the event would do anything: it has listeners, or the fake catches it. */
     listening(event: AnyEvent): boolean {
-        return (this.#listeners.get(event)?.length ?? 0) > 0 || this.#faked(event)
+        return (
+            (this.#listeners.get(event)?.length ?? 0) > 0 ||
+            this.#faked(event) ||
+            (event.broadcast !== null && this.#options.broadcaster !== undefined)
+        )
     }
 
     /** Catches dispatched events instead of running their listeners, for the rest of the test. */
@@ -136,17 +144,26 @@ export class EventManager extends EventDispatcher {
         }
     }
 
-    async dispatch(event: AnyEvent, payload: unknown, helper: string): Promise<void> {
+    async dispatch(event: AnyEvent, payload: unknown, helper: string, options: DispatchOptions = {}): Promise<void> {
         this.#check(event, payload, helper)
+        return this.#dispatch(event, payload, helper, this.#socket(event, options))
+    }
+
+    async #dispatch(event: AnyEvent, payload: unknown, helper: string, socket: string | null): Promise<void> {
         const fake = this.#faked(event) ? this.#fake!.fake : null
         const listeners = this.#listeners.get(event) ?? []
-        if (fake === null && listeners.length === 0) return
+        const broadcast = fake === null ? broadcastOf(event) : null
+        if (fake === null && listeners.length === 0 && broadcast === null) return
         const transaction = this.#transaction()
         if (fake !== null) {
             if (transaction === null) fake.record(event, payload)
             else await transaction.afterCommit(() => fake.record(event, payload))
             return
         }
+        if (broadcast !== null && this.#options.broadcaster !== undefined) {
+            await this.#options.broadcaster().broadcast(event, broadcast, payload, socket, helper)
+        }
+        if (listeners.length === 0) return
         if (transaction === null) return this.#run(listeners, payload, helper, false)
         const now = listeners.filter((entry) => entry.listener.options.atDispatch === true)
         const later = listeners.filter((entry) => entry.listener.options.atDispatch !== true)
@@ -159,9 +176,16 @@ export class EventManager extends EventDispatcher {
         )
     }
 
-    dispatchLater(event: AnyEvent, payload: unknown, helper: string): void {
+    dispatchLater(event: AnyEvent, payload: unknown, helper: string, options: DispatchOptions = {}): void {
         this.#check(event, payload, helper)
-        defer(() => this.dispatch(event, payload, helper))
+        const socket = this.#socket(event, options)
+        defer(() => this.#dispatch(event, payload, helper, socket))
+    }
+
+    /** The socket `{ toOthers: true }` leaves out, read when the event is dispatched. */
+    #socket(event: AnyEvent, options: DispatchOptions): string | null {
+        if (options.toOthers !== true || event.broadcast === null || this.#options.broadcaster === undefined) return null
+        return this.#options.broadcaster().socket()
     }
 
     /** Runs listeners in order: an inline one is awaited, a queued one dispatched. The first error stops the rest. */

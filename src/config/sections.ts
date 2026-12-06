@@ -133,6 +133,22 @@ export interface FeatureConfig {
     table: string
 }
 
+/** A broadcast connection: `driver`, and the driver's own settings. */
+export interface BroadcastConnectionConfig {
+    /** `reverb`, `pusher`, `log`, `null`, or a driver registered with `app.broadcast().extend()`. */
+    driver: string
+    [option: string]: unknown
+}
+
+export interface BroadcastConfig {
+    /** The connection broadcasts go through (BROADCAST_CONNECTION): `null` (the default: they go nowhere), `log`, `reverb` or `pusher`. */
+    connection: string
+    /** The connections, by name. */
+    connections: Record<string, BroadcastConnectionConfig>
+    /** Where broadcasts are queued: a queue connection and a queue; null for the queue's own defaults. */
+    queue: { connection: string | null; name: string | null }
+}
+
 /** A disk: where files are kept. The driver reads its own settings from the rest. */
 export interface StorageDiskConfig {
     /** `local`, `s3`, or one registered with `app.storage().extend()`. */
@@ -290,6 +306,7 @@ export interface Config {
     session: SessionConfig
     auth: AuthConfig
     mail: MailConfig
+    broadcasting: BroadcastConfig
     database: DatabaseConfig
     cache: CacheConfig
     feature: FeatureConfig
@@ -451,6 +468,33 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             connection: env.string('CACHE_CONNECTION') ?? null,
             table: env.string('CACHE_TABLE', 'cache'),
             redisConnection: 'cache',
+        },
+        broadcasting: {
+            connection: env.string('BROADCAST_CONNECTION', 'null'),
+            connections: {
+                reverb: {
+                    driver: 'reverb',
+                    appId: env.string('REVERB_APP_ID') || null,
+                    key: env.string('REVERB_APP_KEY') || null,
+                    secret: env.string('REVERB_APP_SECRET') || null,
+                    host: env.string('REVERB_HOST', 'localhost'),
+                    port: env.number('REVERB_PORT', 8080),
+                    scheme: env.string('REVERB_SCHEME', 'http'),
+                },
+                pusher: {
+                    driver: 'pusher',
+                    appId: env.string('PUSHER_APP_ID') || null,
+                    key: env.string('PUSHER_APP_KEY') || null,
+                    secret: env.string('PUSHER_APP_SECRET') || null,
+                    cluster: env.string('PUSHER_APP_CLUSTER', 'mt1'),
+                    host: env.string('PUSHER_HOST') || null,
+                    port: env.number('PUSHER_PORT', 443),
+                    scheme: env.string('PUSHER_SCHEME', 'https'),
+                },
+                log: { driver: 'log' },
+                null: { driver: 'null' },
+            },
+            queue: { connection: env.string('BROADCAST_QUEUE_CONNECTION') || null, name: env.string('BROADCAST_QUEUE') || null },
         },
         feature: {
             // Values go to the database once the application names one, and stay in memory before that and in tests.
