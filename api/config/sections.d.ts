@@ -141,6 +141,51 @@ export interface BroadcastConfig {
         name: string | null;
     };
 }
+/** One application the WebSocket server serves: the credentials it publishes and signs with, and its limits. */
+export interface ReverbAppConfig {
+    /** The id the application publishes with (REVERB_APP_ID). */
+    id: string;
+    /** The key browsers connect with (REVERB_APP_KEY). */
+    key: string;
+    /** The secret that signs published events and subscriptions (REVERB_APP_SECRET). */
+    secret: string;
+    /**
+     * The hosts browsers may connect from (REVERB_APP_ALLOWED_ORIGINS, separated by commas), matched against the host of
+     * a connection's Origin header. `*` matches any part of a host, as in `*.example.com`; a lone `*` allows any origin.
+     * Default: the host of APP_URL.
+     */
+    allowedOrigins: string[];
+    /** How long a connection may stay silent before the server pings it; it is closed if it stays silent as long again. */
+    pingInterval: Temporal.Duration;
+    /** How long browsers wait without hearing from the server before they ping it, which the server tells them. */
+    activityTimeout: Temporal.Duration;
+    /** The largest message a browser may send, in bytes (REVERB_APP_MAX_MESSAGE_SIZE). */
+    maxMessageSize: number;
+    /** How many connections the application may hold open at once (REVERB_APP_MAX_CONNECTIONS); null for no limit. */
+    maxConnections: number | null;
+    /** How many messages a connection may send in a window, and what happens to one that sends more. */
+    rateLimiting: {
+        enabled: boolean;
+        maxAttempts: number;
+        decay: Temporal.Duration;
+        terminate: boolean;
+    };
+}
+/** The WebSocket server of `mimar reverb:start`. */
+export interface ReverbConfig {
+    server: {
+        /** The address it listens on (REVERB_SERVER_HOST). */
+        host: string;
+        /** The port it listens on (REVERB_SERVER_PORT). */
+        port: number;
+        /** A prefix for every route, such as `/reverb` behind a proxy (REVERB_SERVER_PATH). */
+        path: string;
+        /** The largest body an HTTP API request may have, in bytes (REVERB_MAX_REQUEST_SIZE). */
+        maxRequestSize: number;
+    };
+    /** The applications it serves: the one in REVERB_APP_* when REVERB_APP_ID is set. */
+    apps: ReverbAppConfig[];
+}
 /** A disk: where files are kept. The driver reads its own settings from the rest. */
 export interface StorageDiskConfig {
     /** `local`, `s3`, or one registered with `app.storage().extend()`. */
@@ -293,6 +338,7 @@ export interface Config {
     auth: AuthConfig;
     mail: MailConfig;
     broadcasting: BroadcastConfig;
+    reverb: ReverbConfig;
     database: DatabaseConfig;
     cache: CacheConfig;
     feature: FeatureConfig;

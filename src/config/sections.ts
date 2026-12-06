@@ -149,6 +149,48 @@ export interface BroadcastConfig {
     queue: { connection: string | null; name: string | null }
 }
 
+/** One application the WebSocket server serves: the credentials it publishes and signs with, and its limits. */
+export interface ReverbAppConfig {
+    /** The id the application publishes with (REVERB_APP_ID). */
+    id: string
+    /** The key browsers connect with (REVERB_APP_KEY). */
+    key: string
+    /** The secret that signs published events and subscriptions (REVERB_APP_SECRET). */
+    secret: string
+    /**
+     * The hosts browsers may connect from (REVERB_APP_ALLOWED_ORIGINS, separated by commas), matched against the host of
+     * a connection's Origin header. `*` matches any part of a host, as in `*.example.com`; a lone `*` allows any origin.
+     * Default: the host of APP_URL.
+     */
+    allowedOrigins: string[]
+    /** How long a connection may stay silent before the server pings it; it is closed if it stays silent as long again. */
+    pingInterval: Temporal.Duration
+    /** How long browsers wait without hearing from the server before they ping it, which the server tells them. */
+    activityTimeout: Temporal.Duration
+    /** The largest message a browser may send, in bytes (REVERB_APP_MAX_MESSAGE_SIZE). */
+    maxMessageSize: number
+    /** How many connections the application may hold open at once (REVERB_APP_MAX_CONNECTIONS); null for no limit. */
+    maxConnections: number | null
+    /** How many messages a connection may send in a window, and what happens to one that sends more. */
+    rateLimiting: { enabled: boolean; maxAttempts: number; decay: Temporal.Duration; terminate: boolean }
+}
+
+/** The WebSocket server of `mimar reverb:start`. */
+export interface ReverbConfig {
+    server: {
+        /** The address it listens on (REVERB_SERVER_HOST). */
+        host: string
+        /** The port it listens on (REVERB_SERVER_PORT). */
+        port: number
+        /** A prefix for every route, such as `/reverb` behind a proxy (REVERB_SERVER_PATH). */
+        path: string
+        /** The largest body an HTTP API request may have, in bytes (REVERB_MAX_REQUEST_SIZE). */
+        maxRequestSize: number
+    }
+    /** The applications it serves: the one in REVERB_APP_* when REVERB_APP_ID is set. */
+    apps: ReverbAppConfig[]
+}
+
 /** A disk: where files are kept. The driver reads its own settings from the rest. */
 export interface StorageDiskConfig {
     /** `local`, `s3`, or one registered with `app.storage().extend()`. */
@@ -307,6 +349,7 @@ export interface Config {
     auth: AuthConfig
     mail: MailConfig
     broadcasting: BroadcastConfig
+    reverb: ReverbConfig
     database: DatabaseConfig
     cache: CacheConfig
     feature: FeatureConfig
@@ -315,6 +358,15 @@ export interface Config {
     queue: QueueConfig
     vite: ViteConfig
     inertia: InertiaConfig
+}
+
+/** The host of a URL, for the WebSocket server's allowed origins; `*` when it is not one. */
+function originHost(url: string): string {
+    try {
+        return new URL(url).hostname || '*'
+    } catch {
+        return '*'
+    }
 }
 
 /** A problem with the configuration that is not a single variable's value. */
@@ -495,6 +547,35 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 null: { driver: 'null' },
             },
             queue: { connection: env.string('BROADCAST_QUEUE_CONNECTION') || null, name: env.string('BROADCAST_QUEUE') || null },
+        },
+        reverb: {
+            server: {
+                host: env.string('REVERB_SERVER_HOST', '0.0.0.0'),
+                port: env.number('REVERB_SERVER_PORT', 8080),
+                path: env.string('REVERB_SERVER_PATH', ''),
+                // Room for the largest broadcast the application sends: 10 KB of data, escaped, on 100 channels.
+                maxRequestSize: env.bytes('REVERB_MAX_REQUEST_SIZE', '64kb'),
+            },
+            apps: env.has('REVERB_APP_ID')
+                ? [
+                      {
+                          id: env.string('REVERB_APP_ID', ''),
+                          key: env.string('REVERB_APP_KEY', ''),
+                          secret: env.string('REVERB_APP_SECRET', ''),
+                          allowedOrigins: [...env.list('REVERB_APP_ALLOWED_ORIGINS', [originHost(url)])],
+                          pingInterval: env.duration('REVERB_APP_PING_INTERVAL', '60s'),
+                          activityTimeout: env.duration('REVERB_APP_ACTIVITY_TIMEOUT', '30s'),
+                          maxMessageSize: env.bytes('REVERB_APP_MAX_MESSAGE_SIZE', 10_000),
+                          maxConnections: env.has('REVERB_APP_MAX_CONNECTIONS') ? env.number('REVERB_APP_MAX_CONNECTIONS', 0) : null,
+                          rateLimiting: {
+                              enabled: env.boolean('REVERB_APP_RATE_LIMITING_ENABLED', false),
+                              maxAttempts: env.number('REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS', 60),
+                              decay: Temporal.Duration.from({ seconds: env.number('REVERB_APP_RATE_LIMIT_DECAY_SECONDS', 1) }),
+                              terminate: env.boolean('REVERB_APP_RATE_LIMIT_TERMINATE', false),
+                          },
+                      },
+                  ]
+                : [],
         },
         feature: {
             // Values go to the database once the application names one, and stay in memory before that and in tests.

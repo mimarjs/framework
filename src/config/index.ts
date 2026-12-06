@@ -24,6 +24,8 @@ export {
     type QueueConnectionConfig,
     type RedisConfig,
     type RedisConnectionConfig,
+    type ReverbAppConfig,
+    type ReverbConfig,
     type ServerConfig,
     type SessionConfig,
     type SslMode,
