@@ -163,6 +163,12 @@ export interface ReverbAppConfig {
     maxMessageSize: number;
     /** How many connections the application may hold open at once (REVERB_APP_MAX_CONNECTIONS); null for no limit. */
     maxConnections: number | null;
+    /**
+     * Who may send client events, such as Echo's whispers, on private and presence channels
+     * (REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM): `members`, the connections subscribed to the channel; `all`, any
+     * connection; `none`, nobody. Default: `members`.
+     */
+    acceptClientEventsFrom: 'members' | 'all' | 'none';
     /** How many messages a connection may send in a window, and what happens to one that sends more. */
     rateLimiting: {
         enabled: boolean;

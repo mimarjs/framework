@@ -163,10 +163,19 @@ const routes: readonly { readonly method: string; readonly pattern: RegExp; read
             pattern: /^\/apps\/([^/]+)\/channels\/([^/]+)\/users$/,
             names: ['app', 'channel'],
             answer: (app, _request, params) => {
-                const channel = app.channel(params.channel!)
-                if (channel === null) return [404, {}]
-                if (channel.kind !== 'presence') return [400, {}]
-                return [200, { users: [] }]
+                const users = app.users(params.channel!)
+                if (users === 'unoccupied') return [404, {}]
+                if (users === 'not presence') return [400, {}]
+                return [200, { users: users.map((id) => ({ id })) }]
+            },
+        },
+        {
+            method: 'POST',
+            pattern: /^\/apps\/([^/]+)\/users\/([^/]+)\/terminate_connections$/,
+            names: ['app', 'user'],
+            answer: (app, _request, params) => {
+                app.terminate(params.user!)
+                return [200, {}]
             },
         },
     ]

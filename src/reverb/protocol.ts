@@ -17,6 +17,8 @@ export const pusherErrors = Object.freeze({
     pongNotReceived: { code: 4201, message: 'Pong reply not received in time' },
     rateLimited: { code: 4301, message: 'Rate limit exceeded' },
     clientEvents: { code: 4301, message: 'Client events are accepted on private and presence channels only' },
+    clientEventsDisabled: { code: 4301, message: 'The app does not have client messaging enabled.' },
+    notAMember: { code: 4009, message: 'The client is not a member of the specified channel.' },
 } satisfies Record<string, PusherError>)
 
 /** A message for a connection: `{"event":…,"data":"…","channel":…}`, with `data` encoded as a string. */
@@ -31,11 +33,39 @@ export function errorFrame(error: PusherError): string {
     return frame('pusher:error', { code: error.code, message: error.message })
 }
 
+/**
+ * A client event for the channel's other subscribers. Its data stays JSON rather than a string, as browsers sent it,
+ * with the sender's `user_id` on a presence channel, which the server sets so a member cannot speak for another.
+ */
+export function clientEventFrame(event: string, channel: string, data: unknown, userId: unknown): string {
+    const message: Record<string, unknown> = { event, channel, data: data ?? null }
+    if (userId !== null && userId !== undefined) message.user_id = userId
+    return JSON.stringify(message)
+}
+
+/** Who a presence subscription's `channel_data` says subscribes. */
+export interface Member {
+    /** The `user_id` as the application signed it, a string or a number; null when it names none. */
+    readonly id: unknown
+    /** The id as text, so the number 1 and the string "1" are one user; null when it names none. */
+    readonly key: string | null
+    /** The `user_info`, or null. */
+    readonly info: unknown
+}
+
 /** What a message from a browser asks for. */
 export type ClientMessage =
     | { readonly kind: 'ping' }
     | { readonly kind: 'pong' }
-    | { readonly kind: 'subscribe'; readonly channel: string; readonly auth: string | null; readonly channelData: string | null }
+    | {
+          readonly kind: 'subscribe'
+          readonly channel: string
+          readonly auth: string | null
+          /** The `channel_data` exactly as sent, which the signature covers. */
+          readonly channelData: string | null
+          /** Who `channelData` says subscribes, or null without it. */
+          readonly member: Member | null
+      }
     | { readonly kind: 'unsubscribe'; readonly channel: string }
     | { readonly kind: 'client'; readonly event: string; readonly channel: string; readonly data: unknown }
     | { readonly kind: 'ignored' }
@@ -60,6 +90,19 @@ function decoded(data: unknown): unknown {
 function optionalString(value: unknown): string | null | undefined {
     if (value === undefined || value === null) return null
     return typeof value === 'string' ? value : undefined
+}
+
+/** The member a subscription's `channel_data` names; undefined when it is not a JSON object. */
+function parseMember(channelData: string): Member | undefined {
+    let data: unknown
+    try {
+        data = JSON.parse(channelData)
+    } catch {
+        return undefined
+    }
+    if (!isObject(data)) return undefined
+    const id = data.user_id ?? null
+    return { id, key: id === null ? null : typeof id === 'string' ? id : JSON.stringify(id), info: data.user_info ?? null }
 }
 
 /** Reads one message from a browser. */
@@ -88,7 +131,9 @@ export function parseMessage(text: string): ClientMessage {
                 const auth = optionalString(fields.auth)
                 const channelData = optionalString(fields.channel_data)
                 if (auth === undefined || channelData === undefined) return invalid
-                return { kind: 'subscribe', channel: fields.channel, auth, channelData }
+                const member = channelData === null ? null : parseMember(channelData)
+                if (member === undefined) return invalid
+                return { kind: 'subscribe', channel: fields.channel, auth, channelData, member }
             }
             default:
                 return invalid
@@ -99,13 +144,22 @@ export function parseMessage(text: string): ClientMessage {
     return { kind: 'client', event, channel: message.channel, data }
 }
 
-/** Who may subscribe to a channel, by its name's prefix. */
+/**
+ * Who may subscribe to a channel, by its name's prefix: anyone to a public channel; a connection the application
+ * signed for to a private one (`private-`, `private-encrypted-` included, whose data the server passes on unread); a
+ * signed member to a presence one (`presence-`).
+ */
 export type ChannelKind = 'public' | 'private' | 'presence'
 
 export function channelKind(name: string): ChannelKind {
     if (name.startsWith('private-')) return 'private'
     if (name.startsWith('presence-')) return 'presence'
     return 'public'
+}
+
+/** Whether a channel replays its latest event to each new subscriber: `cache-`, `private-cache-`, `presence-cache-`. */
+export function channelCaches(name: string): boolean {
+    return /^(?:private-(?:encrypted-)?|presence-)?cache-/.test(name)
 }
 
 /** The longest channel name a connection may subscribe to, Pusher's limit. */

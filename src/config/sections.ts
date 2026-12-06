@@ -171,6 +171,12 @@ export interface ReverbAppConfig {
     maxMessageSize: number
     /** How many connections the application may hold open at once (REVERB_APP_MAX_CONNECTIONS); null for no limit. */
     maxConnections: number | null
+    /**
+     * Who may send client events, such as Echo's whispers, on private and presence channels
+     * (REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM): `members`, the connections subscribed to the channel; `all`, any
+     * connection; `none`, nobody. Default: `members`.
+     */
+    acceptClientEventsFrom: 'members' | 'all' | 'none'
     /** How many messages a connection may send in a window, and what happens to one that sends more. */
     rateLimiting: { enabled: boolean; maxAttempts: number; decay: Temporal.Duration; terminate: boolean }
 }
@@ -567,6 +573,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                           activityTimeout: env.duration('REVERB_APP_ACTIVITY_TIMEOUT', '30s'),
                           maxMessageSize: env.bytes('REVERB_APP_MAX_MESSAGE_SIZE', 10_000),
                           maxConnections: env.has('REVERB_APP_MAX_CONNECTIONS') ? env.number('REVERB_APP_MAX_CONNECTIONS', 0) : null,
+                          acceptClientEventsFrom: env.enum('REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM', ['members', 'all', 'none'], 'members'),
                           rateLimiting: {
                               enabled: env.boolean('REVERB_APP_RATE_LIMITING_ENABLED', false),
                               maxAttempts: env.number('REVERB_APP_RATE_LIMIT_MAX_ATTEMPTS', 60),

@@ -12,7 +12,16 @@ import { MimarError } from '../errors/index.ts'
 import type { Frozen } from '../support/index.ts'
 import { answerApi } from './api.ts'
 import { Connection, type ReverbActivity, ReverbApp } from './app.ts'
-import { channelKind, errorFrame, frame, maxChannelName, type PusherError, parseMessage, pusherErrors } from './protocol.ts'
+import {
+    type ClientMessage,
+    channelKind,
+    errorFrame,
+    frame,
+    maxChannelName,
+    type PusherError,
+    parseMessage,
+    pusherErrors,
+} from './protocol.ts'
 import type { WsModule, WsServer, WsSocket } from './ws.ts'
 
 /** Thrown when the server's settings cannot work, before it starts. */
@@ -302,14 +311,16 @@ export class ReverbServer {
                 this.#fail(connection, pusherErrors.invalidMessage)
                 return
             case 'subscribe':
-                this.#subscribe(connection, message.channel)
+                this.#subscribe(connection, message)
                 return
             case 'unsubscribe':
                 app.unsubscribe(connection, message.channel)
                 return
-            case 'client':
-                this.#fail(connection, channelKind(message.channel) === 'public' ? pusherErrors.clientEvents : pusherErrors.unauthorized)
+            case 'client': {
+                const error = app.whisper(connection, message.event, message.channel, message.data)
+                if (error !== null) this.#fail(connection, error)
                 return
+            }
         }
     }
 
@@ -318,24 +329,24 @@ export class ReverbServer {
         this.#activity({ kind: 'error', app: connection.app.id, socket: connection.socketId, error })
     }
 
-    #subscribe(connection: Connection, name: string): void {
+    /**
+     * Subscribes a connection to a channel: a public one at once; a private or presence one when its `auth` is the
+     * application's signature, which /broadcasting/auth gave the browser. A wrong one is answered with 4009 and the
+     * connection stays open, as Laravel Reverb answers it.
+     */
+    #subscribe(connection: Connection, message: Extract<ClientMessage, { kind: 'subscribe' }>): void {
+        const name = message.channel
         if (name === '' || name.length > maxChannelName) {
             const reason = name === '' ? 'Channel name is empty' : 'Channel name is too long'
             connection.send(frame('pusher:subscription_error', { type: 'InvalidChannelName', error: reason, status: 4300 }, name))
             return
         }
-        if (channelKind(name) !== 'public') {
-            connection.send(
-                frame(
-                    'pusher:subscription_error',
-                    { type: 'AuthError', error: 'This server serves public channels only', status: 4300 },
-                    name,
-                ),
-            )
+        const { app } = connection
+        if (channelKind(name) !== 'public' && !app.authorizes(connection, name, message.auth, message.channelData)) {
+            this.#fail(connection, pusherErrors.unauthorized)
             return
         }
-        connection.app.subscribe(connection, name)
-        connection.send(frame('pusher_internal:subscription_succeeded', {}, name))
+        app.subscribe(connection, name, message.channelData, message.member)
     }
 
     /** Pings each connection silent for its ping interval, and closes one that stayed silent as long again. */
