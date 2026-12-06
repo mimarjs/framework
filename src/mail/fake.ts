@@ -1,9 +1,9 @@
-// What `mail.fake()` returns: every message the application would have sent, with its mailable and data, and
-// assertions about them. Nothing reaches a transport while the fake is on.
+// What `mail.fake()` returns: every message the application would have sent or queued, with its mailable and data,
+// and assertions about them. Nothing reaches a transport or a queue while the fake is on.
 import assert from 'node:assert/strict'
 import { type AddressInput, checkAddress, formatAddress, type MailAddress } from './address.ts'
 import type { Mail } from './mail.ts'
-import type { BuiltMessage } from './transport.ts'
+import type { BuiltMessage, MailAttachment } from './transport.ts'
 
 function addressOf(input: AddressInput | MailAddress): string {
     return checkAddress(input).address.toLowerCase()
@@ -50,6 +50,18 @@ export class SentMail<D = unknown> {
     get from(): MailAddress {
         return this.message.from
     }
+    /** The attachments and inline images, read as they would have been sent. */
+    get attachments(): readonly MailAttachment[] {
+        return this.message.attachments
+    }
+
+    /** Whether the message attaches a file of this name (and type), not counting inline images. */
+    hasAttachment(filename: string, contentType?: string): boolean {
+        return this.message.attachments.some(
+            (file) =>
+                file.contentId === null && file.filename === filename && (contentType === undefined || file.contentType === contentType),
+        )
+    }
 
     /** Whether the message is addressed to `recipient` (an address, `{ address }` or a row with an email). */
     hasTo(recipient: AddressInput): boolean {
@@ -69,9 +81,25 @@ export class SentMail<D = unknown> {
     }
 }
 
-/** Captures messages instead of sending them, for one application. */
+/** A message the fake caught on its way to the queue, and how long it would have waited. */
+export class QueuedMail<D = unknown> extends SentMail<D> {
+    /** The delay `later()` gave, in milliseconds; 0 for `queue()`. */
+    readonly delay: number
+
+    constructor(mail: Mail<D>, data: D, mailer: string, message: BuiltMessage, delay: number) {
+        super(mail, data, mailer, message)
+        this.delay = delay
+    }
+}
+
+const times = (count: number) => (count === 1 ? 'once' : `${count} times`)
+
+/** Captures messages instead of sending or queuing them, for one application. */
 export class MailFake {
+    /** The messages sent with `send()`, in order. */
     readonly messages: SentMail[] = []
+    /** The messages queued with `queue()` or `later()`, in order. */
+    readonly queuedMessages: QueuedMail[] = []
     readonly #nameOf: (mail: Mail<unknown>) => string
 
     constructor(nameOf: (mail: Mail<unknown>) => string) {
@@ -85,12 +113,19 @@ export class MailFake {
         )
     }
 
-    #summary(): string {
-        if (this.messages.length === 0) return 'Nothing was sent.'
-        const lines = this.messages.map(
+    /** The queued messages of `mail` (that match `predicate`), in the order they were queued. */
+    queued<D>(mail: Mail<D>, predicate?: (message: QueuedMail<D>) => boolean): QueuedMail<D>[] {
+        return (this.queuedMessages as QueuedMail<D>[]).filter(
+            (message) => message.mail === mail && (predicate === undefined || predicate(message)),
+        )
+    }
+
+    #summary(list: readonly SentMail[] = this.messages, verb = 'Sent'): string {
+        if (list.length === 0) return `Nothing was ${verb.toLowerCase()}.`
+        const lines = list.map(
             (message) => `${this.#nameOf(message.mail as Mail<unknown>)} to ${message.to.map(formatAddress).join(', ') || '(no one)'}`,
         )
-        return `Sent: ${lines.join('; ')}.`
+        return `${verb}: ${lines.join('; ')}.`
     }
 
     /** Fails unless `mail` was sent (with a message that matches `predicate`). */
@@ -98,10 +133,13 @@ export class MailFake {
         if (this.sent(mail, predicate).length > 0) return
         const name = this.#nameOf(mail as Mail<unknown>)
         const some = this.sent(mail).length
+        const queued = this.queued(mail).length
         assert.fail(
             predicate !== undefined && some > 0
-                ? `${name} was sent ${some === 1 ? 'once' : `${some} times`}, but no message matched the check. ${this.#summary()}`
-                : `Expected ${name} to be sent, but it was not. ${this.#summary()}`,
+                ? `${name} was sent ${times(some)}, but no message matched the check. ${this.#summary()}`
+                : queued > 0
+                  ? `Expected ${name} to be sent, but it was queued. Check queued mail with assertQueued().`
+                  : `Expected ${name} to be sent, but it was not. ${this.#summary()}`,
         )
     }
 
@@ -109,9 +147,51 @@ export class MailFake {
     assertSentTimes<D>(mail: Mail<D>, count: number): void {
         const sent = this.sent(mail).length
         if (sent !== count) {
-            const times = (n: number) => (n === 1 ? 'once' : `${n} times`)
             assert.fail(`Expected ${this.#nameOf(mail as Mail<unknown>)} to be sent ${times(count)}, but it was sent ${times(sent)}.`)
         }
+    }
+
+    /** Fails unless `mail` was queued (with a message that matches `predicate`). */
+    assertQueued<D>(mail: Mail<D>, predicate?: (message: QueuedMail<D>) => boolean): void {
+        if (this.queued(mail, predicate).length > 0) return
+        const name = this.#nameOf(mail as Mail<unknown>)
+        const some = this.queued(mail).length
+        assert.fail(
+            predicate !== undefined && some > 0
+                ? `${name} was queued ${times(some)}, but no message matched the check. ${this.#summary(this.queuedMessages, 'Queued')}`
+                : this.sent(mail).length > 0
+                  ? `Expected ${name} to be queued, but it was sent at once. Check sent mail with assertSent().`
+                  : `Expected ${name} to be queued, but it was not. ${this.#summary(this.queuedMessages, 'Queued')}`,
+        )
+    }
+
+    /** Fails unless `mail` was queued exactly `count` times. */
+    assertQueuedTimes<D>(mail: Mail<D>, count: number): void {
+        const queued = this.queued(mail).length
+        if (queued !== count) {
+            assert.fail(`Expected ${this.#nameOf(mail as Mail<unknown>)} to be queued ${times(count)}, but it was queued ${times(queued)}.`)
+        }
+    }
+
+    /** Fails when `mail` was queued (with a message that matches `predicate`). */
+    assertNotQueued<D>(mail: Mail<D>, predicate?: (message: QueuedMail<D>) => boolean): void {
+        const found = this.queued(mail, predicate)
+        if (found.length > 0) {
+            assert.fail(
+                `Expected ${this.#nameOf(mail as Mail<unknown>)} not to be queued, but it was queued to ${found[0]!.to.map(formatAddress).join(', ')}.`,
+            )
+        }
+    }
+
+    /** Fails when anything was queued. */
+    assertNothingQueued(): void {
+        if (this.queuedMessages.length > 0) assert.fail(`Expected no mail to be queued. ${this.#summary(this.queuedMessages, 'Queued')}`)
+    }
+
+    /** Fails when anything was sent or queued. */
+    assertNothingOutgoing(): void {
+        this.assertNothingSent()
+        this.assertNothingQueued()
     }
 
     /** Fails when `mail` was sent (with a message that matches `predicate`). */

@@ -11,7 +11,10 @@ export declare function isHtml(value: unknown): value is Html;
 export declare class UnsafeInterpolationError extends MimarError {
     constructor(message: string);
 }
-/** A URL attribute's value with a scheme other than http, https, mailto or tel becomes `about:invalid#unsafe`. */
+/**
+ * A URL attribute's value with a scheme other than http, https, mailto, tel or cid becomes `about:invalid#unsafe`.
+ * `cid:` names a part of the same mail message (an inline image); a browser resolves it to nothing.
+ */
 export declare function safeUrl(value: string): string;
 /**
  * Builds markup. `null`, `undefined` and `false` render nothing; arrays are joined; `Html` values are inserted as they

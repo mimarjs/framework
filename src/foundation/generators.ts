@@ -17,6 +17,7 @@ import {
     factoryStub,
     jobStub,
     listenerStub,
+    mailStub,
     middlewareStub,
     migrationStub,
     modelStub,
@@ -625,6 +626,35 @@ const makeJob = defineCommand({
     },
 })
 
+const makeMail = defineCommand({
+    name: 'make:mail',
+    description: 'Create a mailable in app/mail.',
+    args: { name: arg.string('The file: order-shipped, OrderShipped, orders/shipped.') },
+    flags: {
+        name: flag.string("The mailable's name, which queued mail keeps when the file moves (default: the file and export).").optional(),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:mail order-shipped' })
+            const base = name.parts[0]!
+            const exported = identifier(studly(base), ['defineMail', 'mailLayout', 'button', 'html'])
+            const mail = flags.name === undefined ? null : definitionName(flags.name, name, 'a mailable')
+            const words = kebab(base).replace(/-/g, ' ')
+            const subject = `${words.charAt(0).toUpperCase()}${words.slice(1)}`
+            const created = write(
+                `app/mail/${[...name.folders, base].join('/')}.ts`,
+                mailStub({ name: exported, mail, subject }),
+                flags.force,
+            )
+            io.line(`Created ${created}`)
+            io.line(
+                `Mailables in app/mail are found when the application starts. Send it: await mail.to(user).send(${exported}.with({ name: user.name, url }))`,
+            )
+        })
+    },
+})
+
 export const generators = Object.freeze([
     makeHandler,
     makeMiddleware,
@@ -639,4 +669,5 @@ export const generators = Object.freeze([
     makeEvent,
     makeListener,
     makeJob,
+    makeMail,
 ])
