@@ -143,7 +143,9 @@ jobs:
     # What a new user gets, end to end: create-mimar, from the installer and the starter on main and this commit, all
     # packed as npm would publish them, makes an application in an empty folder; it builds and passes its own tests; then
     # Chromium registers, verifies the address, signs out and in, moves between pages with Inertia, submits a form the
-    # server refuses and sees the field's error, and signs out (tests/e2e/starter.e2e.ts).
+    # server refuses and sees the field's error, and signs out (tests/e2e/starter.e2e.ts). With broadcasting set up by
+    # reverb:install, a job queued from another process broadcasts on the user's private channel through the WebSocket
+    # server, and a live prop on the page Chromium shows refreshes (tests/e2e/live.e2e.ts).
     e2e:
         name: End to end (create-mimar, Chromium)
         needs: refs
@@ -179,6 +181,9 @@ jobs:
                   git -C starter archive --prefix=mimar/ --output ../starter.tar.gz HEAD
             - name: Create the application, as create-mimar does
               run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --from starter.tar.gz --mimar "$(ls mimarjs-*.tgz)" --no-interaction
+            - name: Set up broadcasting through the WebSocket server
+              run: npx mimar reverb:install && npm install
+              working-directory: my-app
             - run: npm run build
               working-directory: my-app
             - run: npm test

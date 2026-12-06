@@ -15,6 +15,7 @@ import { Application } from 'mimarjs'
 import { BroadcastManager, type PusherClient, signChannel } from 'mimarjs/broadcast'
 import { Password } from 'mimarjs/hash'
 import { json } from 'mimarjs/http'
+import { defineNotification, notify } from 'mimarjs/notification'
 import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import Pusher from 'pusher-js'
 import WebSocket from 'ws'
@@ -916,6 +917,21 @@ describe('pusher-js and Laravel Echo', () => {
                 })
                 assert.deepEqual(await announced, { text: 'hello', rooms: [1] })
                 assert.deepEqual(await inRoom, { text: 'hello', rooms: [1] })
+
+                // A notification's broadcast reaches Echo's notification() on the user's own channel.
+                const own = ada.private(`auth_users.${people.ada.id}`)
+                await subscribed(own)
+                await assert.rejects(subscribed(grace.private(`auth_users.${people.ada.id}`)), /AuthError/)
+                const notified = once<Record<string, unknown>>((resolve) => own.notification(resolve), 'notification')
+                const Shipped = defineNotification({
+                    name: 'orders.shipped',
+                    via: ['broadcast'],
+                    broadcast: (_user: User, data: { orderId: number }) => ({ orderId: data.orderId }),
+                })
+                await instance.app.scope(() => notify(people.ada, Shipped.with({ orderId: 7 })))
+                const notification = await notified
+                assert.match(String(notification.id), /^[0-9A-HJKMNP-TV-Z]{26}$/)
+                assert.deepEqual(notification, { orderId: 7, id: notification.id, type: 'orders.shipped' })
 
                 const leaving = once<unknown>((resolve) => room.leaving(resolve))
                 alan.leave('rooms.1')

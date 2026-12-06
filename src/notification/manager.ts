@@ -9,7 +9,7 @@ import { type AnyJob, defineJob, JobPayloadError } from '../queue/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { ulid } from '../str/index.ts'
 import { encodePlainData, NotPlainDataError } from '../support/index.ts'
-import { databaseChannel, mailChannel, type NotificationChannel, type NotificationChannelFactory } from './channels.ts'
+import { broadcastChannel, databaseChannel, mailChannel, type NotificationChannel, type NotificationChannelFactory } from './channels.ts'
 import { modelOf, recipientKey } from './database.ts'
 import { describeRecipient, NotificationFake, SentNotification } from './fake.ts'
 import {
@@ -80,7 +80,11 @@ export interface NotificationManagerOptions {
     readonly clock: { now(): Temporal.Instant }
 }
 
-const builtIn: Readonly<Record<string, NotificationChannel>> = Object.freeze({ mail: mailChannel, database: databaseChannel })
+const builtIn: Readonly<Record<string, NotificationChannel>> = Object.freeze({
+    mail: mailChannel,
+    database: databaseChannel,
+    broadcast: broadcastChannel,
+})
 
 /** A recipient and the channels it gets, worked out before anything is delivered. */
 interface Planned {

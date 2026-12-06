@@ -1,7 +1,8 @@
-// Notifications: `defineNotification({ via, mail, database })` describes one message that goes out through several
-// channels, chosen per recipient by `via`; `.with(data)` makes one to send with `notify(user, …)`. Each channel the
-// notification uses has a function from the recipient and the data to what that channel delivers.
+// Notifications: `defineNotification({ via, mail, database, broadcast })` describes one message that goes out through
+// several channels, chosen per recipient by `via`; `.with(data)` makes one to send with `notify(user, …)`. Each channel
+// the notification uses has a function from the recipient and the data to what that channel delivers.
 import { MimarError } from '../errors/index.ts'
+import { type BroadcastChannel, isChannel } from '../events/index.ts'
 import type { Mailable, Recipients } from '../mail/index.ts'
 import type { DurationInput } from '../support/index.ts'
 
@@ -19,9 +20,11 @@ export interface NotificationChannels {
     mail: Mailable<any>
     /** The row's data, stored as JSON in the notifications table: plain data. */
     database: Readonly<Record<string, unknown>>
+    /** The data browsers receive on the recipient's private channel, with the notification's `id` and `type`. */
+    broadcast: Readonly<Record<string, unknown>>
 }
 
-/** A channel's name: `mail`, `database`, or one a provider added to `NotificationChannels`. */
+/** A channel's name: `mail`, `database`, `broadcast`, or one a provider added to `NotificationChannels`. */
 export type ChannelName = keyof NotificationChannels & string
 
 /** What a notification's function for channel `C` takes and returns. */
@@ -34,6 +37,8 @@ export type ChannelFunction<C extends ChannelName, R, D> = (
 export interface NotificationRoutes {
     /** Who the mail goes to: an address, `{ address, name }`, or a list. */
     readonly mail?: Recipients
+    /** The channels the broadcast goes out on: `privateChannel('orders.1')`, its full name `'private-orders.1'`, or a list. */
+    readonly broadcast?: BroadcastChannel | string | readonly (BroadcastChannel | string)[]
     readonly [channel: string]: unknown
 }
 
@@ -51,7 +56,21 @@ export function onDemand(routes: NotificationRoutes): OnDemand {
             "notify.route() takes where to send, by channel: notify.route({ mail: 'billing@customer.example' }, InvoicePaid.with(data)).",
         )
     }
-    return Object.freeze({ [onDemandBrand]: true as const, routes: Object.freeze({ ...routes }) })
+    const copy: Record<string, unknown> = { ...routes }
+    // Channels are kept by their full names, so a queued delivery carries plain data.
+    if (copy.broadcast !== undefined) copy.broadcast = broadcastRoute(copy.broadcast)
+    return Object.freeze({ [onDemandBrand]: true as const, routes: Object.freeze(copy) as NotificationRoutes })
+}
+
+function broadcastRoute(route: unknown): readonly string[] {
+    const list = Array.isArray(route) ? route : [route]
+    if (list.length === 0 || !list.every((item) => isChannel(item) || (typeof item === 'string' && item !== ''))) {
+        throw new MimarError(
+            'E_INVALID_NOTIFICATION',
+            "notify.route() takes the broadcast's channels: { broadcast: privateChannel('orders.1') }, or a list of them.",
+        )
+    }
+    return Object.freeze(list.map((item: BroadcastChannel | string) => (typeof item === 'string' ? item : item.name)))
 }
 
 /** Whether a recipient came from `notify.route()`: `isOnDemand(recipient) ? recipient.routes.mail : recipient.email`. */
@@ -168,7 +187,7 @@ export function defineNotification<R, D = unknown, C extends ChannelName = never
     if (definition.tries !== undefined && (!Number.isInteger(definition.tries) || definition.tries < 1)) {
         invalid('tries is the number of attempts in all, 1 or more.')
     }
-    for (const key of ['mail', 'database'] as const) {
+    for (const key of ['mail', 'database', 'broadcast'] as const) {
         if (definition[key] !== undefined && typeof definition[key] !== 'function') {
             invalid(`${key} is a function from the recipient and the data to what the channel delivers.`)
         }

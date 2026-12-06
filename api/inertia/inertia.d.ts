@@ -1,7 +1,7 @@
 import { type HttpRequest, HttpResponse, type Middleware } from '../http/index.ts';
 import type { JsonValue } from '../support/index.ts';
 import { type Html } from '../view/index.ts';
-import { AlwaysProp, DeferProp, type Lazy, type MergeOptions, MergeProp, type OnceOptions, OnceProp, OptionalProp, type ScrollOptions, ScrollProp } from './props.ts';
+import { AlwaysProp, DeferProp, type Lazy, LiveProp, type MergeOptions, MergeProp, type OnceOptions, OnceProp, OptionalProp, type ScrollOptions, ScrollProp } from './props.ts';
 import { type PageMetadata } from './resolve.ts';
 import { InertiaResponse } from './response.ts';
 import { type ServerRenderingSettings } from './ssr.ts';
@@ -139,6 +139,12 @@ export declare const inertia: Readonly<{
     once: <T>(load: Lazy<T>, options?: OnceOptions) => OnceProp<T>;
     /** A paginator for `<InfiniteScroll>`: the next page's items are appended as the visitor scrolls. */
     scroll: <T>(value: T | Lazy<T>, options?: ScrollOptions<T>) => ScrollProp<T>;
+    /**
+     * Refreshed by the client whenever an event it names is broadcast:
+     * `inertia.live(() => order.status).on(OrderShipped, { orderId: order.id })`. The page's Echo hears the event, and
+     * Inertia reloads the prop.
+     */
+    live: <T>(value: T | Lazy<T>) => LiveProp<T>;
     /**
      * A full page load of `url`: another site, or a page the Inertia client cannot show. Inertia visits get a 409 that
      * tells the client to go there; other requests a redirect.

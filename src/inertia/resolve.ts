@@ -1,11 +1,14 @@
 // Resolves a page's props for one request: which props this response carries (a first visit, an Inertia visit, a partial
 // reload), evaluating only those, and the metadata the client needs for the rest (deferred groups, merges, once props,
-// infinite scroll). The rules are Laravel's adapter's (inertia-laravel's PropsResolver), prop for prop.
+// infinite scroll, live props). The rules are Laravel's adapter's (inertia-laravel's PropsResolver), prop for prop.
+import { MimarError } from '../errors/index.ts'
 import { milliseconds } from '../time/index.ts'
 import {
     AlwaysProp,
     DeferProp,
     InertiaProp,
+    type LiveListener,
+    LiveProp,
     type MergeSettings,
     MergeProp,
     type OnceSettings,
@@ -50,6 +53,7 @@ export interface PageMetadata {
     rescuedProps?: string[]
     scrollProps?: Record<string, ScrollMetadata & { reset: boolean }>
     onceProps?: Record<string, { prop: string; expiresAt: number | null }>
+    liveProps?: Record<string, { listeners: readonly LiveListener[]; throttle?: number }>
 }
 
 type Container = Record<string, unknown> | unknown[]
@@ -140,6 +144,7 @@ export class PropsResolver {
     readonly #rescued: string[] = []
     readonly #scroll: Record<string, ScrollMetadata & { reset: boolean }> = {}
     readonly #once: Record<string, { prop: string; expiresAt: number | null }> = {}
+    readonly #live: Record<string, { listeners: readonly LiveListener[]; throttle?: number }> = {}
 
     constructor(request: ResolveRequest, currentCursor: (name: string) => string | null = () => null) {
         this.#request = request
@@ -169,6 +174,7 @@ export class PropsResolver {
         if (this.#rescued.length > 0) metadata.rescuedProps = this.#rescued
         if (Object.keys(this.#scroll).length > 0) metadata.scrollProps = this.#scroll
         if (Object.keys(this.#once).length > 0) metadata.onceProps = this.#once
+        if (Object.keys(this.#live).length > 0) metadata.liveProps = this.#live
         return { props: resolved, metadata }
     }
 
@@ -191,7 +197,7 @@ export class PropsResolver {
                 if (second.rescued) continue
                 value = second.value
             }
-            this.#collect(prop, path, value)
+            this.#collect(prop, path, value, parentResolved)
             const item = isContainer(value) ? await this.#walk(value, path, parentResolved || !isContainer(prop)) : value
             if (Array.isArray(result)) result.push(item)
             else result[key] = item
@@ -250,13 +256,32 @@ export class PropsResolver {
         }
     }
 
-    #collect(prop: unknown, path: string, value: unknown): void {
+    #collect(prop: unknown, path: string, value: unknown, parentResolved: boolean): void {
         this.#collectMerge(prop, path)
         if (prop instanceof ScrollProp) {
             const metadata = prop.metadata === null ? paginatorMetadata(value, path, this.#currentCursor) : prop.metadata(value)
             this.#scroll[path] = { ...metadata, reset: this.#request.reset.includes(path) }
         }
         this.#collectOnce(prop, path)
+        if (prop instanceof LiveProp) this.#collectLive(prop, path, parentResolved)
+    }
+
+    /**
+     * A live prop's listeners go with every response that carries it, so a partial reload keeps them up to date; in a
+     * partial reload, with the props it asked for, or inside one whose function ran.
+     */
+    #collectLive(prop: LiveProp<unknown>, path: string, parentResolved: boolean): void {
+        if (prop.listeners.length === 0) {
+            throw new MimarError(
+                'E_INVALID_LIVE_PROP',
+                `inertia.live() at \`${path}\` listens for no event, so nothing would refresh it. Name one: inertia.live(() => …).on(OrderShipped, { orderId }).`,
+            )
+        }
+        if (this.#partial && !parentResolved && !this.#inPartialMetadata(path)) return
+        this.#live[path] =
+            prop.throttleMilliseconds === null
+                ? { listeners: prop.listeners }
+                : { listeners: prop.listeners, throttle: prop.throttleMilliseconds }
     }
 
     /** In a partial reload, metadata goes only with the props it asked for (no ancestor rule) and not the ones it left out. */
@@ -289,7 +314,9 @@ export class PropsResolver {
 
 /** A prop's value: functions are called, promises awaited, and a prop kind gives what it holds. */
 async function evaluate(prop: unknown): Promise<unknown> {
-    if (prop instanceof AlwaysProp || prop instanceof MergeProp || prop instanceof ScrollProp) return run(prop.value)
+    if (prop instanceof AlwaysProp || prop instanceof MergeProp || prop instanceof ScrollProp || prop instanceof LiveProp) {
+        return run(prop.value)
+    }
     if (prop instanceof OptionalProp || prop instanceof DeferProp || prop instanceof OnceProp) return prop.load()
     return run(prop)
 }

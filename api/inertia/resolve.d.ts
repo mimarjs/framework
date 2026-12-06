@@ -1,4 +1,4 @@
-import { type ScrollMetadata } from './props.ts';
+import { type LiveListener, type ScrollMetadata } from './props.ts';
 /** What the request asks for, read from its headers. */
 export interface ResolveRequest {
     /** The component being rendered. */
@@ -37,6 +37,10 @@ export interface PageMetadata {
     onceProps?: Record<string, {
         prop: string;
         expiresAt: number | null;
+    }>;
+    liveProps?: Record<string, {
+        listeners: readonly LiveListener[];
+        throttle?: number;
     }>;
 }
 export declare class PropsResolver {

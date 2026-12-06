@@ -1,4 +1,6 @@
 export {
+    broadcastChannel,
+    broadcastNotificationEvent,
     databaseChannel,
     mailChannel,
     type NotificationChannel,

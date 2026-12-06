@@ -301,6 +301,7 @@ describe('the auth endpoint', () => {
                 const record = logs.records.find((entry) => entry.level === 'warning')!
                 assert.deepEqual(record.context.patterns, [
                     'private orders.{order}',
+                    'private auth_users.{id}',
                     'private teams.{team}.billing',
                     'presence rooms.{room}',
                 ])

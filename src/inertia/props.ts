@@ -1,6 +1,10 @@
 // The prop kinds a page can hold besides plain values and functions. Each is an immutable value: a method such as
 // `.merge()` or `.once()` returns a new one. The resolver in resolve.ts reads them.
+import { MimarError } from '../errors/index.ts'
+import { type AnyEvent, type BroadcastChannel, broadcastOf, type EventDefinition, isChannel, isEvent } from '../events/index.ts'
+import type { PayloadArgs } from '../queue/index.ts'
 import type { DurationInput } from '../support/index.ts'
+import { milliseconds } from '../time/index.ts'
 
 /** A prop evaluated only when the response includes it. */
 export type Lazy<T> = () => T | Promise<T>
@@ -210,6 +214,108 @@ export class ScrollProp<T, Deferred extends boolean = false> extends InertiaProp
             { wrapper: this.wrapper, matchOn: this.matchOn, ...(this.metadata === null ? {} : { metadata: this.metadata }) },
             group,
         )
+    }
+}
+
+/** A channel a live prop listens on: its name without the prefix, and its kind, as the Inertia client takes them. */
+export interface LiveChannel {
+    readonly name: string
+    readonly type: 'public' | 'private' | 'presence'
+}
+
+/** A channel, and the events on it that refresh a live prop. */
+export interface LiveListener {
+    readonly channel: LiveChannel
+    readonly events: readonly string[]
+}
+
+function invalidLive(message: string): never {
+    throw new MimarError('E_INVALID_LIVE_PROP', message)
+}
+
+const prefixes = { public: '', private: 'private-', presence: 'presence-' } as const
+
+/** The channels in `value` when it is a channel or a list of them; null otherwise. */
+function channelsIn(value: unknown): readonly BroadcastChannel[] | null {
+    if (isChannel(value)) return [value]
+    if (Array.isArray(value) && value.length > 0 && value.every((item) => isChannel(item))) return value as BroadcastChannel[]
+    return null
+}
+
+/**
+ * A prop the client refreshes, with a partial reload, whenever one of its events is broadcast:
+ * `inertia.live(() => order.status).on(OrderShipped, { orderId: order.id })`.
+ */
+export class LiveProp<T> extends InertiaProp<T> {
+    readonly value: T | Lazy<T>
+    readonly listeners: readonly LiveListener[]
+    /** The least time between two refreshes, in milliseconds; null leaves it to the client. */
+    readonly throttleMilliseconds: number | null
+
+    constructor(value: T | Lazy<T>, listeners: readonly LiveListener[] = [], throttleMilliseconds: number | null = null) {
+        super()
+        this.value = value
+        this.listeners = listeners
+        this.throttleMilliseconds = throttleMilliseconds
+    }
+
+    /**
+     * Refreshes the prop when the event is broadcast: on the channels its `broadcast.on` gives for this payload, under
+     * the name it is broadcast as (`.on(OrderShipped, { orderId })`). With channels instead of a payload, on those
+     * channels; an event may also be named as it is broadcast, with its channels: `.on('orders.shipped', channel('orders'))`.
+     */
+    on<P>(event: EventDefinition<P>, ...payload: PayloadArgs<P>): LiveProp<T>
+    on(event: AnyEvent | string, channels: BroadcastChannel | readonly BroadcastChannel[]): LiveProp<T>
+    on(event: AnyEvent | string, ...rest: unknown[]): LiveProp<T> {
+        const given = rest[0]
+        const explicit = channelsIn(given)
+        let name: string
+        let channels: readonly BroadcastChannel[]
+        if (typeof event === 'string' && event !== '') {
+            if (explicit === null) {
+                invalidLive(
+                    `inertia.live().on('${event}') names the event as it is broadcast, so the channels come with it: .on('${event}', privateChannel('orders.1')).`,
+                )
+            }
+            name = event
+            channels = explicit
+        } else if (isEvent(event)) {
+            const broadcast = broadcastOf(event)
+            name = broadcast?.as ?? event.name
+            if (explicit !== null) channels = explicit
+            else if (broadcast === null) {
+                invalidLive(
+                    `inertia.live().on(): the event "${event.name}" is not broadcast, so a live prop cannot hear it. Give it broadcast options, or name the channels: .on(event, privateChannel('orders.1')).`,
+                )
+            } else {
+                channels = channelsIn(broadcast.on(given)) ?? []
+                if (channels.length === 0) {
+                    invalidLive(
+                        `inertia.live().on(): the event "${event.name}" is broadcast on no channel for this payload, so a live prop cannot hear it. Name the channels: .on(event, privateChannel('orders.1')).`,
+                    )
+                }
+            }
+        } else {
+            invalidLive(
+                "inertia.live().on() takes an event and its payload, .on(OrderShipped, { orderId }), or the name an event is broadcast as with its channels: .on('orders.shipped', privateChannel('orders.1')).",
+            )
+        }
+        const listeners = [...this.listeners]
+        for (const channel of channels) {
+            const type = channel.kind
+            const live: LiveChannel = { name: channel.name.slice(prefixes[type].length), type }
+            const at = listeners.findIndex((listener) => listener.channel.type === type && listener.channel.name === live.name)
+            if (at === -1) listeners.push(Object.freeze({ channel: Object.freeze(live), events: Object.freeze([name]) }))
+            else if (!listeners[at]!.events.includes(name)) {
+                listeners[at] = Object.freeze({ channel: listeners[at]!.channel, events: Object.freeze([...listeners[at]!.events, name]) })
+            }
+        }
+        return new LiveProp(this.value, Object.freeze(listeners), this.throttleMilliseconds)
+    }
+
+    /** Refreshes it at most once per `duration` (`'2 seconds'`), however many of its events arrive. */
+    throttle(duration: DurationInput): LiveProp<T> {
+        return new LiveProp(this.value, this.listeners, milliseconds(duration))
     }
 }
 
