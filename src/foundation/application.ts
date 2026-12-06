@@ -11,7 +11,7 @@ import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../c
 import { Container } from '../container/index.ts'
 import { Encrypter } from '../crypt/index.ts'
 import { DatabaseManager } from '../db/index.ts'
-import { type AnyListener, EventDispatcher, EventManager, isEvent, isListener } from '../events/index.ts'
+import { type AnyListener, EventBroadcaster, EventDispatcher, EventManager, isEvent, isListener } from '../events/index.ts'
 import { createEnv, type Env, type EnvValues, processEnvironment, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
 import { Faker, FactoryRegistry, isRootFactory, isSeeder, type Seeder } from '../factory/index.ts'
@@ -47,6 +47,7 @@ import {
     VerifyEmailMail,
 } from '../mail/index.ts'
 import { type AnyFeature, FeatureManager, type FeatureStoreFactory, isFeature } from '../feature/index.ts'
+import { type BroadcastDriverFactory, BroadcastManager, broadcastingAuth, broadcastJob } from '../broadcast/index.ts'
 import { type AnyNotification, isNotification, type NotificationChannelFactory, NotificationManager } from '../notification/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
@@ -203,6 +204,7 @@ export class Application implements ScopeApplication, Services {
     readonly #notificationChannels = new Map<string, NotificationChannelFactory>()
     readonly #cacheStores = new Map<string, CacheStoreFactory>()
     readonly #featureStores = new Map<string, FeatureStoreFactory>()
+    readonly #broadcastDrivers = new Map<string, BroadcastDriverFactory>()
     readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #headDefaults: HeadData[] = []
@@ -628,6 +630,21 @@ export class Application implements ScopeApplication, Services {
                 }),
             { internal: true },
         )
+        container.singleton(
+            BroadcastManager,
+            (app) =>
+                new BroadcastManager({
+                    config: config.broadcasting,
+                    drivers: this.#broadcastDrivers,
+                    log: (level, message, values) => app.resolve(LogManager).write(level, message, values),
+                    clock: this.#clock,
+                    jobs: () => app.resolve(JobDispatcher),
+                    database: () => app.resolve(DatabaseManager).connection(),
+                    environment: config.app.environment,
+                }),
+            { internal: true },
+        )
+        container.singleton(EventBroadcaster, (app) => app.resolve(BroadcastManager), { internal: true })
         container.singleton(HttpClientManager, () => new HttpClientManager(), { internal: true })
         container.singleton(
             StorageManager,
@@ -701,6 +718,7 @@ export class Application implements ScopeApplication, Services {
                     app: this,
                     jobs: () => app.resolve(JobDispatcher),
                     database: () => app.resolve(DatabaseManager).connection(),
+                    broadcaster: () => app.resolve(EventBroadcaster),
                 }),
             { internal: true },
         )
@@ -1005,6 +1023,16 @@ export class Application implements ScopeApplication, Services {
             const job = this.resolve(NotificationManager).queueable(notification, identity)
             if (job !== null) registerJob(job, source)
         }
+        // The job every broadcast goes through, when broadcasts are not dropped; not a discovery, so not listed with them.
+        if (
+            BroadcastManager.queues(this.config.broadcasting, this.#broadcastDrivers) &&
+            this.resolve(QueueManager).register(broadcastJob) !== null
+        ) {
+            problem(
+                'E_DUPLICATE_JOB',
+                `Two jobs are named "${broadcastJob.name}":\n  mimarjs/broadcast\n  ${jobSources.get(broadcastJob.name)}`,
+            )
+        }
         for (const { value, source } of discovered) {
             if (isCommand(value)) {
                 const earlier = commandSources.get(value.name)
@@ -1082,6 +1110,22 @@ export class Application implements ScopeApplication, Services {
         run(this.#setup.routing, this.#routing, 'withRouting')
         run(this.#setup.middleware, this.#middleware, 'withMiddleware')
         run(this.#setup.exceptions, this.#exceptions, 'withExceptions')
+
+        // Channel authorization: the channels files register their patterns, and POST /broadcasting/auth answers
+        // subscriptions in the web group.
+        if (this.#routing.channelFiles.length > 0) {
+            const registry = this.resolve(BroadcastManager).channels
+            for (const file of this.#routing.channelFiles) {
+                try {
+                    file(registry)
+                } catch (error) {
+                    problem('E_CHANNELS_FAILED', `A channels file failed: ${(error as Error).message}`)
+                }
+            }
+            this.#routing.web((route) => {
+                route.post('/broadcasting/auth', broadcastingAuth)
+            })
+        }
 
         // 6. Startup checks: everything that can be verified without I/O, all problems together
         try {
@@ -1181,6 +1225,17 @@ export class Application implements ScopeApplication, Services {
                 if (message !== null) problem('E_STORAGE_CONFIG', message)
             }
         }
+        if (!BroadcastManager.knows(config.broadcasting.connection, config.broadcasting, this.#broadcastDrivers)) {
+            const connection = config.broadcasting.connections[config.broadcasting.connection]
+            problem(
+                'E_UNKNOWN_DRIVER',
+                connection === undefined
+                    ? `BROADCAST_CONNECTION is "${config.broadcasting.connection}", which is not a broadcast connection. Use ${Object.keys(config.broadcasting.connections).join(', ')}.`
+                    : `The broadcast connection "${config.broadcasting.connection}" uses the driver "${connection.driver}", which is not a broadcast driver. Use ${BroadcastManager.builtInDrivers.join(', ')}, or register one with app.broadcast().extend().`,
+            )
+        } else {
+            for (const found of BroadcastManager.problems(config.broadcasting, this.#broadcastDrivers)) problem('E_BROADCAST_CONFIG', found)
+        }
         if (!FeatureManager.knows(config.feature.store, this.#featureStores)) {
             problem(
                 'E_UNKNOWN_DRIVER',
@@ -1268,6 +1323,7 @@ export class Application implements ScopeApplication, Services {
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
             notification: () => ({ extend: (name, factory) => void this.#notificationChannels.set(name, factory) }),
             feature: () => ({ extend: (name, factory) => void this.#featureStores.set(name, factory) }),
+            broadcast: () => ({ extend: (name, factory) => void this.#broadcastDrivers.set(name, factory) }),
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
             storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
             queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),

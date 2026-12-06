@@ -1,5 +1,23 @@
 export {
+    type AnyEventBroadcast,
+    type BroadcastChannel,
+    type ChannelKind,
+    channel,
+    channelNamed,
+    type DispatchOptions,
+    type EventBroadcast,
+    type EventBroadcastBase,
+    EventBroadcaster,
+    type EventOptions,
+    InvalidChannelError,
+    isChannel,
+    maxChannelName,
+    presenceChannel,
+    privateChannel,
+} from './broadcast.ts'
+export {
     type AnyEvent,
+    broadcastOf,
     checkEventPayload,
     defineEvent,
     EventDispatcher,

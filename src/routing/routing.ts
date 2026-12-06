@@ -1,13 +1,11 @@
 // Registering route files: what `.withRouting((routing) => …)` and a provider's `app.routing()` receive.
+import type { ChannelFile } from '../broadcast/index.ts'
 import type { HealthCheck } from '../http/index.ts'
 import { normalizePath } from './paths.ts'
 import { type RouteDefinition, type Router, RouterRecorder } from './router.ts'
 
 /** A route file: `export default (route: Router) => { … }`. */
 export type RouteFile = (route: Router) => void
-
-/** Channel authorization (broadcasting arrives in a later version; the file is recorded now). */
-export type ChannelFile = (channels: unknown) => void
 
 interface FileEntry {
     readonly group: 'web' | 'api' | null
@@ -33,7 +31,10 @@ export class Routing {
         return this
     }
 
-    /** Broadcast channel authorization. */
+    /**
+     * Who may subscribe to private and presence channels: `routes/channels.ts`. With one, the application answers
+     * `POST /broadcasting/auth` in the `web` group.
+     */
     channels(file: ChannelFile): this {
         this.#channels.push(file)
         return this

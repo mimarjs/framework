@@ -2,6 +2,7 @@ import type { DatabaseConnection } from '../db/index.ts';
 import { MimarError } from '../errors/index.ts';
 import { type AnyJob, type JobDispatcher } from '../queue/index.ts';
 import { type ScopeApplication } from '../scope/index.ts';
+import type { DispatchOptions, EventBroadcaster } from './broadcast.ts';
 import { type AnyEvent, EventDispatcher } from './event.ts';
 import { EventFake } from './fake.ts';
 import type { AnyListener } from './listener.ts';
@@ -21,6 +22,8 @@ export interface EventManagerOptions {
     readonly jobs: () => JobDispatcher;
     /** The default database connection, whose transaction events wait for. Throws when there is none. */
     readonly database: () => DatabaseConnection;
+    /** The broadcaster, for events that broadcast. */
+    readonly broadcaster?: () => EventBroadcaster;
 }
 export declare class EventManager extends EventDispatcher {
     #private;
@@ -48,6 +51,6 @@ export declare class EventManager extends EventDispatcher {
     listening(event: AnyEvent): boolean;
     /** Catches dispatched events instead of running their listeners, for the rest of the test. */
     fake(only?: readonly AnyEvent[]): EventFake;
-    dispatch(event: AnyEvent, payload: unknown, helper: string): Promise<void>;
-    dispatchLater(event: AnyEvent, payload: unknown, helper: string): void;
+    dispatch(event: AnyEvent, payload: unknown, helper: string, options?: DispatchOptions): Promise<void>;
+    dispatchLater(event: AnyEvent, payload: unknown, helper: string, options?: DispatchOptions): void;
 }

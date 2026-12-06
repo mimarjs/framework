@@ -5,6 +5,7 @@ import { MimarError } from '../errors/index.ts'
 import type { PayloadArgs } from '../queue/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { encodePlainData, NotPlainDataError } from '../support/index.ts'
+import type { AnyEventBroadcast, DispatchOptions, EventBroadcast, EventOptions } from './broadcast.ts'
 
 const eventBrand = Symbol.for('mimar.event')
 
@@ -15,13 +16,16 @@ export interface EventDefinition<P = void> {
     readonly name: string
     /** The model whose write dispatches it, for `Post.created`, `Post.updated` and `Post.deleted`; otherwise null. */
     readonly model: object | null
+    /** Where the event is broadcast to browsers, or null when it is not. */
+    readonly broadcast: EventBroadcast<P> | null
     /**
      * Runs the event's listeners, in their order; the first error stops the rest and is thrown here. Inside a database
-     * transaction they run once it commits, and not at all if it rolls back. Queued listeners are dispatched as jobs.
+     * transaction they run once it commits, and not at all if it rolls back. Queued listeners are dispatched as jobs. An
+     * event that broadcasts is queued for broadcasting first.
      */
-    dispatch(...payload: PayloadArgs<P>): Promise<void>
+    dispatch(...args: [...PayloadArgs<P>, options?: DispatchOptions]): Promise<void>
     /** Dispatches the event after the response is sent (or the command or job finishes); a failure is reported. */
-    dispatchLater(...payload: PayloadArgs<P>): void
+    dispatchLater(...args: [...PayloadArgs<P>, options?: DispatchOptions]): void
     /** Carries the payload's type; never set. */
     readonly payloadType?: P
 }
@@ -36,8 +40,8 @@ export type EventPayload<E> = E extends EventDefinition<infer P> ? P : never
 export abstract class EventDispatcher {
     /** Whether dispatching the event would do anything: it has listeners, or the fake catches it. */
     abstract listening(event: AnyEvent): boolean
-    abstract dispatch(event: AnyEvent, payload: unknown, helper: string): Promise<void>
-    abstract dispatchLater(event: AnyEvent, payload: unknown, helper: string): void
+    abstract dispatch(event: AnyEvent, payload: unknown, helper: string, options?: DispatchOptions): Promise<void>
+    abstract dispatchLater(event: AnyEvent, payload: unknown, helper: string, options?: DispatchOptions): void
 }
 
 /** Thrown when an event or a listener cannot work, where it is defined. */
@@ -83,31 +87,71 @@ function dispatcher(helper: string): EventDispatcher {
 }
 
 /** Makes an event; the model events are made by the model, with `model` set. */
-export function makeEvent<P>(name: string, model: object | null): EventDefinition<P> {
+export function makeEvent<P>(name: string, model: object | null, broadcast: EventBroadcast<P> | null = null): EventDefinition<P> {
     const event: EventDefinition<P> = Object.freeze({
         [eventBrand]: true as const,
         name,
         model,
-        dispatch(...payload: PayloadArgs<P>): Promise<void> {
-            return dispatcher(`${name}.dispatch()`).dispatch(event, payload[0] ?? null, `${name}.dispatch()`)
+        broadcast,
+        async dispatch(...args: [...PayloadArgs<P>, options?: DispatchOptions]): Promise<void> {
+            const helper = `${name}.dispatch()`
+            return dispatcher(helper).dispatch(event, args[0] ?? null, helper, dispatchOptions(args[1], helper))
         },
-        dispatchLater(...payload: PayloadArgs<P>): void {
-            dispatcher(`${name}.dispatchLater()`).dispatchLater(event, payload[0] ?? null, `${name}.dispatchLater()`)
+        dispatchLater(...args: [...PayloadArgs<P>, options?: DispatchOptions]): void {
+            const helper = `${name}.dispatchLater()`
+            dispatcher(helper).dispatchLater(event, args[0] ?? null, helper, dispatchOptions(args[1], helper))
         },
     })
     return event
 }
 
+function dispatchOptions(options: unknown, helper: string): DispatchOptions {
+    if (options === undefined) return {}
+    if (typeof options !== 'object' || options === null || Object.keys(options).some((key) => key !== 'toOthers')) {
+        throw new InvalidEventError(`${helper} takes the payload, then options such as { toOthers: true }.`)
+    }
+    return options as DispatchOptions
+}
+
+/** An event's broadcast options as the broadcaster reads them, or null. */
+export function broadcastOf(event: AnyEvent): AnyEventBroadcast | null {
+    return event.broadcast as AnyEventBroadcast | null
+}
+
+function checkBroadcast(name: string, broadcast: unknown): void {
+    const problem = (message: string) => {
+        throw new InvalidEventError(`defineEvent('${name}'): ${message}`)
+    }
+    if (typeof broadcast !== 'object' || broadcast === null) {
+        problem("broadcast is an object, such as { on: (payload) => privateChannel('orders.' + payload.orderId) }.")
+    }
+    const { on, with: shape, as, queue, ...rest } = broadcast as Record<string, unknown>
+    const unknown = Object.keys(rest)
+    if (unknown.length > 0) problem(`broadcast takes on, with, as and queue, not ${unknown.join(', ')}.`)
+    if (typeof on !== 'function')
+        problem("broadcast.on is a function from the payload to the channels: (payload) => privateChannel('orders.' + payload.orderId).")
+    if (shape !== undefined && typeof shape !== 'function')
+        problem('broadcast.with is a function from the payload to the data subscribers receive.')
+    if (as !== undefined && (typeof as !== 'string' || as === ''))
+        problem("broadcast.as is the event's name on the channel, such as 'OrderShipped'.")
+    if (queue !== undefined && (typeof queue !== 'string' || queue === ''))
+        problem("broadcast.queue is the name of a queue, such as 'broadcasts'.")
+}
+
 /**
  * Defines an event: a name and the payload's type. Export it from a file of app/events/, where it is found:
  * `export const OrderPlaced = defineEvent<{ orderId: number }>('orders.placed')`. An event without a payload is
- * `defineEvent('cache.cleared')`, dispatched with none.
+ * `defineEvent('cache.cleared')`, dispatched with none. With `broadcast`, each dispatch also goes out to browsers.
  */
-export function defineEvent<P = void>(name: string): EventDefinition<P> {
+export function defineEvent<P = void>(name: string, options: EventOptions<P> = {}): EventDefinition<P> {
     if (typeof name !== 'string' || !/^[A-Za-z0-9][\w.:-]*$/.test(name)) {
         throw new InvalidEventError(
             `defineEvent() takes the event's name, such as defineEvent<{ orderId: number }>('orders.placed'): letters, digits, ".", ":", "-" and "_". It was given ${typeof name === 'string' ? `"${name}"` : typeof name}.`,
         )
     }
-    return makeEvent<P>(name, null)
+    if (typeof options !== 'object' || options === null || Object.keys(options).some((key) => key !== 'broadcast')) {
+        throw new InvalidEventError(`defineEvent('${name}') takes options such as { broadcast: { on: (payload) => channel('orders') } }.`)
+    }
+    if (options.broadcast !== undefined) checkBroadcast(name, options.broadcast)
+    return makeEvent<P>(name, null, options.broadcast ?? null)
 }
