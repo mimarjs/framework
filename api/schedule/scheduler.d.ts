@@ -73,7 +73,10 @@ export declare class Scheduler {
      * seconds until it ends (or `signal` stops them). Waits for every run to finish.
      */
     runMinute(minute: Temporal.Instant, options?: ScheduleRunOptions): Promise<TaskOutcome[]>;
-    /** Runs each minute as it starts, until `signal` stops it, then waits for the runs still going. */
+    /**
+     * Runs each minute as it starts, until `signal` stops it, then waits for the runs still going. A minute runs once,
+     * even when the clock is set back a little within it.
+     */
     work(options?: ScheduleRunOptions): Promise<void>;
     /**
      * Runs the task named `name` now, whatever its frequency and constraints, with its hooks; `withoutOverlapping()`

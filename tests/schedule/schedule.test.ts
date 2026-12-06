@@ -8,7 +8,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setImmediate } from 'node:timers/promises'
+import { setTimeout as delay, setImmediate } from 'node:timers/promises'
 import { beforeEach, describe, test } from 'node:test'
 import { Application, StartupError } from 'mimarjs'
 import { createCacheTables } from 'mimarjs/cache'
@@ -476,6 +476,38 @@ describe('commands', () => {
             assert.match(output, /Running the schedule every minute \(Ctrl\+C to stop\)\./)
             assert.match(output, /^\d\d:\d\d:\d\d Ran tick \(\d+ ms\)$/m)
             assert.match(output, /The schedule stopped\./)
+        })
+    })
+
+    test('schedule:work waits for the clock when its timer fires early, and runs the minute once', async () => {
+        const stop = new AbortController()
+        const schedule = defineSchedule((schedule) => {
+            schedule.call('tick', () => {
+                seen.push(`tick at ${now().toZonedDateTimeISO('UTC').toPlainTime().toString({ smallestUnit: 'minute' })}`)
+            })
+        })
+        await within([schedule], async (instance) => {
+            instance.travelTo(instant('2026-12-07T10:06:59.900Z'))
+            let started!: () => void
+            const waiting = new Promise<void>((resolve) => {
+                started = resolve
+            })
+            const run = instance.app.console.run(['schedule:work'], {
+                stdout: (text) => {
+                    if (text.includes('every minute')) started()
+                },
+                stderr: () => {},
+                signal: stop.signal,
+            })
+            // schedule:work now waits 100 ms for 10:07. Setting the clock back 20 ms makes its timer fire at 10:06:59.980
+            // by the clock, as a timer that fires early does.
+            await waiting
+            await setImmediate()
+            instance.travelTo(instance.app.clock.now().subtract({ milliseconds: 20 }))
+            await delay(300)
+            stop.abort()
+            assert.equal(await run, 0)
+            assert.deepEqual(seen, ['tick at 10:07'])
         })
     })
 })
