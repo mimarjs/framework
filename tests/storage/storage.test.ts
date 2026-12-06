@@ -3,11 +3,11 @@
 // registered by a provider, the tracing channel, and the startup checks.
 import assert from 'node:assert/strict'
 import diagnostics from 'node:diagnostics_channel'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { defineProvider, StartupError } from 'mimarjs'
 import { generateKey } from 'mimarjs/crypt'
 import { type HttpRequest, json } from 'mimarjs/http'
@@ -17,6 +17,7 @@ import { anyone, input, v } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'mimar-storage-'))
+after(() => rmSync(root, { recursive: true, force: true }))
 const env = { APP_KEY: generateKey(), LOG_CHANNEL: 'null', APP_URL: 'https://shop.test' }
 
 const temporaryDisks = defineProvider({
