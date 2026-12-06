@@ -63,7 +63,7 @@ describe('listeners', () => {
                 .find((each) => each.name.startsWith('listener:'))!
             assert.equal(job.name, 'listener:orders.placed:app/listeners/stats.ts#updateStats')
             assert.equal(job.tries, 3)
-            await instance.app.work({ stopWhenEmpty: true, watchdog: false, queues: ['low'] })
+            await instance.work({ stopWhenEmpty: true, queues: ['low'] })
             assert.deepEqual(seen, ['notifyWarehouse:1', 'sendReceipt:1', 'updateStats:99'])
         } finally {
             await instance.app.close()

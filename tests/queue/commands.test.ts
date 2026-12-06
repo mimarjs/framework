@@ -57,7 +57,7 @@ describe('queue commands', () => {
                 await Broken.dispatch({ n: 2 }),
                 await Broken.dispatch({ n: 3 }),
             ])
-            await instance.app.work({ stopWhenEmpty: true, watchdog: false })
+            await instance.work({ stopWhenEmpty: true })
             const listed = await instance.command('queue:failed')
             assert.match(listed.output, /ID\s+Job\s+Connection\s+Queue\s+Failed at\s+Error/)
             for (const id of ids) assert.match(listed.output, new RegExp(`${id}\\s+broken\\s+database\\s+default`))
@@ -78,7 +78,7 @@ describe('queue commands', () => {
             assert.match(missing.errorOutput, /There is no failed job nope/)
 
             instance.travel('25 hours')
-            await instance.app.work({ stopWhenEmpty: true, watchdog: false })
+            await instance.work({ stopWhenEmpty: true })
             const pruned = await instance.command('queue:prune-failed', ['--hours=24'])
             assert.match(pruned.output, /Deleted 1 failed job record older than 24 hours\./)
             const flushed = await instance.command('queue:flush')
@@ -93,7 +93,7 @@ describe('queue commands', () => {
                 await Broken.dispatch({ n: 1 })
                 await Broken.dispatch({ n: 2 })
             })
-            await instance.app.work({ stopWhenEmpty: true, watchdog: false })
+            await instance.work({ stopWhenEmpty: true })
             const result = await instance.command('queue:retry', ['all'])
             assert.equal(result.exitCode, 0)
             assert.equal(await instance.app.scope(() => queue.size()), 2)
