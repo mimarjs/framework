@@ -243,7 +243,8 @@ describe('mimar dev', () => {
         assert.equal((dev.output().match(/reverb \| The WebSocket server listens/g) ?? []).length, 1, 'started once')
         assert.doesNotMatch(dev.output(), /reverb \| .*(?:changed|exited with code)/)
         await dev.stop()
-        assert.match(dev.output(), /reverb \| The WebSocket server stopped\./)
+        // On Windows, Ctrl+C ends `mimar dev` at once, so the WebSocket server's last line is not passed on.
+        if (process.platform !== 'win32') assert.match(dev.output(), /reverb \| The WebSocket server stopped\./)
     })
 
     test('--no-reverb leaves the WebSocket server out; without ws, mimar dev says to install it', async () => {

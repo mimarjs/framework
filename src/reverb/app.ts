@@ -19,6 +19,7 @@ import {
     errorFrame,
     frame,
     type Member,
+    memberChange,
     type PusherError,
     pusherErrors,
 } from './protocol.ts'
@@ -224,11 +225,24 @@ export class Channel {
         return recipients
     }
 
-    /** Sends a subscriber the messages held back for it, and stops holding them back. */
-    release(subscriber: Subscriber): void {
+    /**
+     * Sends a subscriber the messages held back for it, and stops holding them back. On a presence channel, `members` are
+     * those its subscription_succeeded listed: a join or leave held back that the list already shows is left out, so
+     * each member is announced once. Another process may announce a member after the list was made with them in it.
+     */
+    release(subscriber: Subscriber, members: readonly Member[] = []): void {
         const pending = subscriber.pending ?? []
         subscriber.pending = null
-        for (const text of pending) subscriber.connection.send(text)
+        const present = new Set(members.map((member) => member.key))
+        for (const text of pending) {
+            const change = this.kind === 'presence' ? memberChange(text) : null
+            if (change !== null) {
+                if (change.added === present.has(change.key)) continue
+                if (change.added) present.add(change.key)
+                else present.delete(change.key)
+            }
+            subscriber.connection.send(text)
+        }
     }
 
     /** A presence channel's members, in the order they joined; none while a subscriber names no user. */
@@ -343,7 +357,7 @@ export class ReverbApp {
         const data = channel.kind === 'presence' ? presenceData(joined.members) : {}
         connection.send(frame('pusher_internal:subscription_succeeded', data, name))
         if (channel.caches) connection.send(joined.cached ?? frame('pusher:cache_miss', undefined, name))
-        channel.release(subscriber)
+        channel.release(subscriber, joined.members)
         if (joined.joined) await this.#deliver(name, memberAdded(name, channelData), connection.socketId, false)
     }
 

@@ -21,7 +21,18 @@ import WebSocket from 'ws'
 import { frameworkConfig } from '../../src/config/index.ts'
 import { createEnv } from '../../src/env/index.ts'
 import { describeActivity } from '../../src/foundation/reverb-commands.ts'
-import { originAllowed, type ReverbActivity, ReverbServer, verifySignature } from '../../src/reverb/index.ts'
+import {
+    Channel,
+    Connection,
+    frame,
+    originAllowed,
+    type ReverbActivity,
+    ReverbApp,
+    ReverbServer,
+    verifySignature,
+    type WsSocket,
+    wsOpen,
+} from '../../src/reverb/index.ts'
 import { createUsersTable, User } from '../auth/fixture.ts'
 import { Announcement } from '../fixtures/broadcast-app/app/events/announcement.ts'
 import { OrderShipped } from '../fixtures/broadcast-app/app/events/order-shipped.ts'
@@ -432,6 +443,27 @@ describe('private, presence and cache channels, and client events', () => {
             })
             client.close()
         })
+    })
+
+    test('a subscriber held back while its subscription is recorded hears of each member once, as its list left them', () => {
+        // Scaled through Redis, another process may announce a join that the subscriber's member list already shows, or a
+        // leave from before the list was made.
+        const sent: string[] = []
+        const socket = { readyState: wsOpen, send: (text: string) => sent.push(text) } as unknown as WsSocket
+        const connection = new Connection(new ReverbApp(app(), () => {}), '1.1', socket, 0)
+        const channel = new Channel('presence-room')
+        const grace = { id: 3, key: '3', info: null }
+        const { subscriber } = channel.subscribe(connection, grace, JSON.stringify({ user_id: 3 }), true)
+        const added = (id: unknown) => frame('pusher_internal:member_added', JSON.stringify({ user_id: id }), 'presence-room')
+        const removed = (id: unknown) => frame('pusher_internal:member_removed', { user_id: id }, 'presence-room')
+        const news = frame('news', { title: 'Hello' }, 'presence-room')
+        for (const text of [added(1), removed(2), added('4'), news, removed(1), added(1)]) channel.broadcast(text, null)
+        assert.deepEqual(sent, [], 'held back')
+
+        channel.release(subscriber, [{ id: 1, key: '1', info: null }, { id: 4, key: '4', info: null }, grace])
+        assert.deepEqual(sent, [news, removed(1), added(1)])
+        channel.broadcast(added(5), null)
+        assert.equal(sent.at(-1), added(5), 'sent at once after')
     })
 })
 

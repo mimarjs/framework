@@ -93,6 +93,12 @@ function optionalString(value: unknown): string | null | undefined {
     return typeof value === 'string' ? value : undefined
 }
 
+/** A `user_id` as text, so the number 1 and the string "1" are one user; null when there is none. */
+function userKey(id: unknown): string | null {
+    if (id === null || id === undefined) return null
+    return typeof id === 'string' ? id : JSON.stringify(id)
+}
+
 /** The member a subscription's `channel_data` names; undefined when it is not a JSON object. */
 function parseMember(channelData: string): Member | undefined {
     let data: unknown
@@ -103,7 +109,25 @@ function parseMember(channelData: string): Member | undefined {
     }
     if (!isObject(data)) return undefined
     const id = data.user_id ?? null
-    return { id, key: id === null ? null : typeof id === 'string' ? id : JSON.stringify(id), info: data.user_info ?? null }
+    return { id, key: userKey(id), info: data.user_info ?? null }
+}
+
+/**
+ * The presence change a message for subscribers announces: the user who joined (pusher_internal:member_added) or left
+ * (pusher_internal:member_removed), by key. Null for any other message, and for a member without a user id.
+ */
+export function memberChange(text: string): { readonly added: boolean; readonly key: string } | null {
+    if (!text.includes('"pusher_internal:member_')) return null
+    try {
+        const message = JSON.parse(text) as { event?: unknown; data?: unknown }
+        const added = message.event === 'pusher_internal:member_added'
+        if (!added && message.event !== 'pusher_internal:member_removed') return null
+        const data = decoded(message.data)
+        const key = isObject(data) ? userKey(data.user_id) : null
+        return key === null ? null : { added, key }
+    } catch {
+        return null
+    }
 }
 
 /** Reads one message from a browser. */
