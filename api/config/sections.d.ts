@@ -40,12 +40,24 @@ export interface LogConfig {
 export interface HashConfig {
     cost: HashCost;
 }
+/** One mailer: a transport and its settings. */
+export interface MailerConfig {
+    /**
+     * `log`, `array`, `smtp`, `resend`, `ses`, `failover`, or a transport registered with `app.mail().extend()`. The
+     * other keys are the transport's settings.
+     */
+    transport: string;
+    [option: string]: unknown;
+}
 export interface MailConfig {
     /**
-     * The transport messages go through: `log` (the default: nothing leaves the machine), `array` (kept in memory; the
-     * default in tests), or one registered with `app.mail().extend()`.
+     * The mailer messages go through (MAIL_MAILER): `log` (the default: nothing leaves the machine), `array` (kept in
+     * memory; the default in tests), `smtp`, `resend`, `ses`, `failover`, another key of `mailers`, or a transport
+     * registered with `app.mail().extend()`.
      */
     mailer: string;
+    /** The mailers, by name. */
+    mailers: Record<string, MailerConfig>;
     /** The sender of every message that does not name its own. */
     from: {
         address: string;
@@ -53,6 +65,11 @@ export interface MailConfig {
     };
     /** Every message goes to this one address instead, without cc or bcc: a staging safeguard. */
     alwaysTo: string | null;
+    /** Where queued mail goes, unless its mailable says: a queue connection and a queue, or null for the defaults. */
+    queue: {
+        connection: string | null;
+        name: string | null;
+    };
 }
 export interface SessionConfig {
     /**

@@ -10,4 +10,5 @@ export { testQueryBuilder } from './query-builder.ts';
 export { type QueueConformanceOptions, testQueueDriver } from './queue.ts';
 export { testSchemaBuilder } from './schema.ts';
 export { type SessionConformanceOptions, testSessionDriver } from './session.ts';
+export { conformanceMessage, type DeliveredMail, type MailConformanceOptions, type MailTransportHarness, testMailTransport, } from './mail.ts';
 export { type DiskConformanceOptions, testDiskDriver } from './storage.ts';

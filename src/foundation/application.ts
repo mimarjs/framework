@@ -600,6 +600,8 @@ export class Application implements ScopeApplication, Services {
                     config: config.mail,
                     drivers: this.#mailTransports,
                     log: (message, values) => app.resolve(LogManager).write('info', message, values),
+                    clock: this.#clock,
+                    basePath: this.basePath,
                 }),
             { internal: true },
         )
@@ -815,24 +817,32 @@ export class Application implements ScopeApplication, Services {
             }
         }
         // Mailables: named by their export for messages; a name given with defineMail({ name }) is unique.
+        // Each gets the job that sends it when queued: `mail:<name>`, else `mail:<file>#<export>`. One added with
+        // app.add() without a name has no file to name it by, so it is sent only at once.
         const mailNames = new Map<string, { mail: Mail<unknown>; source: string }>()
-        const addMail = (mail: Mail<unknown>, source: string, exportName: string | null) => {
+        const queueableMail: { mail: Mail<unknown>; identity: string; source: string }[] = []
+        const addMail = (mail: Mail<unknown>, source: string, exportName: string | null, file: string | null) => {
             if (exportName !== null) this.resolve(MailManager).discovered(mail, exportName)
-            if (mail.name === null) return
+            if (mail.name === null) {
+                if (file !== null && exportName !== null) queueableMail.push({ mail, identity: `${file}#${exportName}`, source })
+                return
+            }
             const earlier = mailNames.get(mail.name)
-            if (earlier === undefined) mailNames.set(mail.name, { mail, source })
-            else if (earlier.mail !== mail) {
+            if (earlier === undefined) {
+                mailNames.set(mail.name, { mail, source })
+                queueableMail.push({ mail, identity: mail.name, source })
+            } else if (earlier.mail !== mail) {
                 problem('E_DUPLICATE_MAIL', `Two mailables are named "${mail.name}":\n  ${earlier.source}\n  ${source}`)
             }
         }
-        for (const value of definitions) if (isMail(value)) addMail(value, 'app.add()', null)
+        for (const value of definitions) if (isMail(value)) addMail(value, 'app.add()', null, null)
         if (this.#setup.discovery.mail !== false) {
             const folder = this.#setup.discovery.mail
             try {
                 for (const { file, exports } of await discoverModules(this.basePath, folder)) {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isMail(value)) continue
-                        addMail(value, `${file} ${name}`, name)
+                        addMail(value, `${file} ${name}`, name, file)
                         this.#discovered.push(`mail ${value.name ?? name} (${file} ${name})`)
                     }
                 }
@@ -902,6 +912,10 @@ export class Application implements ScopeApplication, Services {
                 jobSources.set(value.name, source)
                 this.#discovered.push(`job ${value.name} (${source})`)
             }
+        }
+        for (const { mail, identity, source } of queueableMail) {
+            const job = this.resolve(MailManager).queueable(mail, identity)
+            if (job !== null) registerJob(job, source)
         }
         for (const { value, source } of discovered) {
             if (isCommand(value)) {
@@ -1008,11 +1022,15 @@ export class Application implements ScopeApplication, Services {
                 `SESSION_DRIVER is "${config.session.driver}", which is not a session driver. Use cookie, database, file, memory or redis, or register one with app.session().extend().`,
             )
         }
-        if (!MailManager.knows(config.mail.mailer, this.#mailTransports)) {
+        if (!MailManager.knows(config.mail.mailer, config.mail, this.#mailTransports)) {
             problem(
                 'E_UNKNOWN_MAILER',
-                `MAIL_MAILER is "${config.mail.mailer}", which is not a mail transport. Use log or array, or register one with app.mail().extend().`,
+                `MAIL_MAILER is "${config.mail.mailer}", which is not a mailer. Use one of: ${formatList(Object.keys(config.mail.mailers))}, or register a transport with app.mail().extend().`,
             )
+        } else {
+            for (const found of MailManager.problems(config.mail.mailer, config.mail, this.#mailTransports, this.basePath)) {
+                problem('E_MAIL_CONFIG', found)
+            }
         }
         for (const [variable, value] of [
             ['MAIL_FROM_ADDRESS', config.mail.from.address],

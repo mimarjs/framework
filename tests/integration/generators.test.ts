@@ -173,6 +173,9 @@ describe('make:*', () => {
         ;(await instance.command('make:job posts/Publish --name=posts!'))
             .assertExitCode(1)
             .assertErrorOutputContains('"posts!" cannot name a job.')
+        ;(await instance.command('make:mail OrderShipped'))
+            .assertOutputContains('Created app/mail/order-shipped.ts')
+            .assertOutputContains('Send it: await mail.to(user).send(OrderShipped.with({ name: user.name, url }))')
         await instance.app.close()
     })
 
@@ -316,6 +319,8 @@ describe('make:*', () => {
         await run('make:listener send-receipt --event=order-placed --queued')
         await run('make:listener notify/warehouse --event=orders/shipped')
         await run('make:job publish-post --name=posts.publish')
+        await run('make:mail order-shipped')
+        await run('make:mail invoices/paid --name=invoices.paid')
         await run('make:test posts')
         await run('make:test money --unit')
         await run('make:model blog-post --migration')

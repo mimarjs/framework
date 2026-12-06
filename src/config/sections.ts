@@ -50,16 +50,31 @@ export interface HashConfig {
     cost: HashCost
 }
 
+/** One mailer: a transport and its settings. */
+export interface MailerConfig {
+    /**
+     * `log`, `array`, `smtp`, `resend`, `ses`, `failover`, or a transport registered with `app.mail().extend()`. The
+     * other keys are the transport's settings.
+     */
+    transport: string
+    [option: string]: unknown
+}
+
 export interface MailConfig {
     /**
-     * The transport messages go through: `log` (the default: nothing leaves the machine), `array` (kept in memory; the
-     * default in tests), or one registered with `app.mail().extend()`.
+     * The mailer messages go through (MAIL_MAILER): `log` (the default: nothing leaves the machine), `array` (kept in
+     * memory; the default in tests), `smtp`, `resend`, `ses`, `failover`, another key of `mailers`, or a transport
+     * registered with `app.mail().extend()`.
      */
     mailer: string
+    /** The mailers, by name. */
+    mailers: Record<string, MailerConfig>
     /** The sender of every message that does not name its own. */
     from: { address: string; name: string }
     /** Every message goes to this one address instead, without cc or bcc: a staging safeguard. */
     alwaysTo: string | null
+    /** Where queued mail goes, unless its mailable says: a queue connection and a queue, or null for the defaults. */
+    queue: { connection: string | null; name: string | null }
 }
 
 export interface SessionConfig {
@@ -368,8 +383,34 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         },
         mail: {
             mailer: env.string('MAIL_MAILER', environment === 'testing' ? 'array' : 'log'),
+            mailers: {
+                smtp: {
+                    transport: 'smtp',
+                    url: env.string('MAIL_URL') || null,
+                    scheme: env.string('MAIL_SCHEME') || null,
+                    host: env.string('MAIL_HOST', '127.0.0.1'),
+                    port: env.number('MAIL_PORT', 2525),
+                    username: env.string('MAIL_USERNAME') || null,
+                    password: env.string('MAIL_PASSWORD') || null,
+                    localDomain: env.string('MAIL_EHLO_DOMAIN') || null,
+                    timeout: env.duration('MAIL_TIMEOUT', '30 seconds'),
+                },
+                resend: { transport: 'resend', key: env.string('RESEND_API_KEY') || null },
+                ses: {
+                    transport: 'ses',
+                    key: env.string('AWS_ACCESS_KEY_ID') || null,
+                    secret: env.string('AWS_SECRET_ACCESS_KEY') || null,
+                    token: env.string('AWS_SESSION_TOKEN') || null,
+                    region: env.string('AWS_DEFAULT_REGION', 'us-east-1'),
+                    configurationSet: env.string('SES_CONFIGURATION_SET') || null,
+                },
+                failover: { transport: 'failover', mailers: [...env.list('MAIL_FAILOVER', ['smtp', 'log'])] },
+                log: { transport: 'log' },
+                array: { transport: 'array' },
+            },
             from: { address: env.string('MAIL_FROM_ADDRESS', 'hello@example.com'), name: env.string('MAIL_FROM_NAME', name) },
             alwaysTo: env.string('MAIL_ALWAYS_TO') ?? null,
+            queue: { connection: env.string('MAIL_QUEUE_CONNECTION') || null, name: env.string('MAIL_QUEUE') || null },
         },
         database: {
             default: 'default',
