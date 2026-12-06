@@ -1,5 +1,5 @@
 // `mimar dev` end to end. A copy of tests/fixtures/dev-app, with `mimar` and `vite` linked into its node_modules, runs
-// `node main.ts dev` as a developer runs it: the server, Vite and mimar types. The fixture writes the server's process
+// `node main.ts dev` as a developer runs it: the server, a queue worker, the WebSocket server, Vite and mimar types. The fixture writes the server's process
 // id to storage/servers.log each time the server starts, and Vite's to storage/vite.pid each time Vite starts.
 import assert from 'node:assert/strict'
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
@@ -68,12 +68,13 @@ async function until(check: () => boolean | Promise<boolean>, what: string, time
 
 /**
  * Starts `mimar dev` in a fresh copy of the fixture, with `env` added to its environment; `prepare` runs a command in
- * the copy first, as `node main.ts <args>`.
+ * the copy first, as `node main.ts <args>`; `packages` are linked into its node_modules beside mimarjs and vite.
  */
 async function startDev(
     flags: readonly string[] = [],
     env: Readonly<Record<string, string>> = {},
     prepare?: readonly string[],
+    packages: readonly string[] = [],
 ): Promise<Dev> {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'mimar-dev-')))
     cpSync(fixture, root, { recursive: true })
@@ -81,7 +82,9 @@ async function startDev(
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true, type: 'module' }))
     mkdirSync(join(root, 'node_modules'))
     symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
-    symlinkSync(realpathSync(join(framework, 'node_modules', 'vite')), join(root, 'node_modules', 'vite'), 'junction')
+    for (const name of ['vite', ...packages]) {
+        symlinkSync(realpathSync(join(framework, 'node_modules', name)), join(root, 'node_modules', name), 'junction')
+    }
     const port = await freePort()
     const environment = {
         ...process.env,
@@ -207,6 +210,61 @@ describe('mimar dev', () => {
         await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
         assert.doesNotMatch(dev.output(), /queue/)
         await dev.stop()
+    })
+
+    test('with BROADCAST_CONNECTION=reverb, runs the WebSocket server, which keeps running while the server restarts', async () => {
+        const port = await freePort()
+        const reverb = {
+            BROADCAST_CONNECTION: 'reverb',
+            REVERB_APP_ID: 'app-id',
+            REVERB_APP_KEY: 'app-key',
+            REVERB_APP_SECRET: 'app-secret',
+            REVERB_SERVER_HOST: '127.0.0.1',
+            REVERB_SERVER_PORT: String(port),
+        }
+        const dev = await startDev(['--no-vite'], reverb, undefined, ['ws'])
+        await until(
+            () => /reverb \| The WebSocket server listens on 127\.0\.0\.1:\d+ for app-id/.test(dev.output()),
+            'the WebSocket server',
+        )
+        const health = async () => {
+            try {
+                return await (await fetch(`http://127.0.0.1:${port}/up`, { signal: AbortSignal.timeout(2000) })).text()
+            } catch {
+                return null
+            }
+        }
+        assert.equal(await health(), '{"health":"OK"}')
+        await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
+
+        const handler = join(dev.root, 'app/http/handlers/greeting.ts')
+        writeFileSync(handler, readFileSync(handler, 'utf8').replace("'Hello'", "'Hello again'"))
+        await until(async () => (await dev.get('/greeting')) === 'Hello again', 'the restarted server')
+        assert.equal((dev.output().match(/reverb \| The WebSocket server listens/g) ?? []).length, 1, 'started once')
+        assert.doesNotMatch(dev.output(), /reverb \| .*(?:changed|exited with code)/)
+        await dev.stop()
+        assert.match(dev.output(), /reverb \| The WebSocket server stopped\./)
+    })
+
+    test('--no-reverb leaves the WebSocket server out; without ws, mimar dev says to install it', async () => {
+        const reverb = {
+            BROADCAST_CONNECTION: 'reverb',
+            REVERB_APP_ID: 'app-id',
+            REVERB_APP_KEY: 'app-key',
+            REVERB_APP_SECRET: 'app-secret',
+        }
+        const left = await startDev(['--no-vite', '--no-reverb'], reverb)
+        await until(async () => (await left.get('/greeting')) === 'Hello', 'the server')
+        assert.doesNotMatch(left.output(), /reverb/)
+        await left.stop()
+
+        const missing = await startDev(['--no-vite'], reverb)
+        await until(async () => (await missing.get('/greeting')) === 'Hello', 'the server')
+        assert.match(
+            missing.output(),
+            /reverb \| BROADCAST_CONNECTION is reverb, but the WebSocket server runs on ws, which is not installed: npm install ws/,
+        )
+        await missing.stop()
     })
 
     test('a process that crashes is reported and started again, and the others keep running', async () => {

@@ -14,6 +14,7 @@ export const pusherErrors = Object.freeze({
     unauthorized: { code: 4009, message: 'Connection is unauthorized' },
     invalidMessage: { code: 4200, message: 'Invalid message format' },
     shuttingDown: { code: 4200, message: 'Server is shutting down' },
+    serverError: { code: 4200, message: 'Server error' },
     pongNotReceived: { code: 4201, message: 'Pong reply not received in time' },
     rateLimited: { code: 4301, message: 'Rate limit exceeded' },
     clientEvents: { code: 4301, message: 'Client events are accepted on private and presence channels only' },

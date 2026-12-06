@@ -3,6 +3,10 @@
 //
 // A presence channel counts each user once, however many tabs they subscribe from: the others hear of a member when
 // their first connection joins, and that they left when their last one leaves.
+//
+// With a backplane (REVERB_SCALING_ENABLED), several server processes serve the application as one: each keeps its own
+// connections, while subscriptions, presence members and cached events live in Redis, and what a channel's subscribers
+// must receive reaches every process.
 import { timingSafeEqual } from 'node:crypto'
 import { pusherHmac } from '../broadcast/index.ts'
 import type { ReverbAppConfig } from '../config/index.ts'
@@ -18,6 +22,7 @@ import {
     type PusherError,
     pusherErrors,
 } from './protocol.ts'
+import type { Backplane, BackplaneMessage } from './scaling.ts'
 import { type WsSocket, wsOpen } from './ws.ts'
 
 /** What happened on the server, for `--debug` and for watching it. */
@@ -48,10 +53,13 @@ export class Connection {
     pinged = false
     /** Whether it pings with WebSocket control frames, so the server pings it the same way. */
     controlFrames = false
+    /** Whether it closed, so the messages it sent before are no longer handled. */
+    closed = false
     readonly app: ReverbApp
     readonly socketId: string
     readonly socket: WsSocket
     #window: { started: number; attempts: number } | null = null
+    #queue: Promise<void> = Promise.resolve()
 
     constructor(app: ReverbApp, socketId: string, socket: WsSocket, now: number) {
         this.app = app
@@ -89,6 +97,21 @@ export class Connection {
         this.#window.attempts++
         return true
     }
+
+    /**
+     * Runs `task` once the tasks queued before it are done, so the connection's messages are handled one at a time, in
+     * the order they came, even when handling one waits for Redis.
+     */
+    enqueue(task: () => Promise<void> | void): Promise<void> {
+        const next = this.#queue.then(task)
+        this.#queue = next.catch(() => {})
+        return next
+    }
+
+    /** Resolves once the queued tasks are done. */
+    idle(): Promise<void> {
+        return this.#queue
+    }
 }
 
 /** A connection's subscription to a channel. */
@@ -96,6 +119,24 @@ export interface Subscriber {
     readonly connection: Connection
     /** Who it subscribes as, on a presence channel; null without channel_data. */
     readonly member: Member | null
+    /** The channel_data the application signed, which the others receive when it joins as a new member. */
+    readonly channelData: string | null
+    /**
+     * The messages for it held back while its subscription is being recorded, before it is told the subscription
+     * succeeded; null once it was told.
+     */
+    pending: string[] | null
+}
+
+/** What pusher_internal:subscription_succeeded carries on a presence channel. */
+export function presenceData(members: readonly Member[]): object {
+    return {
+        presence: {
+            count: members.length,
+            ids: members.map((member) => member.id),
+            hash: Object.fromEntries(members.map((member) => [member.key, member.info ?? {}])),
+        },
+    }
 }
 
 /** A channel with subscribers. */
@@ -123,26 +164,31 @@ export class Channel {
     }
 
     /**
-     * Adds a connection's subscription, replacing one it has. Says whether it joins a presence channel as a new member,
-     * which the other subscribers are told.
+     * Adds a connection's subscription, replacing one it has; `pending` holds its messages back until it is told the
+     * subscription succeeded. Says whether it joins a presence channel as a new member, which the others are told.
      */
-    subscribe(connection: Connection, member: Member | null): boolean {
+    subscribe(
+        connection: Connection,
+        member: Member | null,
+        channelData: string | null,
+        pending: boolean,
+    ): { subscriber: Subscriber; joins: boolean } {
         this.unsubscribe(connection.socketId)
-        const subscriber: Subscriber = { connection, member }
+        const subscriber: Subscriber = { connection, member, channelData, pending: pending ? [] : null }
         this.subscribers.set(connection.socketId, subscriber)
-        if (this.kind !== 'presence') return false
+        if (this.kind !== 'presence') return { subscriber, joins: false }
         const key = member?.key ?? null
         if (key === null) {
             this.#anonymous++
-            return true
+            return { subscriber, joins: true }
         }
         const subscriptions = this.#members.get(key)
         if (subscriptions !== undefined) {
             subscriptions.push(subscriber)
-            return false
+            return { subscriber, joins: false }
         }
         this.#members.set(key, [subscriber])
-        return true
+        return { subscriber, joins: true }
     }
 
     /**
@@ -169,12 +215,20 @@ export class Channel {
     /** Sends a message to every subscriber but `except`, and says how many received it. */
     broadcast(text: string, except: string | null): number {
         let recipients = 0
-        for (const [socket, { connection }] of this.subscribers) {
+        for (const [socket, subscriber] of this.subscribers) {
             if (socket === except) continue
-            connection.send(text)
+            if (subscriber.pending === null) subscriber.connection.send(text)
+            else subscriber.pending.push(text)
             recipients++
         }
         return recipients
+    }
+
+    /** Sends a subscriber the messages held back for it, and stops holding them back. */
+    release(subscriber: Subscriber): void {
+        const pending = subscriber.pending ?? []
+        subscriber.pending = null
+        for (const text of pending) subscriber.connection.send(text)
     }
 
     /** A presence channel's members, in the order they joined; none while a subscriber names no user. */
@@ -195,15 +249,7 @@ export class Channel {
 
     /** What pusher_internal:subscription_succeeded carries: a presence channel's members, an empty object otherwise. */
     subscriptionData(): object {
-        if (this.kind !== 'presence') return {}
-        const members = this.members()
-        return {
-            presence: {
-                count: members.length,
-                ids: members.map((member) => member.id),
-                hash: Object.fromEntries(members.map((member) => [member.key, member.info ?? {}])),
-            },
-        }
+        return this.kind === 'presence' ? presenceData(this.members()) : {}
     }
 }
 
@@ -219,22 +265,34 @@ export function parseInfo(info: string | null): InfoFields {
     return { occupied: fields.has('occupied'), subscriptionCount: fields.has('subscription_count'), userCount: fields.has('user_count') }
 }
 
+function memberAdded(name: string, channelData: string | null): string {
+    return frame('pusher_internal:member_added', channelData ?? '{}', name)
+}
+
+function memberRemoved(name: string, member: Member): string {
+    return frame('pusher_internal:member_removed', { user_id: member.id }, name)
+}
+
 export class ReverbApp {
     readonly config: Frozen<ReverbAppConfig>
     readonly connections = new Map<string, Connection>()
     readonly #channels = new Map<string, Channel>()
     readonly #activity: (activity: ReverbActivity) => void
+    readonly #backplane: Backplane | null
+    /** How many of its connections are subscribed to at least one channel. */
+    #subscribed = 0
 
-    constructor(config: Frozen<ReverbAppConfig>, activity: (activity: ReverbActivity) => void) {
+    constructor(config: Frozen<ReverbAppConfig>, activity: (activity: ReverbActivity) => void, backplane: Backplane | null = null) {
         this.config = config
         this.#activity = activity
+        this.#backplane = backplane
     }
 
     get id(): string {
         return this.config.id
     }
 
-    /** Whether one more connection fits under REVERB_APP_MAX_CONNECTIONS. */
+    /** Whether one more connection fits under REVERB_APP_MAX_CONNECTIONS, which each process counts on its own. */
     hasRoom(): boolean {
         return this.config.maxConnections === null || this.connections.size < this.config.maxConnections
     }
@@ -257,54 +315,96 @@ export class ReverbApp {
     /**
      * Subscribes a connection, which the server has authorized, and answers it with subscription_succeeded, then a cache
      * channel's latest event (or pusher:cache_miss). A new presence member is announced to the others with the
-     * channel_data the application signed.
+     * channel_data the application signed. Subscribing again to a channel leaves it first.
      */
-    subscribe(connection: Connection, name: string, channelData: string | null, member: Member | null): Channel {
+    async subscribe(connection: Connection, name: string, channelData: string | null, member: Member | null): Promise<void> {
+        if (connection.channels.has(name)) await this.unsubscribe(connection, name)
         let channel = this.#channels.get(name)
         if (channel === undefined) {
             channel = new Channel(name)
             this.#channels.set(name, channel)
         }
-        const joins = channel.subscribe(connection, member)
+        const backplane = this.#backplane
+        const { subscriber, joins } = channel.subscribe(connection, member, channelData, backplane !== null)
         connection.channels.add(name)
-        connection.send(frame('pusher_internal:subscription_succeeded', channel.subscriptionData(), name))
-        if (channel.caches) connection.send(channel.cached ?? frame('pusher:cache_miss', undefined, name))
-        if (joins) channel.broadcast(frame('pusher_internal:member_added', channelData ?? '{}', name), connection.socketId)
+        if (connection.channels.size === 1) this.#count(1)
         this.#activity({ kind: 'subscribed', app: this.id, socket: connection.socketId, channel: name })
-        return channel
-    }
-
-    unsubscribe(connection: Connection, name: string): void {
-        if (!connection.channels.delete(name)) return
-        const channel = this.#channels.get(name)
-        if (channel !== undefined) {
-            const left = channel.unsubscribe(connection.socketId)
-            if (channel.subscribers.size === 0) this.#channels.delete(name)
-            else if (left) channel.broadcast(frame('pusher_internal:member_removed', { user_id: left.id }, name), null)
+        if (backplane === null) {
+            connection.send(frame('pusher_internal:subscription_succeeded', channel.subscriptionData(), name))
+            if (channel.caches) connection.send(channel.cached ?? frame('pusher:cache_miss', undefined, name))
+            if (joins) channel.broadcast(memberAdded(name, channelData), connection.socketId)
+            return
         }
-        this.#activity({ kind: 'unsubscribed', app: this.id, socket: connection.socketId, channel: name })
+
+        // Recorded in Redis before anything else this process asks of it, so a leave that follows comes after it.
+        const joined = await backplane.join(this.id, name, connection.socketId, channel.kind === 'presence', member, channel.caches)
+        // It unsubscribed, or closed, meanwhile.
+        if (channel.subscribers.get(connection.socketId) !== subscriber) return
+        const data = channel.kind === 'presence' ? presenceData(joined.members) : {}
+        connection.send(frame('pusher_internal:subscription_succeeded', data, name))
+        if (channel.caches) connection.send(joined.cached ?? frame('pusher:cache_miss', undefined, name))
+        channel.release(subscriber)
+        if (joined.joined) await this.#deliver(name, memberAdded(name, channelData), connection.socketId, false)
     }
 
-    /** Forgets a connection that closed, leaving its channels. */
-    disconnect(connection: Connection): void {
-        if (this.connections.get(connection.socketId) !== connection) return
-        for (const name of [...connection.channels]) this.unsubscribe(connection, name)
+    async unsubscribe(connection: Connection, name: string): Promise<void> {
+        if (!connection.channels.delete(name)) return
+        if (connection.channels.size === 0) this.#count(-1)
+        const channel = this.#channels.get(name)
+        const left = channel?.unsubscribe(connection.socketId)
+        if (channel !== undefined && channel.subscribers.size === 0) this.#channels.delete(name)
+        this.#activity({ kind: 'unsubscribed', app: this.id, socket: connection.socketId, channel: name })
+        const backplane = this.#backplane
+        if (backplane === null) {
+            if (left && channel !== undefined && channel.subscribers.size > 0) channel.broadcast(memberRemoved(name, left), null)
+            return
+        }
+        const departed = await backplane.leave(this.id, name, connection.socketId)
+        if (departed !== null) await this.#deliver(name, memberRemoved(name, departed), null, false)
+    }
+
+    /**
+     * Forgets a connection that closed: at once from the connections counted, and from its channels once the messages it
+     * sent before are handled.
+     */
+    disconnect(connection: Connection): Promise<void> {
+        if (this.connections.get(connection.socketId) !== connection) return Promise.resolve()
         this.connections.delete(connection.socketId)
-        this.#activity({ kind: 'disconnected', app: this.id, socket: connection.socketId })
+        connection.closed = true
+        return connection.enqueue(async () => {
+            await Promise.all([...connection.channels].map((name) => this.unsubscribe(connection, name)))
+            this.#activity({ kind: 'disconnected', app: this.id, socket: connection.socketId })
+        })
+    }
+
+    /**
+     * Closes every connection as the server stops, telling each browser why, and forgets them here without telling the
+     * other processes: stopping the backplane forgets this process's subscriptions at once. Resolves once the messages
+     * they sent before are handled.
+     */
+    closeAll(error: PusherError): Promise<void> {
+        const connections = [...this.connections.values()]
+        for (const connection of connections) {
+            connection.close(error)
+            connection.closed = true
+            connection.channels.clear()
+            this.#activity({ kind: 'disconnected', app: this.id, socket: connection.socketId })
+        }
+        this.connections.clear()
+        this.#channels.clear()
+        this.#subscribed = 0
+        return Promise.all(connections.map((connection) => connection.idle())).then(() => {})
     }
 
     /**
      * Sends an event the application published to each channel's subscribers but the socket `except`. A cache channel
      * keeps it for those who subscribe later, while it has subscribers.
      */
-    publish(event: string, data: string, channels: readonly string[], except: string | null): void {
+    async publish(event: string, data: string, channels: readonly string[], except: string | null): Promise<void> {
+        const caches = !event.startsWith('pusher_internal:')
         for (const name of new Set(channels)) {
-            const channel = this.#channels.get(name)
-            if (channel === undefined) continue
-            const text = frame(event, data, name)
-            if (channel.caches && !event.startsWith('pusher_internal:')) channel.cached = text
-            const recipients = channel.broadcast(text, except)
-            this.#activity({ kind: 'published', app: this.id, event, channel: name, recipients })
+            const recipients = await this.#deliver(name, frame(event, data, name), except, caches)
+            if (recipients !== null) this.#activity({ kind: 'published', app: this.id, event, channel: name, recipients })
         }
     }
 
@@ -313,66 +413,145 @@ export class ReverbApp {
      * with when the connection may not send it: client events go on private and presence channels only, from the
      * connections REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM accepts.
      */
-    whisper(connection: Connection, event: string, name: string, data: unknown): PusherError | null {
+    async whisper(connection: Connection, event: string, name: string, data: unknown): Promise<PusherError | null> {
         if (channelKind(name) === 'public') return pusherErrors.clientEvents
         const accepted = this.config.acceptClientEventsFrom
         if (accepted === 'none') return pusherErrors.clientEventsDisabled
-        const channel = this.#channels.get(name)
-        const subscriber = channel?.subscribers.get(connection.socketId)
+        const subscriber = this.#channels.get(name)?.subscribers.get(connection.socketId)
         if (subscriber === undefined && accepted !== 'all') return pusherErrors.notAMember
-        if (channel === undefined) return null
         const text = clientEventFrame(event, name, data, subscriber?.member?.id ?? null)
-        if (channel.caches) channel.cached = text
-        const recipients = channel.broadcast(text, connection.socketId)
-        this.#activity({ kind: 'whispered', app: this.id, socket: connection.socketId, event, channel: name, recipients })
+        const recipients = await this.#deliver(name, text, connection.socketId, true)
+        if (recipients !== null) {
+            this.#activity({ kind: 'whispered', app: this.id, socket: connection.socketId, event, channel: name, recipients })
+        }
         return null
     }
 
     /** The ids of a presence channel's users, in the order they joined; why not, when it has none or is not one. */
-    users(name: string): unknown[] | 'unoccupied' | 'not presence' {
-        const channel = this.#channels.get(name)
-        if (channel === undefined) return 'unoccupied'
-        if (channel.kind !== 'presence') return 'not presence'
-        return channel.members().map((member) => member.id)
+    async users(name: string): Promise<unknown[] | 'unoccupied' | 'not presence'> {
+        const backplane = this.#backplane
+        if (backplane === null) {
+            const channel = this.#channels.get(name)
+            if (channel === undefined) return 'unoccupied'
+            if (channel.kind !== 'presence') return 'not presence'
+            return channel.members().map((member) => member.id)
+        }
+        if ((await backplane.counts(this.id, name)).subscriptions === 0) return 'unoccupied'
+        if (channelKind(name) !== 'presence') return 'not presence'
+        return (await backplane.members(this.id, name)).map((member) => member.id)
     }
 
     /**
      * Closes every connection subscribed to a presence channel as the user `id` (compared as text), as Laravel Reverb
-     * terminates a user's connections. Says how many it closed.
+     * terminates a user's connections, on every process.
      */
-    terminate(id: string): number {
-        const connections = new Set<Connection>()
-        for (const channel of this.#channels.values()) {
-            if (channel.kind === 'presence') for (const connection of channel.connectionsOf(id)) connections.add(connection)
-        }
-        for (const connection of connections) {
-            connection.close()
-            this.disconnect(connection)
-        }
-        return connections.size
+    async terminate(id: string): Promise<void> {
+        await this.#backplane?.send({ kind: 'terminate', app: this.id, user: id })
+        await this.#terminateHere(id)
     }
 
     /** A channel's details, as the HTTP API answers them. */
-    info(name: string, want: InfoFields): Record<string, unknown> {
-        const channel = this.#channels.get(name)
+    async info(name: string, want: InfoFields): Promise<Record<string, unknown>> {
+        const counts = await this.#counts(name)
         const details: Record<string, unknown> = {}
-        if (want.occupied) details.occupied = channel !== undefined
-        if (channel === undefined) return details
-        if (want.subscriptionCount && channel.kind !== 'presence') details.subscription_count = channel.subscribers.size
-        if (want.userCount && channel.kind === 'presence') details.user_count = channel.userCount
+        if (want.occupied) details.occupied = counts !== null
+        if (counts === null) return details
+        const presence = channelKind(name) === 'presence'
+        if (want.subscriptionCount && !presence) details.subscription_count = counts.subscriptions
+        if (want.userCount && presence) details.user_count = counts.users
         return details
     }
 
     /** The channels with subscribers whose names start with `prefix`, by name, with their details. */
-    list(prefix: string, want: InfoFields): Record<string, Record<string, unknown>> {
-        const names = [...this.#channels.keys()].filter((name) => name.startsWith(prefix)).sort()
-        return Object.fromEntries(names.map((name) => [name, this.info(name, { ...want, occupied: false })]))
+    async list(prefix: string, want: InfoFields): Promise<Record<string, Record<string, unknown>>> {
+        const all = this.#backplane === null ? [...this.#channels.keys()].sort() : await this.#backplane.channels(this.id)
+        const names = all.filter((name) => name.startsWith(prefix))
+        const details = await Promise.all(names.map((name) => this.info(name, { ...want, occupied: false })))
+        return Object.fromEntries(names.map((name, index) => [name, details[index]!]))
     }
 
-    /** How many connections are subscribed to at least one channel. */
-    subscribed(): number {
-        let count = 0
-        for (const connection of this.connections.values()) if (connection.channels.size > 0) count++
-        return count
+    /** How many connections are subscribed to at least one channel, on every process. */
+    async subscribed(): Promise<number> {
+        return this.#backplane === null ? this.#subscribed : await this.#backplane.subscribed(this.id)
+    }
+
+    /** Handles what another process sent: a message for this process's subscribers, or closing a user's connections. */
+    async receive(message: BackplaneMessage): Promise<void> {
+        if (message.kind === 'deliver') this.#channels.get(message.channel)?.broadcast(message.text, message.except)
+        else await this.#terminateHere(message.user)
+    }
+
+    /** Tells every process's subscribers that a member left, as when the process they were connected to went away. */
+    async departed(name: string, member: Member): Promise<void> {
+        await this.#deliver(name, memberRemoved(name, member), null, false)
+    }
+
+    /**
+     * Records this process's subscriptions again, after the others presumed it gone and forgot them, and announces the
+     * members who join again.
+     */
+    async rejoin(): Promise<void> {
+        const backplane = this.#backplane
+        if (backplane === null) return
+        await backplane.count(this.id, this.#subscribed)
+        for (const channel of [...this.#channels.values()]) {
+            const presence = channel.kind === 'presence'
+            for (const subscriber of [...channel.subscribers.values()]) {
+                const socket = subscriber.connection.socketId
+                const joined = await backplane.join(this.id, channel.name, socket, presence, subscriber.member, channel.caches)
+                if (joined.joined) await this.#deliver(channel.name, memberAdded(channel.name, subscriber.channelData), null, false)
+            }
+        }
+    }
+
+    /**
+     * Sends a message to a channel's subscribers but `except`, on this process and, through the backplane, on the
+     * others; a cache channel keeps it when `cache`. Says how many of this process's connections received it; null when
+     * the channel has no subscriber here.
+     */
+    async #deliver(name: string, text: string, except: string | null, cache: boolean): Promise<number | null> {
+        const backplane = this.#backplane
+        if (backplane !== null) {
+            if (cache && channelCaches(name)) await backplane.cache(this.id, name, text)
+            await backplane.send({ kind: 'deliver', app: this.id, channel: name, text, except })
+        }
+        const channel = this.#channels.get(name)
+        if (channel === undefined) return null
+        if (cache && channel.caches) channel.cached = text
+        return channel.broadcast(text, except)
+    }
+
+    async #terminateHere(id: string): Promise<void> {
+        const connections = new Set<Connection>()
+        for (const channel of this.#channels.values()) {
+            if (channel.kind === 'presence') for (const connection of channel.connectionsOf(id)) connections.add(connection)
+        }
+        await Promise.all(
+            [...connections].map((connection) => {
+                connection.close()
+                return this.disconnect(connection)
+            }),
+        )
+    }
+
+    /** A channel's subscriptions and presence users, on every process; null when it has no subscriber. */
+    async #counts(name: string): Promise<{ subscriptions: number; users: number } | null> {
+        if (this.#backplane === null) {
+            const channel = this.#channels.get(name)
+            return channel === undefined ? null : { subscriptions: channel.subscribers.size, users: channel.userCount }
+        }
+        const counts = await this.#backplane.counts(this.id, name)
+        return counts.subscriptions === 0 ? null : counts
+    }
+
+    /**
+     * Counts a connection that subscribed to its first channel, or left its last, and records the count in Redis for the
+     * other processes. The write goes before the subscription's own, so it is done when the subscription is.
+     */
+    #count(change: 1 | -1): void {
+        this.#subscribed += change
+        this.#backplane?.count(this.id, this.#subscribed).catch(() => {
+            // Redis is unreachable: the next change records the count again.
+        })
     }
 }
