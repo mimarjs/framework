@@ -34,7 +34,7 @@ declare const pageType: unique symbol
  * A response. Every modifier returns a new one. `Page` is type only: what an Inertia page response renders, and `null`
  * for every other response. It keeps a handler's `inertia.render()` apart from its redirects in the handler's return
  * type (TypeScript would otherwise merge a response and its subclass into the response), which is where `PageProps` in
- * mimar/client reads the page's props.
+ * mimarjs/client reads the page's props.
  */
 export class HttpResponse<Page = unknown> {
     /** Type only: the page this response renders; `null` when it is not a page. */

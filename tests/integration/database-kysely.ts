@@ -4,10 +4,10 @@
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
 import { type Generated, sql } from 'kysely'
-import { db } from 'mimar/db'
-import { KyselyTransactionError, kysely } from 'mimar/db/kysely'
-import { schema } from 'mimar/schema'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { db } from 'mimarjs/db'
+import { KyselyTransactionError, kysely } from 'mimarjs/db/kysely'
+import { schema } from 'mimarjs/schema'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 interface Database {

@@ -223,7 +223,7 @@ export function checkLayers(root: string): string[] {
 
             if (!specifier.startsWith('.')) {
                 const name = specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0]!
-                if (name === 'mimar') {
+                if (name === 'mimarjs') {
                     problems.push(`${at}: framework code imports other modules by relative path, not through \`${specifier}\`.`)
                 } else if (ownConfig?.layer === 0) {
                     problems.push(`${at}: layer 0 (support) imports Node built-ins only, not \`${specifier}\`.`)

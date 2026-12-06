@@ -1,4 +1,4 @@
-import { allowGuests, definePolicy, deny, denyAsNotFound } from 'mimar/auth'
+import { allowGuests, definePolicy, deny, denyAsNotFound } from 'mimarjs/auth'
 import type { Post } from 'app/models/post'
 import type { User } from 'app/models/user'
 

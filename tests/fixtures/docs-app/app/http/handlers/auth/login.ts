@@ -1,7 +1,7 @@
-import { auth } from 'mimar/auth'
-import { type HttpRequest, rateLimit, redirect, view } from 'mimar/http'
-import { anyone, input, v, ValidationError } from 'mimar/validation'
-import { csrfField, html } from 'mimar/view'
+import { auth } from 'mimarjs/auth'
+import { type HttpRequest, rateLimit, redirect, view } from 'mimarjs/http'
+import { anyone, input, v, ValidationError } from 'mimarjs/validation'
+import { csrfField, html } from 'mimarjs/view'
 import * as dashboard from 'app/http/handlers/dashboard'
 
 const SignIn = input({

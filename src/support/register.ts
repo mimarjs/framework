@@ -1,7 +1,7 @@
 /**
  * Types an application declares once, by augmenting this interface in bootstrap/app.ts:
  *
- *     declare module 'mimar' {
+ *     declare module 'mimarjs' {
  *         interface Register {
  *             user: User
  *         }

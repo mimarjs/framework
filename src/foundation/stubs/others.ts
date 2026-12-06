@@ -1,7 +1,7 @@
 // The files `make:middleware`, `make:command`, `make:provider`, `make:test` and `make:migration` write.
 
 export function middlewareStub(stub: { readonly name: string }): string {
-    return `import { defineMiddleware } from 'mimar/http'
+    return `import { defineMiddleware } from 'mimarjs/http'
 
 export const ${stub.name} = defineMiddleware(
     () => async (request, next) => {
@@ -16,7 +16,7 @@ export const ${stub.name} = defineMiddleware(
 }
 
 export function commandStub(stub: { readonly name: string; readonly command: string; readonly description: string }): string {
-    return `import { defineCommand } from 'mimar/console'
+    return `import { defineCommand } from 'mimarjs/console'
 
 export const ${stub.name} = defineCommand({
     name: '${stub.command}',
@@ -29,7 +29,7 @@ export const ${stub.name} = defineCommand({
 }
 
 export function providerStub(stub: { readonly name: string; readonly provider: string }): string {
-    return `import { defineProvider } from 'mimar'
+    return `import { defineProvider } from 'mimarjs'
 
 export const ${stub.name} = defineProvider({
     name: '${stub.provider}',
@@ -75,7 +75,7 @@ export function migrationStub(stub: { readonly kind: 'create' | 'alter' | 'blank
         //
     })`
               : `    //`
-    return `import { defineMigration, schema } from 'mimar/schema'
+    return `import { defineMigration, schema } from 'mimarjs/schema'
 
 export default defineMigration(async () => {
 ${body}
@@ -84,7 +84,7 @@ ${body}
 }
 
 export function modelStub(stub: { readonly name: string; readonly table: string }): string {
-    return `import { column, Model } from 'mimar/model'
+    return `import { column, Model } from 'mimarjs/model'
 
 export class ${stub.name} extends Model('${stub.table}', {
     id: column.id(),
@@ -100,7 +100,7 @@ export function factoryStub(stub: {
     readonly lines: readonly string[]
 }): string {
     const body = stub.lines.length === 0 ? ['    // title: fake.sentence(),'] : stub.lines.map((line) => `    ${line}`)
-    return `import { defineFactory } from 'mimar/factory'
+    return `import { defineFactory } from 'mimarjs/factory'
 import { ${stub.model} } from '${stub.modelImport}'
 
 export const ${stub.name} = defineFactory(${stub.model}, (fake) => ({
@@ -120,7 +120,7 @@ export function policyStub(stub: {
     const imports = self
         ? `import type { User } from '${stub.userImport}'`
         : `import type { ${stub.model} } from '${stub.modelImport}'\nimport type { User } from '${stub.userImport}'`
-    return `import { definePolicy } from 'mimar/auth'
+    return `import { definePolicy } from 'mimarjs/auth'
 ${imports}
 
 // Each ability answers false, so nobody may, until it says who may: authorize(${stub.name}.update, ${subject}).
@@ -135,7 +135,7 @@ export const ${stub.name} = definePolicy({
 }
 
 export function seederStub(stub: { readonly name: string }): string {
-    return `import { defineSeeder } from 'mimar/factory'
+    return `import { defineSeeder } from 'mimarjs/factory'
 
 export default defineSeeder('${stub.name}', async () => {
     //
@@ -144,7 +144,7 @@ export default defineSeeder('${stub.name}', async () => {
 }
 
 export function eventStub(stub: { readonly name: string; readonly event: string }): string {
-    return `import { defineEvent } from 'mimar/events'
+    return `import { defineEvent } from 'mimarjs/events'
 
 export const ${stub.name} = defineEvent<{ id: number }>('${stub.event}')
 `
@@ -156,7 +156,7 @@ export function listenerStub(stub: {
     readonly module: string
     readonly queued: boolean
 }): string {
-    return `import { listen } from 'mimar/events'
+    return `import { listen } from 'mimarjs/events'
 import { ${stub.event} } from '${stub.module}'
 
 ${
@@ -176,7 +176,7 @@ ${
 }
 
 export function jobStub(stub: { readonly name: string; readonly job: string }): string {
-    return `import { defineJob } from 'mimar/queue'
+    return `import { defineJob } from 'mimarjs/queue'
 
 export const ${stub.name} = defineJob({
     name: '${stub.job}',

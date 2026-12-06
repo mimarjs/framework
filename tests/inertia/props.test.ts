@@ -2,10 +2,10 @@
 // deferred, merge, once and scroll prop kinds, at the top level and nested.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { inertia } from 'mimar/inertia'
-import { LogManager } from 'mimar/log'
-import { CursorPaginator, Paginator, SimplePaginator } from 'mimar/model'
-import type { RouteFile } from 'mimar/routing'
+import { inertia } from 'mimarjs/inertia'
+import { LogManager } from 'mimarjs/log'
+import { CursorPaginator, Paginator, SimplePaginator } from 'mimarjs/model'
+import type { RouteFile } from 'mimarjs/routing'
 import { inertiaApp, partial, visit } from './app.ts'
 
 /** An application with one page at `/`, whose props `props()` makes on each request. */

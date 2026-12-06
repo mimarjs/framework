@@ -1,9 +1,9 @@
 // CSRF protection and rate limiting.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { csrf, json, rateLimit, ThrottleError, throttle, TokenMismatchError } from 'mimar/http'
-import { session } from 'mimar/session'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { csrf, json, rateLimit, ThrottleError, throttle, TokenMismatchError } from 'mimarjs/http'
+import { session } from 'mimarjs/session'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 const application = setup

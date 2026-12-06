@@ -2,9 +2,9 @@
 // connection: the order chains run in, what stops them, batch counts and callbacks, cancelling, and the fake's checks.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { contextKey, context } from 'mimar'
-import { type AnyJob, defineJob, queue } from 'mimar/queue'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { contextKey, context } from 'mimarjs'
+import { type AnyJob, defineJob, queue } from 'mimarjs/queue'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 const sqlite = {

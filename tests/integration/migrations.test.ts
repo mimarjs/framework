@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { Application } from 'mimar'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 
 const framework = join(import.meta.dirname, '..', '..')
 const roots: string[] = []
@@ -18,13 +18,13 @@ after(async () => {
     for (const root of roots) rmSync(root, { recursive: true, force: true })
 })
 
-/** An application folder whose migrations can import mimar. */
+/** An application folder whose migrations can import mimarjs. */
 function skeleton(): string {
     const root = mkdtempSync(join(tmpdir(), 'mimar-migrations-'))
     roots.push(root)
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true, type: 'module' }))
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     mkdirSync(join(root, 'database', 'migrations'), { recursive: true })
     return root
 }
@@ -41,7 +41,7 @@ const migrations = (root: string) => readdirSync(join(root, 'database', 'migrati
 function migration(root: string, name: string, body: string): void {
     writeFileSync(
         join(root, 'database', 'migrations', `${name}.ts`),
-        `import { db, sql } from 'mimar/db'\nimport { defineMigration, schema } from 'mimar/schema'\n\nexport default defineMigration(async () => {\n${body}\n})\n`,
+        `import { db, sql } from 'mimarjs/db'\nimport { defineMigration, schema } from 'mimarjs/schema'\n\nexport default defineMigration(async () => {\n${body}\n})\n`,
     )
 }
 
@@ -56,7 +56,7 @@ describe('migration commands', () => {
         assert.equal(
             readFileSync(join(root, 'database', 'migrations', '2026_12_10_093000_create_posts_table.ts'), 'utf8'),
             [
-                "import { defineMigration, schema } from 'mimar/schema'",
+                "import { defineMigration, schema } from 'mimarjs/schema'",
                 '',
                 'export default defineMigration(async () => {',
                 "    await schema.create('posts', (table) => {",

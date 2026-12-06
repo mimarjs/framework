@@ -12,9 +12,9 @@ Inspired by Laravel. Not affiliated with Laravel.
 
 Like Laravel, Mimar keeps the framework, the application skeleton, the guides and the installer apart:
 
-- **[mimarjs/framework](https://github.com/mimarjs/framework)**, this one: the `mimar` package, its benchmarks and the repository tools.
+- **[mimarjs/framework](https://github.com/mimarjs/framework)**, this one: the `mimarjs` package, its benchmarks and the repository tools.
 - **[mimarjs/mimar](https://github.com/mimarjs/mimar)**: the application skeleton a new project starts from (`npx create-mimar@latest`), with its own history and tests.
-- **[mimarjs/docs](https://github.com/mimarjs/docs)**: the guides. Each release of `mimar` carries a copy of the guides for its version.
+- **[mimarjs/docs](https://github.com/mimarjs/docs)**: the guides. Each release of `mimarjs` carries a copy of the guides for its version.
 - **[mimarjs/installer](https://github.com/mimarjs/installer)**: the installer, published as `create-mimar`: `npx create-mimar@latest my-app`.
 - **[mimarjs/examples](https://github.com/mimarjs/examples)**: small applications built on the framework, tested against its `main` branch.
 
@@ -37,7 +37,7 @@ pnpm test       # every test of the framework and the tools
 
 | Path          | What it is                                                                                               |
 | ------------- | -------------------------------------------------------------------------------------------------------- |
-| `src/`        | The framework, published as `mimar`. One directory per module, with its tests beside the code            |
+| `src/`        | The framework, published as `mimarjs`. One directory per module, with its tests beside the code          |
 | `tests/`      | Tests across modules (the full stack, generators, uploads, sessions) and their fixture applications      |
 | `bin/`        | The `mimar` command                                                                                      |
 | `api/`        | The public API snapshot                                                                                  |

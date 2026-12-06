@@ -13,8 +13,29 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
+    # A change that spans repositories is checked against the branch of the same name in each of the others, when there
+    # is one, and against their main otherwise.
+    refs:
+        name: Branches of the other repositories
+        runs-on: ubuntu-latest
+        outputs:
+            docs: ${{ steps.refs.outputs.docs }}
+            installer: ${{ steps.refs.outputs.installer }}
+            mimar: ${{ steps.refs.outputs.mimar }}
+        steps:
+            - id: refs
+              env:
+                  BRANCH: ${{ github.head_ref || github.ref_name }}
+              run: |
+                  for repo in docs installer mimar; do
+                      if git ls-remote --exit-code --heads "https://github.com/mimarjs/$repo" "$BRANCH" > /dev/null; then
+                          echo "$repo=$BRANCH" >> "$GITHUB_OUTPUT"
+                      fi
+                  done
+
     check:
         name: Check (Node ${{ matrix.node }}, ${{ matrix.os }})
+        needs: refs
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
@@ -27,6 +48,7 @@ jobs:
             - uses: actions/checkout@v5
               with:
                   repository: mimarjs/docs
+                  ref: ${{ needs.refs.outputs.docs }}
                   path: .docs
             - uses: pnpm/action-setup@v4
             - uses: actions/setup-node@v5
@@ -119,6 +141,7 @@ jobs:
     # server refuses and sees the field's error, and signs out (tests/e2e/starter.e2e.ts).
     e2e:
         name: End to end (create-mimar, Chromium)
+        needs: refs
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v5
@@ -127,10 +150,12 @@ jobs:
             - uses: actions/checkout@v5
               with:
                   repository: mimarjs/installer
+                  ref: ${{ needs.refs.outputs.installer }}
                   path: installer
             - uses: actions/checkout@v5
               with:
                   repository: mimarjs/mimar
+                  ref: ${{ needs.refs.outputs.mimar }}
                   path: starter
             - uses: pnpm/action-setup@v4
               with:
@@ -148,7 +173,7 @@ jobs:
                   (cd installer && pnpm install --frozen-lockfile && pnpm pack --pack-destination ..)
                   git -C starter archive --prefix=mimar/ --output ../starter.tar.gz HEAD
             - name: Create the application, as create-mimar does
-              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --from starter.tar.gz --mimar "$(ls mimar-*.tgz)" --no-interaction
+              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --from starter.tar.gz --mimar "$(ls mimarjs-*.tgz)" --no-interaction
             - run: npm run build
               working-directory: my-app
             - run: npm test
@@ -179,6 +204,7 @@ jobs:
     # moderate or above. Then install:api adds the API, and the checks and tests run again.
     starter:
         name: Starter (${{ matrix.os }})
+        needs: refs
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
@@ -195,6 +221,7 @@ jobs:
             - uses: actions/checkout@v5
               with:
                   repository: mimarjs/mimar
+                  ref: ${{ needs.refs.outputs.mimar }}
                   path: app
             - uses: pnpm/action-setup@v4
               with:
@@ -214,7 +241,7 @@ jobs:
                   pnpm pack --pack-destination ..
             - name: Install the starter against it
               run: |
-                  npm pkg set "dependencies.mimar=file:$(ls ../mimar-*.tgz)"
+                  npm pkg set "dependencies.mimarjs=file:$(ls ../mimarjs-*.tgz)"
                   npm install --no-fund
             - name: Set up .env
               run: |

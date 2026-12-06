@@ -81,7 +81,7 @@ export declare class Paginator<T> implements Iterable<T> {
     /** The same page with each row changed: `posts.map(toPostCard)`. */
     map<U>(change: (row: T, index: number) => U): Paginator<U>;
     [Symbol.iterator](): Iterator<T>;
-    /** What the client receives: the rows and the page's links, typed for `Wire` in mimar/client. */
+    /** What the client receives: the rows and the page's links, typed for `Wire` in mimarjs/client. */
     toJSON(): Pick<Paginator<T>, 'data' | 'currentPage' | 'perPage' | 'total' | 'lastPage' | 'from' | 'to' | 'path' | 'firstPageUrl' | 'lastPageUrl' | 'nextPageUrl' | 'prevPageUrl' | 'links'>;
 }
 export interface SimplePaginatorInit<T> {
@@ -116,7 +116,7 @@ export declare class SimplePaginator<T> implements Iterable<T> {
     isEmpty(): boolean;
     map<U>(change: (row: T, index: number) => U): SimplePaginator<U>;
     [Symbol.iterator](): Iterator<T>;
-    /** What the client receives: the rows and the page's links, typed for `Wire` in mimar/client. */
+    /** What the client receives: the rows and the page's links, typed for `Wire` in mimarjs/client. */
     toJSON(): Pick<SimplePaginator<T>, 'data' | 'currentPage' | 'perPage' | 'from' | 'to' | 'path' | 'firstPageUrl' | 'nextPageUrl' | 'prevPageUrl' | 'links'>;
 }
 /** A position in an ordered query: the values of the ordering columns at one row, and the direction to read. */
@@ -168,6 +168,6 @@ export declare class CursorPaginator<T> implements Iterable<T> {
     isEmpty(): boolean;
     map<U>(change: (row: T, index: number) => U): CursorPaginator<U>;
     [Symbol.iterator](): Iterator<T>;
-    /** What the client receives: the rows and the page's links, typed for `Wire` in mimar/client. */
+    /** What the client receives: the rows and the page's links, typed for `Wire` in mimarjs/client. */
     toJSON(): Pick<CursorPaginator<T>, 'data' | 'perPage' | 'path' | 'nextCursor' | 'prevCursor' | 'nextPageUrl' | 'prevPageUrl'>;
 }

@@ -409,7 +409,7 @@ async function step(row: ModelBase, helper: string, column: unknown, by: unknown
     return row
 }
 
-/** The key `toWire()` (in `mimar/http`) looks for: a row's wire form is its JSON. */
+/** The key `toWire()` (in `mimarjs/http`) looks for: a row's wire form is its JSON. */
 const toWireKey = Symbol.for('mimar.toWire')
 /** The key validation's database rules (`unique`, `exists`) ask a model under, so validation never imports the database. */
 const presenceKey = Symbol.for('mimar.presence')

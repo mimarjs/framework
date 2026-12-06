@@ -1,9 +1,9 @@
 // The Inertia tests' application: the fixture's pages, the Inertia middleware on the web stack, and a test's routes.
 import { join } from 'node:path'
-import { Application, type ApplicationBuilder } from 'mimar'
-import { inertia, type InertiaOptions } from 'mimar/inertia'
-import type { RouteFile } from 'mimar/routing'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { Application, type ApplicationBuilder } from 'mimarjs'
+import { inertia, type InertiaOptions } from 'mimarjs/inertia'
+import type { RouteFile } from 'mimarjs/routing'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 
 /** The fixture application: its pages are in resources/js/pages. */
 export const fixture = join(import.meta.dirname, '../fixtures/inertia-app')

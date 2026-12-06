@@ -2,12 +2,12 @@
 // the asset version, and the checks inertia.render() makes.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { defineProvider, type MimarError } from 'mimar'
-import { json } from 'mimar/http'
-import { inertia } from 'mimar/inertia'
-import { Paginator } from 'mimar/model'
-import { type Html, html } from 'mimar/view'
-import { Vite } from 'mimar/vite'
+import { defineProvider, type MimarError } from 'mimarjs'
+import { json } from 'mimarjs/http'
+import { inertia } from 'mimarjs/inertia'
+import { Paginator } from 'mimarjs/model'
+import { type Html, html } from 'mimarjs/view'
+import { Vite } from 'mimarjs/vite'
 import { inertiaApp, partial, visit } from './app.ts'
 
 const ada = { id: 1, name: 'Ada' }

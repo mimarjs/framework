@@ -2,7 +2,7 @@
 // them, and their tests.
 
 export const apiTokenModelStub = `import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { belongsTo, column, Model } from 'mimar/model'
+import { belongsTo, column, Model } from 'mimarjs/model'
 import { User } from 'app/models/user'
 
 function digest(text: string): string {
@@ -45,7 +45,7 @@ export class ApiToken extends Model('api_tokens', {
 }
 `
 
-export const apiTokensMigrationStub = `import { defineMigration, schema } from 'mimar/schema'
+export const apiTokensMigrationStub = `import { defineMigration, schema } from 'mimarjs/schema'
 
 export default defineMigration(async () => {
     // Bearer tokens: the first characters find the row, the hash of the whole token checks it.
@@ -61,8 +61,8 @@ export default defineMigration(async () => {
 })
 `
 
-export const apiTokenMiddlewareStub = `import { now } from 'mimar'
-import { authVia } from 'mimar/auth'
+export const apiTokenMiddlewareStub = `import { now } from 'mimarjs'
+import { authVia } from 'mimarjs/auth'
 import { ApiToken } from 'app/models/api-token'
 
 /**
@@ -79,9 +79,9 @@ export const apiToken = authVia(async function apiToken(request) {
 `
 
 export const tokensHandlerStub = `import { randomBytes } from 'node:crypto'
-import { hash, Password, type PasswordHash } from 'mimar/hash'
-import { created, type HttpRequest, noContent, rateLimit } from 'mimar/http'
-import { anyone, input, v, ValidationError } from 'mimar/validation'
+import { hash, Password, type PasswordHash } from 'mimarjs/hash'
+import { created, type HttpRequest, noContent, rateLimit } from 'mimarjs/http'
+import { anyone, input, v, ValidationError } from 'mimarjs/validation'
 import { ApiToken } from 'app/models/api-token'
 import { User } from 'app/models/user'
 
@@ -126,8 +126,8 @@ export async function destroy(request: HttpRequest) {
 }
 `
 
-export const userHandlerStub = `import { auth } from 'mimar/auth'
-import { type HttpRequest, json } from 'mimar/http'
+export const userHandlerStub = `import { auth } from 'mimarjs/auth'
+import { type HttpRequest, json } from 'mimarjs/http'
 
 /** The user the token belongs to. */
 export function show(_request: HttpRequest) {
@@ -135,8 +135,8 @@ export function show(_request: HttpRequest) {
 }
 `
 
-export const apiRoutesStub = `import { authenticate } from 'mimar/auth'
-import type { Router } from 'mimar/routing'
+export const apiRoutesStub = `import { authenticate } from 'mimarjs/auth'
+import type { Router } from 'mimarjs/routing'
 import * as tokens from 'app/http/handlers/api/tokens'
 import * as user from 'app/http/handlers/api/user'
 import { apiToken } from 'app/http/middleware/api-token'
@@ -153,7 +153,7 @@ export default (route: Router) => {
 `
 
 export const tokensTestStub = `import assert from 'node:assert/strict'
-import { Password } from 'mimar/hash'
+import { Password } from 'mimarjs/hash'
 import { users } from 'app/database/factories/user'
 import { ApiToken } from 'app/models/api-token'
 import { test } from 'app/tests/setup'

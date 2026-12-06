@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import diagnostics from 'node:diagnostics_channel'
 import { setTimeout as wait } from 'node:timers/promises'
 import { describe, test } from 'node:test'
-import { defineProvider, StartupError } from 'mimar'
+import { defineProvider, StartupError } from 'mimarjs'
 import {
     Cache,
     CacheIntegerError,
@@ -17,10 +17,10 @@ import {
     MemoryCacheStore,
     NullCacheStore,
     UnknownCacheStoreError,
-} from 'mimar/cache'
-import { column, Model } from 'mimar/model'
-import { createTestApp } from 'mimar/testing'
-import { TestClock } from 'mimar/time'
+} from 'mimarjs/cache'
+import { column, Model } from 'mimarjs/model'
+import { createTestApp } from 'mimarjs/testing'
+import { TestClock } from 'mimarjs/time'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 const env = { LOG_CHANNEL: 'null' }

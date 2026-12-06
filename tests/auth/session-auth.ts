@@ -3,12 +3,12 @@
 // suite on PostgreSQL and MySQL, one suite after another on the shared test database.
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
-import { auth } from 'mimar/auth'
-import { db } from 'mimar/db'
-import { Hasher, Password, type PasswordHash } from 'mimar/hash'
-import { rateLimit } from 'mimar/http'
-import { schema } from 'mimar/schema'
-import { createTestApp, TestApplication, type TestResponse } from 'mimar/testing'
+import { auth } from 'mimarjs/auth'
+import { db } from 'mimarjs/db'
+import { Hasher, Password, type PasswordHash } from 'mimarjs/hash'
+import { rateLimit } from 'mimarjs/http'
+import { schema } from 'mimarjs/schema'
+import { createTestApp, TestApplication, type TestResponse } from 'mimarjs/testing'
 import { application, createUsersTable, User } from './fixture.ts'
 
 const password = 'correct-horse-battery'

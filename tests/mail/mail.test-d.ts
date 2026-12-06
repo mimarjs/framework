@@ -1,7 +1,7 @@
 // The mail proofs: `.with()` takes the data the view declares (and nothing when it declares none), the subject and
 // text functions see the same data, and send takes a mailable with its data, not a mailable alone.
-import { defineMail, type Mail, type Mailable, mail, mailLayout, type SentMail } from 'mimar/mail'
-import { html } from 'mimar/view'
+import { defineMail, type Mail, type Mailable, mail, mailLayout, type SentMail } from 'mimarjs/mail'
+import { html } from 'mimarjs/view'
 import { assertTrue, assertType, type Equal } from '../../src/support/index.ts'
 
 const OrderShipped = defineMail({

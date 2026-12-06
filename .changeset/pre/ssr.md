@@ -1,5 +1,5 @@
 ---
-"mimar": patch
+"mimarjs": patch
 ---
 
 Server-side rendering for Inertia. With `INERTIA_SSR=true` a first visit's page arrives rendered, and the client hydrates it. The server bundle, built with `vite build --ssr`, runs in a pool of worker threads inside the application (`INERTIA_SSR_WORKERS`), so there is no separate render server to start. `INERTIA_SSR_BUNDLE` names the bundle when it is not the first of `bootstrap/ssr/ssr.js`, `ssr.mjs`, `app.js` and `app.mjs`. While Vite's development server runs, it renders the pages instead.

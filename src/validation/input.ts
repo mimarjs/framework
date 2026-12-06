@@ -14,7 +14,7 @@ export interface Denial {
     readonly status?: 403 | 404
 }
 
-/** What an authorizer returns: yes, no, or a decision (`allow()`, `deny(message)`, `denyAsNotFound()` from mimar/auth). */
+/** What an authorizer returns: yes, no, or a decision (`allow()`, `deny(message)`, `denyAsNotFound()` from mimarjs/auth). */
 export type Authorization = boolean | Denial | { readonly allowed: true }
 
 /**
@@ -176,7 +176,10 @@ class AuthorizedInputImpl<T> implements AuthorizedInput<T> {
 
     constructor(schema: Schema, options: InputOptions, authorizer: Authorizer<T>) {
         if (typeof authorizer !== 'function') {
-            throw new MimarError('E_INVALID_AUTHORIZER', '.authorize() needs a function, or anyone or authenticated from mimar/validation.')
+            throw new MimarError(
+                'E_INVALID_AUTHORIZER',
+                '.authorize() needs a function, or anyone or authenticated from mimarjs/validation.',
+            )
         }
         this.#schema = schema
         this.#options = options

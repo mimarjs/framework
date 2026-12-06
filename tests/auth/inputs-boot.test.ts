@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Application, StartupError } from 'mimar'
-import { generateKey } from 'mimar/crypt'
+import { Application, StartupError } from 'mimarjs'
+import { generateKey } from 'mimarjs/crypt'
 
 const basePath = join(import.meta.dirname, '..', 'fixtures', 'inputs-app')
 const env = { APP_KEY: generateKey(), LOG_CHANNEL: 'null' }

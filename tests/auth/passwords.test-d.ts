@@ -1,12 +1,12 @@
 // The reset and verification proofs: the reset takes a Password, not a string; `auth.mail()` takes mailables whose data
 // the auth mails provide; the framework's mailables are typed with that data.
-import { passwords, type ResetPasswordMailData, type VerifyEmailMailData, verification } from 'mimar/auth'
-import type { Password } from 'mimar/hash'
-import type { HttpRequest } from 'mimar/http'
-import { defineMail, type Mail, ResetPasswordMail, VerifyEmailMail } from 'mimar/mail'
-import { html } from 'mimar/view'
+import { passwords, type ResetPasswordMailData, type VerifyEmailMailData, verification } from 'mimarjs/auth'
+import type { Password } from 'mimarjs/hash'
+import type { HttpRequest } from 'mimarjs/http'
+import { defineMail, type Mail, ResetPasswordMail, VerifyEmailMail } from 'mimarjs/mail'
+import { html } from 'mimarjs/view'
 import { assertTrue, assertType, type Equal } from '../../src/support/index.ts'
-import type { AuthSetup } from 'mimar/auth'
+import type { AuthSetup } from 'mimarjs/auth'
 import type { User } from './fixture.ts'
 
 declare const password: Password

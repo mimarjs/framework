@@ -4,7 +4,7 @@
 // every hour follows the clock.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { CronExpression } from 'mimar/schedule'
+import { CronExpression } from 'mimarjs/schedule'
 
 const wall = (text: string) => Temporal.PlainDateTime.from(text)
 const instant = (text: string) => Temporal.Instant.from(text)

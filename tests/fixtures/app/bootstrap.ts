@@ -1,4 +1,4 @@
-import { Application } from 'mimar'
+import { Application } from 'mimarjs'
 import web from './routes/web.ts'
 
 /** The fixture's setup, so a test can add to it before creating the application. */

@@ -1,10 +1,10 @@
 // The queue commands, on the database queue in an in-memory SQLite database, and the queue's startup checks.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { StartupError } from 'mimar'
-import { schema } from 'mimar/schema'
-import { type AnyJob, defineJob, queue } from 'mimar/queue'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { StartupError } from 'mimarjs'
+import { schema } from 'mimarjs/schema'
+import { type AnyJob, defineJob, queue } from 'mimarjs/queue'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 const sqlite = {

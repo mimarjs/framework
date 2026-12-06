@@ -2,8 +2,8 @@
 // PostgreSQL, MySQL and MariaDB. The conformance suites run them against real databases; these pin their text.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { DatabaseManager, UnsupportedByDatabaseError } from 'mimar/db'
-import { type Blueprint, indexName, SchemaBuilder, SchemaDefinitionError } from 'mimar/schema'
+import { DatabaseManager, UnsupportedByDatabaseError } from 'mimarjs/db'
+import { type Blueprint, indexName, SchemaBuilder, SchemaDefinitionError } from 'mimarjs/schema'
 
 const manager = new DatabaseManager({
     config: {

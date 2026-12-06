@@ -1,7 +1,7 @@
 // Each run is added to storage/jobs.log with the worker's process id, for the tests to see the worker run it.
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { defineJob } from 'mimar/queue'
+import { defineJob } from 'mimarjs/queue'
 
 export const Note = defineJob({
     name: 'note',

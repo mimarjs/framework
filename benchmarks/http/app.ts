@@ -3,9 +3,9 @@
 // Started as a child process by ../run.ts:
 //
 //   node --conditions=mimar-source http/app.ts serve --port=0
-import { Application, defineProvider, resolve } from 'mimar'
-import { json } from 'mimar/http'
-import type { Router } from 'mimar/routing'
+import { Application, defineProvider, resolve } from 'mimarjs'
+import { json } from 'mimarjs/http'
+import type { Router } from 'mimarjs/routing'
 
 class GreetingStore {
     readonly greetings: { id: number; message: string }[] = []

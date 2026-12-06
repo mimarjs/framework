@@ -1,9 +1,9 @@
 // The database layer inside an application: the `db` helper, configuration, startup checks and db:show.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { StartupError } from 'mimar'
-import { db, sql } from 'mimar/db'
-import { createTestApp } from 'mimar/testing'
+import { StartupError } from 'mimarjs'
+import { db, sql } from 'mimarjs/db'
+import { createTestApp } from 'mimarjs/testing'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 const env = { LOG_CHANNEL: 'null', DB_DATABASE: ':memory:' }

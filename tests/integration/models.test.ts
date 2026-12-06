@@ -5,8 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { Application } from 'mimar'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 
 const framework = join(import.meta.dirname, '..', '..')
 const roots: string[] = []
@@ -17,13 +17,13 @@ after(async () => {
     for (const root of roots) rmSync(root, { recursive: true, force: true })
 })
 
-/** An application folder whose files can import mimar. */
+/** An application folder whose files can import mimarjs. */
 function skeleton(files: Record<string, string>): string {
     const root = mkdtempSync(join(tmpdir(), 'mimar-models-'))
     roots.push(root)
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true, type: 'module' }))
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     for (const [path, content] of Object.entries(files)) {
         mkdirSync(join(root, path, '..'), { recursive: true })
         writeFileSync(join(root, path), content)
@@ -37,7 +37,7 @@ async function boot(root: string): Promise<TestApplication> {
     return instance
 }
 
-const user = `import { Model, column, hasMany } from 'mimar/model'
+const user = `import { Model, column, hasMany } from 'mimarjs/model'
 import { Post } from './post.ts'
 
 export class User extends Model('users', {
@@ -51,7 +51,7 @@ export class User extends Model('users', {
 }
 `
 
-const post = `import { Model, column, belongsTo } from 'mimar/model'
+const post = `import { Model, column, belongsTo } from 'mimarjs/model'
 import { User } from './user.ts'
 
 export class Post extends Model('posts', {
@@ -71,7 +71,7 @@ export class Post extends Model('posts', {
 }
 `
 
-const migration = `import { defineMigration, schema } from 'mimar/schema'
+const migration = `import { defineMigration, schema } from 'mimarjs/schema'
 
 export default defineMigration(async () => {
     await schema.create('users', (table) => {
@@ -89,7 +89,7 @@ export default defineMigration(async () => {
 })
 `
 
-const command = `import { defineCommand } from 'mimar/console'
+const command = `import { defineCommand } from 'mimarjs/console'
 import { Post } from '../../models/post.ts'
 import { User } from '../../models/user.ts'
 
@@ -138,8 +138,8 @@ describe('models in an application', () => {
                     '    static override hooks: ModelHooks<typeof Post> = {\n        creating: (values) => values,\n    }\n\n    override relations() {',
                 )
                 .replace(
-                    "import { Model, column, belongsTo } from 'mimar/model'",
-                    "import { Model, column, belongsTo, type ModelHooks } from 'mimar/model'",
+                    "import { Model, column, belongsTo } from 'mimarjs/model'",
+                    "import { Model, column, belongsTo, type ModelHooks } from 'mimarjs/model'",
                 ),
         })
         const instance = await boot(root)

@@ -1,4 +1,4 @@
-import { column, hasMany, Model } from 'mimar/model'
+import { column, hasMany, Model } from 'mimarjs/model'
 import { Post } from 'app/models/post'
 
 /** The user model the auth guides use. */
@@ -25,7 +25,7 @@ export class User extends Model('users', {
     }
 }
 
-declare module 'mimar' {
+declare module 'mimarjs' {
     interface Register {
         user: User
     }

@@ -1,7 +1,7 @@
-import type { AuthSetup, AuthUser } from 'mimar/auth'
-import { auth } from 'mimar/auth'
-import { text } from 'mimar/http'
-import { column, Model } from 'mimar/model'
+import type { AuthSetup, AuthUser } from 'mimarjs/auth'
+import { auth } from 'mimarjs/auth'
+import { text } from 'mimarjs/http'
+import { column, Model } from 'mimarjs/model'
 import { assertTrue, assertType, type Equal } from '../../src/support/index.ts'
 import type { User } from './fixture.ts'
 

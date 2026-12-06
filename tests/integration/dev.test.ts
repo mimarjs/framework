@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { after, describe, test } from 'node:test'
 import { stripVTControlCharacters } from 'node:util'
-import { generateKey } from 'mimar/crypt'
+import { generateKey } from 'mimarjs/crypt'
 
 const framework = join(import.meta.dirname, '../..')
 const fixture = join(framework, 'tests/fixtures/dev-app')
@@ -80,7 +80,7 @@ async function startDev(
     mkdirSync(join(root, 'database'))
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true, type: 'module' }))
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     symlinkSync(realpathSync(join(framework, 'node_modules', 'vite')), join(root, 'node_modules', 'vite'), 'junction')
     const port = await freePort()
     const environment = {
@@ -181,7 +181,7 @@ describe('mimar dev', () => {
 
     test('with a queue connection, runs a worker, which a change starts again with the server', async () => {
         const queued = { QUEUE_CONNECTION: 'database', DB_CONNECTION: 'sqlite', DB_DATABASE: 'database/app.sqlite' }
-        const dev = await startDev(['--no-vite'], queued, ['eval', "await (await import('mimar/queue')).queue.createTables()"])
+        const dev = await startDev(['--no-vite'], queued, ['eval', "await (await import('mimarjs/queue')).queue.createTables()"])
         await until(() => /queue {2}\| Working the queue "default" on the database connection/.test(dev.output()), 'the worker')
         await until(async () => (await dev.get('/note')) === 'Queued.', 'the server')
         const jobs = join(dev.root, 'storage', 'jobs.log')

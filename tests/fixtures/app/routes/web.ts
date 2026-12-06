@@ -1,5 +1,5 @@
-import type { Router } from 'mimar/routing'
-import { json, type HttpRequest } from 'mimar/http'
+import type { Router } from 'mimarjs/routing'
+import { json, type HttpRequest } from 'mimarjs/http'
 
 export function show(request: HttpRequest<{ id: string }>) {
     return json({ id: request.paramInt('id') })

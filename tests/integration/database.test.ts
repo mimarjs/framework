@@ -4,7 +4,7 @@
 // SQLite always runs, on `node:sqlite` and on the `better-sqlite3` fallback; PostgreSQL and MySQL run when
 // TEST_DATABASES names them (`pnpm test:db`), against TEST_POSTGRES_URL and TEST_MYSQL_URL (by default CI's database
 // services).
-import { betterSqliteDriver } from 'mimar/db'
+import { betterSqliteDriver } from 'mimarjs/db'
 import {
     testDatabaseDriver,
     testFactories,
@@ -14,7 +14,7 @@ import {
     testQueryBuilder,
     testRelationships,
     testSchemaBuilder,
-} from 'mimar/testing/conformance'
+} from 'mimarjs/testing/conformance'
 import { testSessionAuth } from '../auth/session-auth.ts'
 import { testDatabaseCache } from './database-cache.ts'
 import { testDatabaseQueue } from './database-queue.ts'

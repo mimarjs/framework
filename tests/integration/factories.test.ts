@@ -5,9 +5,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { Application } from 'mimar'
-import { db } from 'mimar/db'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { db } from 'mimarjs/db'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 
 const framework = join(import.meta.dirname, '..', '..')
 const roots: string[] = []
@@ -18,14 +18,14 @@ after(async () => {
     for (const root of roots) rmSync(root, { recursive: true, force: true })
 })
 
-/** An application folder whose files import mimar, and each other as `app/…`. */
+/** An application folder whose files import mimarjs, and each other as `app/…`. */
 function skeleton(files: Record<string, string>): string {
     const root = mkdtempSync(join(tmpdir(), 'mimar-factories-'))
     roots.push(root)
     const manifest = { name: 'app', private: true, type: 'module', exports: { './database/*': './database/*.ts', './*': './app/*.ts' } }
     writeFileSync(join(root, 'package.json'), JSON.stringify(manifest))
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     for (const [path, content] of Object.entries(files)) {
         mkdirSync(join(root, path, '..'), { recursive: true })
         writeFileSync(join(root, path), content)
@@ -42,7 +42,7 @@ async function boot(root: string): Promise<TestApplication> {
 }
 
 const files = {
-    'app/models/user.ts': `import { Model, column, hasMany } from 'mimar/model'
+    'app/models/user.ts': `import { Model, column, hasMany } from 'mimarjs/model'
 import { Post } from 'app/models/post'
 
 export class User extends Model('users', {
@@ -57,7 +57,7 @@ export class User extends Model('users', {
     }
 }
 `,
-    'app/models/post.ts': `import { Model, column, belongsTo } from 'mimar/model'
+    'app/models/post.ts': `import { Model, column, belongsTo } from 'mimarjs/model'
 import { User } from 'app/models/user'
 
 export class Post extends Model('posts', {
@@ -72,7 +72,7 @@ export class Post extends Model('posts', {
     }
 }
 `,
-    'database/migrations/2026_01_01_000000_create_users_and_posts.ts': `import { defineMigration, schema } from 'mimar/schema'
+    'database/migrations/2026_01_01_000000_create_users_and_posts.ts': `import { defineMigration, schema } from 'mimarjs/schema'
 
 export default defineMigration(async () => {
     await schema.create('users', (table) => {
@@ -91,7 +91,7 @@ export default defineMigration(async () => {
     })
 })
 `,
-    'database/factories/user.ts': `import { defineFactory } from 'mimar/factory'
+    'database/factories/user.ts': `import { defineFactory } from 'mimarjs/factory'
 import { User } from 'app/models/user'
 
 export const users = defineFactory(User, (fake) => ({
@@ -102,12 +102,12 @@ export const users = defineFactory(User, (fake) => ({
 
 export const admins = users.state({ admin: true })
 `,
-    'database/factories/post.ts': `import { defineFactory } from 'mimar/factory'
+    'database/factories/post.ts': `import { defineFactory } from 'mimarjs/factory'
 import { Post } from 'app/models/post'
 
 export const posts = defineFactory(Post, (fake) => ({ title: fake.sentence(4), status: 'draft' }))
 `,
-    'database/seeders/database.ts': `import { defineSeeder, seed } from 'mimar/factory'
+    'database/seeders/database.ts': `import { defineSeeder, seed } from 'mimarjs/factory'
 import { admins } from 'app/database/factories/user'
 import demo from 'app/database/seeders/demo'
 
@@ -116,7 +116,7 @@ export default defineSeeder('database', async () => {
     await seed(demo)
 })
 `,
-    'database/seeders/demo.ts': `import { defineSeeder } from 'mimar/factory'
+    'database/seeders/demo.ts': `import { defineSeeder } from 'mimarjs/factory'
 import { posts } from 'app/database/factories/post'
 
 export default defineSeeder('demo', async () => {
@@ -170,12 +170,12 @@ describe('factories and seeders in an application', () => {
     test('two factories for one model, or two seeders of one name, stop the application at boot', async () => {
         const root = skeleton({
             ...files,
-            'database/factories/staff.ts': `import { defineFactory } from 'mimar/factory'
+            'database/factories/staff.ts': `import { defineFactory } from 'mimarjs/factory'
 import { User } from 'app/models/user'
 
 export const staff = defineFactory(User, (fake) => ({ name: fake.name(), email: fake.email(), password: fake.password() }))
 `,
-            'database/seeders/again.ts': `import { defineSeeder } from 'mimar/factory'
+            'database/seeders/again.ts': `import { defineSeeder } from 'mimarjs/factory'
 
 export const demo = defineSeeder('demo', () => {})
 `,
@@ -205,7 +205,7 @@ export const demo = defineSeeder('demo', () => {})
             .assertOutputContains('Use it: await posts.create(), or posts.count(3).create()')
         assert.equal(
             readFileSync(join(root, 'database/factories/post.ts'), 'utf8'),
-            `import { defineFactory } from 'mimar/factory'
+            `import { defineFactory } from 'mimarjs/factory'
 import { Post } from 'app/models/post'
 
 export const posts = defineFactory(Post, (fake) => ({
@@ -229,8 +229,8 @@ export const posts = defineFactory(Post, (fake) => ({
             join(root, 'database/seeders/database.ts'),
             readFileSync(join(root, 'database/seeders/database.ts'), 'utf8')
                 .replace(
-                    "import { defineSeeder } from 'mimar/factory'",
-                    "import { defineSeeder } from 'mimar/factory'\nimport { posts } from 'app/database/factories/post'",
+                    "import { defineSeeder } from 'mimarjs/factory'",
+                    "import { defineSeeder } from 'mimarjs/factory'\nimport { posts } from 'app/database/factories/post'",
                 )
                 .replace('    //', '    await posts.count(2).create()'),
         )
@@ -241,7 +241,7 @@ export const posts = defineFactory(Post, (fake) => ({
     })
 
     test('make:factory fills a date column with fake.pastDate()', async () => {
-        const event = `import { column, Model } from 'mimar/model'
+        const event = `import { column, Model } from 'mimarjs/model'
 
 export class Event extends Model('events', {
     id: column.id(),

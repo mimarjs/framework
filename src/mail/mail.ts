@@ -115,7 +115,7 @@ export function renderMail<D>(mailable: Mailable<D>): RenderedMail {
     if (typeof subject !== 'string') throw new MimarError('E_INVALID_MAIL', "A mailable's subject function returned no text.")
     const view: unknown = definition.view(data)
     if (!isHtml(view)) {
-        throw new MimarError('E_INVALID_MAIL', "A mailable's view returns markup made with html`…` (from mimar/view), not a string.")
+        throw new MimarError('E_INVALID_MAIL', "A mailable's view returns markup made with html`…` (from mimarjs/view), not a string.")
     }
     const markup = view.toString()
     const text = definition.text === undefined ? htmlToText(markup) : definition.text(data)

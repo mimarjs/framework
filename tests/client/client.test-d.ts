@@ -62,7 +62,7 @@ const HandleInertiaRequests = inertia.middleware({
     }),
 })
 
-declare module 'mimar' {
+declare module 'mimarjs' {
     interface Register {
         inertia: typeof HandleInertiaRequests
     }

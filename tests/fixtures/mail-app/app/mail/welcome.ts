@@ -1,5 +1,5 @@
-import { defineMail, mailLayout } from 'mimar/mail'
-import { html } from 'mimar/view'
+import { defineMail, mailLayout } from 'mimarjs/mail'
+import { html } from 'mimarjs/view'
 
 export const Welcome = defineMail({
     name: 'welcome',

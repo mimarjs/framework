@@ -1,5 +1,5 @@
 ---
-"mimar": patch
+"mimarjs": patch
 ---
 
 Add the scheduler. `defineSchedule((schedule) => { … })` in `app/console/schedule.ts` is found at startup. A task runs a command (`schedule.command(definition, { args })`), dispatches a job (`schedule.job(Job, payload)`), calls a function (`schedule.call(name, fn)`) or runs a program without a shell (`schedule.exec(file, args)`).

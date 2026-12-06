@@ -5,10 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { Application, MimarError } from 'mimar'
-import { html as htmlResponse, json, type Middleware } from 'mimar/http'
-import { createTestApp, defineTests } from 'mimar/testing'
-import { html } from 'mimar/view'
+import { Application, MimarError } from 'mimarjs'
+import { html as htmlResponse, json, type Middleware } from 'mimarjs/http'
+import { createTestApp, defineTests } from 'mimarjs/testing'
+import { html } from 'mimarjs/view'
 import {
     isServerFile,
     routeFiles,
@@ -18,7 +18,7 @@ import {
     type ViteOptions,
     vite,
     viteReactRefresh,
-} from 'mimar/vite'
+} from 'mimarjs/vite'
 
 const manifest = {
     '_greet-42pexEom.js': { file: 'assets/greet-42pexEom.js', name: 'greet', css: ['assets/greet-InxKrC58.css'] },

@@ -1,5 +1,5 @@
-import { now } from 'mimar'
-import { defineJob } from 'mimar/queue'
+import { now } from 'mimarjs'
+import { defineJob } from 'mimarjs/queue'
 import { Post } from 'app/models/post'
 
 export const PublishPost = defineJob({

@@ -3,13 +3,13 @@
 // shares the test database with the other suites one after the other.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { Encrypter } from 'mimar/crypt'
-import { DatabaseManager, db } from 'mimar/db'
-import { HttpResponse, json } from 'mimar/http'
-import { schema } from 'mimar/schema'
-import { DatabaseSessionStore, SessionManager, session, sessionIdPattern, userSessionKey } from 'mimar/session'
-import { createTestApp, type TestApplication } from 'mimar/testing'
-import { testSessionDriver } from 'mimar/testing/conformance'
+import { Encrypter } from 'mimarjs/crypt'
+import { DatabaseManager, db } from 'mimarjs/db'
+import { HttpResponse, json } from 'mimarjs/http'
+import { schema } from 'mimarjs/schema'
+import { DatabaseSessionStore, SessionManager, session, sessionIdPattern, userSessionKey } from 'mimarjs/session'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import { testSessionDriver } from 'mimarjs/testing/conformance'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 const application = setup

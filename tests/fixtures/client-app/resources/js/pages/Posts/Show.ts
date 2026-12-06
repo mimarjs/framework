@@ -1,7 +1,7 @@
 // A page as browser code writes it, without JSX: the props come from the handler, the links from the generated routes.
 import { routes } from 'app/generated/routes'
 import type { show } from 'app/http/handlers/posts'
-import type { PageProps } from 'mimar/client'
+import type { PageProps } from 'mimarjs/client'
 
 export default function Show({ post, comments }: PageProps<typeof show>): string {
     const link = routes.posts.show({ post: post.id })

@@ -2,9 +2,9 @@
 // takes its attempts at the instant it is given, so that the processes run them at the same time, and prints how many
 // were allowed.
 import { setTimeout as wait } from 'node:timers/promises'
-import { Cache, FileCacheStore } from 'mimar/cache'
-import { CacheRateLimitStore, RateLimiter } from 'mimar/http'
-import { TestClock } from 'mimar/time'
+import { Cache, FileCacheStore } from 'mimarjs/cache'
+import { CacheRateLimitStore, RateLimiter } from 'mimarjs/http'
+import { TestClock } from 'mimarjs/time'
 
 const [directory, start, key, attempts, perDay] = process.argv.slice(2)
 const clock = new TestClock()

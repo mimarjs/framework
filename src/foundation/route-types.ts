@@ -173,7 +173,7 @@ export async function routeTypes(app: Application): Promise<RouteTypes> {
         .map(([file, name]) => `import type * as ${name} from ${quote(`../${file}`)}`)
     const source = [
         ...header,
-        "import { clientRoute } from 'mimar/client'",
+        "import { clientRoute } from 'mimarjs/client'",
         ...imports,
         '',
         'export const routes = {',

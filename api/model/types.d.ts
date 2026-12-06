@@ -351,7 +351,7 @@ export interface ModelHooks<M extends AnyModel> {
 }
 declare const modelRow: unique symbol;
 /**
- * What marks a model row for the wire types in mimar/client: `Hidden` names the columns its JSON leaves out. Type only;
+ * What marks a model row for the wire types in mimarjs/client: `Hidden` names the columns its JSON leaves out. Type only;
  * no row carries it at run time.
  */
 export interface HidesColumns<Hidden extends PropertyKey = PropertyKey> {

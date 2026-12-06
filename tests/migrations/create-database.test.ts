@@ -1,7 +1,7 @@
 // `migrate` offers to create a database the server does not have: which connection failures mean that.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DatabaseUnavailableError, resolveConnection } from 'mimar/db'
+import { DatabaseUnavailableError, resolveConnection } from 'mimarjs/db'
 import { isMissingDatabase } from '../../src/migrations/index.ts'
 
 const config = resolveConnection('default', { url: 'postgres://user:secret@127.0.0.1:5432/shop' }, '/tmp')

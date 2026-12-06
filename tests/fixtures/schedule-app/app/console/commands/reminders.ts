@@ -1,4 +1,4 @@
-import { defineCommand, flag } from 'mimar/console'
+import { defineCommand, flag } from 'mimarjs/console'
 import { seen } from '../../../seen.ts'
 
 export const sendReminders = defineCommand({

@@ -3,7 +3,7 @@
 import { MimarError } from '../errors/index.ts'
 import type { AnyModel, Query } from '../model/index.ts'
 
-/** The key a model class answers database rules under. `mimar/model` implements it on every model. */
+/** The key a model class answers database rules under. `mimarjs/model` implements it on every model. */
 export const presenceKey: unique symbol = Symbol.for('mimar.presence')
 
 /** What narrows the rows a database rule looks at. */

@@ -691,7 +691,7 @@ export class Application implements ScopeApplication, Services {
         for (const message of authRegistry.problems) problem('E_AUTH_SETUP', message)
         for (const [name, mailable] of Object.entries(authRegistry.mailables)) {
             if (mailable !== undefined && !isMail(mailable)) {
-                problem('E_AUTH_SETUP', `auth.mail(): the ${name} mail is not a mailable. Make it with defineMail() from mimar/mail.`)
+                problem('E_AUTH_SETUP', `auth.mail(): the ${name} mail is not a mailable. Make it with defineMail() from mimarjs/mail.`)
             }
         }
         container.instance(

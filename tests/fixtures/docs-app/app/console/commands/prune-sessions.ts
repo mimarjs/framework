@@ -1,4 +1,4 @@
-import { defineCommand, flag } from 'mimar/console'
+import { defineCommand, flag } from 'mimarjs/console'
 
 export const pruneSessions = defineCommand({
     name: 'sessions:prune',

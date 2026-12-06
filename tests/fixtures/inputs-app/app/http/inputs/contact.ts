@@ -1,4 +1,4 @@
-import { anyone, input, v } from 'mimar/validation'
+import { anyone, input, v } from 'mimarjs/validation'
 
 /** Says who may send it. */
 export const Contact = input({ email: v.string().required().email() }).authorize(anyone)

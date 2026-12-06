@@ -4,11 +4,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, describe, test } from 'node:test'
-import { defineJob, queue, RedisQueueDriver } from 'mimar/queue'
-import { RedisManager, redis } from 'mimar/redis'
-import { createTestApp, type TestApplication } from 'mimar/testing'
-import { testQueueDriver } from 'mimar/testing/conformance'
-import { TestClock } from 'mimar/time'
+import { defineJob, queue, RedisQueueDriver } from 'mimarjs/queue'
+import { RedisManager, redis } from 'mimarjs/redis'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import { testQueueDriver } from 'mimarjs/testing/conformance'
+import { TestClock } from 'mimarjs/time'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 const databases = new Set((process.env.TEST_DATABASES ?? 'sqlite').split(',').map((name) => name.trim()))
