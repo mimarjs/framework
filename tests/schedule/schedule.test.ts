@@ -68,7 +68,7 @@ describe('the schedule', () => {
             assert.deepEqual(await instance.app.runSchedule('2026-12-07T08:00:00Z'), ['sitemap.build', 'heartbeat'])
             assert.deepEqual(await instance.app.runSchedule(instant('2026-12-07T08:07:00Z')), [])
             instance.freezeTime(instant('2026-12-07T09:45:10Z'))
-            assert.deepEqual(await instance.app.runSchedule(), ['heartbeat'], 'now, by default')
+            assert.deepEqual(await instance.runSchedule(), ['heartbeat'], 'now, by default, and from the test application')
             await assert.rejects(instance.app.runSchedule('Monday morning'), { code: 'E_INVALID_DATE' })
         })
     })
