@@ -1,7 +1,7 @@
 // Type-checks the code samples in the guides.
 //
 // The guides live in the docs repository. Every fenced `ts` block in its Markdown files is written to a file inside
-// the docs fixture application (tests/fixtures/docs-app), where `mimar/*` resolves to the framework's
+// the docs fixture application (tests/fixtures/docs-app), where `mimarjs/*` resolves to the framework's
 // source and `app/*` to the fixture's own files (the fixture names itself `app`, as applications do), and the lot is
 // checked with tsc. A block that is deliberately partial carries the marker `<!-- snippet -->` on the line before its
 // opening fence and is skipped.
@@ -70,7 +70,7 @@ export function checkDocs({ root, docs, fixture }: CheckDocsOptions): { samples:
                     noEmit: true,
                     typeRoots: [join(root, 'node_modules', '@types')],
                     noUnusedLocals: false,
-                    paths: { mimar: [join(source, 'index.ts')], 'mimar/*': [join(source, '*', 'index.ts')] },
+                    paths: { mimarjs: [join(source, 'index.ts')], 'mimarjs/*': [join(source, '*', 'index.ts')] },
                 },
                 include: ['*.ts', join(fixture, 'app'), join(fixture, 'database'), join(fixture, 'routes')],
             },

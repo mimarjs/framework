@@ -3,8 +3,8 @@
 // can see what they did.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { generateKey } from 'mimar/crypt'
-import { defineJob, queue } from 'mimar/queue'
+import { generateKey } from 'mimarjs/crypt'
+import { defineJob, queue } from 'mimarjs/queue'
 import { app as fixture } from '../app/bootstrap.ts'
 
 const [directory, mode, job, ...rest] = process.argv.slice(2)

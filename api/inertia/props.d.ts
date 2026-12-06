@@ -58,7 +58,7 @@ export interface ScrollOptions<T> {
 declare const brand: unique symbol;
 /**
  * The base of every prop kind. `T` is the value the page receives; `Absent` is true for the kinds a page's first render
- * can be without (optional and deferred props), which `PageProps` in mimar/client makes optional.
+ * can be without (optional and deferred props), which `PageProps` in mimarjs/client makes optional.
  */
 export declare abstract class InertiaProp<T, Absent extends boolean = false> {
     /** Type only: what the page receives, and whether it can be absent. */

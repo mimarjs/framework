@@ -49,7 +49,7 @@ export function makeRepository(files: Record<string, string> = {}, manifest: Rec
     const root = mkdtempSync(join(tmpdir(), 'mimar-tools-'))
     const all: Record<string, string> = {
         'tools/layers.json': JSON.stringify(layers),
-        'package.json': JSON.stringify({ name: 'mimar', exports: exportsMap(), ...manifest }),
+        'package.json': JSON.stringify({ name: 'mimarjs', exports: exportsMap(), ...manifest }),
         'src/index.ts': 'export {}\n',
     }
     for (const name of Object.keys(layers.modules)) all[`src/${name}/index.ts`] = 'export {}\n'

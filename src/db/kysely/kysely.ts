@@ -31,7 +31,7 @@ export class KyselyTransactionError extends MimarError {
     constructor() {
         super(
             'E_KYSELY_TRANSACTION',
-            "Kysely's transaction() is not used through mimar/db/kysely. Wrap the queries in db.transaction(async () => { … }): Kysely queries run in the current transaction like every other query.",
+            "Kysely's transaction() is not used through mimarjs/db/kysely. Wrap the queries in db.transaction(async () => { … }): Kysely queries run in the current transaction like every other query.",
         )
     }
 }

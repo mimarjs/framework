@@ -1,4 +1,4 @@
-import { Application, defineProvider } from 'mimar'
+import { Application, defineProvider } from 'mimarjs'
 
 /** An application with its own error pages, translations and head defaults. Tests add routes to it. */
 export const setup = Application.configure({ basePath: import.meta.dirname }).withProviders([

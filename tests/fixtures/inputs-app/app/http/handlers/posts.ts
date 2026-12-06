@@ -1,5 +1,5 @@
-import { json, type HttpRequest } from 'mimar/http'
-import { input, v } from 'mimar/validation'
+import { json, type HttpRequest } from 'mimarjs/http'
+import { input, v } from 'mimarjs/validation'
 
 /** Forgot to say who may send it. */
 export const StorePost = input({ title: v.string().required() })

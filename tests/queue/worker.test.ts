@@ -4,8 +4,8 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { describe, test } from 'node:test'
-import { context, contextKey } from 'mimar'
-import { db } from 'mimar/db'
+import { context, contextKey } from 'mimarjs'
+import { db } from 'mimarjs/db'
 import {
     type AnyJob,
     defineJob,
@@ -15,8 +15,8 @@ import {
     throttlesExceptions,
     type WorkerOptions,
     withoutOverlapping,
-} from 'mimar/queue'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+} from 'mimarjs/queue'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 const sqlite = { LOG_CHANNEL: 'null', QUEUE_CONNECTION: 'database', DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' }

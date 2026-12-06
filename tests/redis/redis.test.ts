@@ -2,9 +2,9 @@
 // against a server are in tests/integration/redis.test.ts.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { StartupError } from 'mimar'
-import { MissingRedisPackageError, RedisManager, redis, UnknownRedisConnectionError } from 'mimar/redis'
-import { createTestApp } from 'mimar/testing'
+import { StartupError } from 'mimarjs'
+import { MissingRedisPackageError, RedisManager, redis, UnknownRedisConnectionError } from 'mimarjs/redis'
+import { createTestApp } from 'mimarjs/testing'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 const env = { LOG_CHANNEL: 'null' }

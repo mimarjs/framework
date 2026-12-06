@@ -1,4 +1,4 @@
-import { defineJob } from 'mimar/queue'
+import { defineJob } from 'mimarjs/queue'
 
 export const BuildSitemap = defineJob({
     name: 'sitemap.build',

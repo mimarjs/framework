@@ -15,8 +15,8 @@ import {
     panel,
     subcopy,
     table,
-} from 'mimar/mail'
-import { html } from 'mimar/view'
+} from 'mimarjs/mail'
+import { html } from 'mimarjs/view'
 
 const OrderShipped = defineMail({
     subject: (data: { orderId: number; name: string }) => `Order #${data.orderId} has shipped`,

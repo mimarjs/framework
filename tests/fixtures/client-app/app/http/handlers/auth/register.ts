@@ -1,5 +1,5 @@
-import { type HttpRequest, redirect } from 'mimar/http'
-import { inertia } from 'mimar/inertia'
+import { type HttpRequest, redirect } from 'mimarjs/http'
+import { inertia } from 'mimarjs/inertia'
 
 export async function create(_request: HttpRequest) {
     return inertia.render('Auth/Register', {})

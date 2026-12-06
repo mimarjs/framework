@@ -2,11 +2,11 @@
 // the history flags, error pages and the Vary header.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { abort, HttpError } from 'mimar'
-import { back, type HttpRequest, json, redirect, text, TokenMismatchError } from 'mimar/http'
-import { inertia } from 'mimar/inertia'
-import { LogManager } from 'mimar/log'
-import { anyone, input, v } from 'mimar/validation'
+import { abort, HttpError } from 'mimarjs'
+import { back, type HttpRequest, json, redirect, text, TokenMismatchError } from 'mimarjs/http'
+import { inertia } from 'mimarjs/inertia'
+import { LogManager } from 'mimarjs/log'
+import { anyone, input, v } from 'mimarjs/validation'
 import { inertiaApp, partial, visit } from './app.ts'
 
 const users = [{ id: 1, name: 'Ada' }]

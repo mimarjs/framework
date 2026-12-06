@@ -1,9 +1,9 @@
 // The test client's Inertia helpers: assertInertia() and its page assertions, and reloading a page as the client does.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { json } from 'mimar/http'
-import { inertia } from 'mimar/inertia'
-import { TestResponse } from 'mimar/testing'
+import { json } from 'mimarjs/http'
+import { inertia } from 'mimarjs/inertia'
+import { TestResponse } from 'mimarjs/testing'
 import { inertiaApp, visit } from './app.ts'
 
 const users = [

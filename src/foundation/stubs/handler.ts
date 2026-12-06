@@ -40,17 +40,17 @@ export function handlerStub(stub: HandlerStub): string {
     switch (stub.kind) {
         case 'page':
             return [
-                "import { type HttpRequest, view } from 'mimar/http'\nimport { html } from 'mimar/view'\n",
+                "import { type HttpRequest, view } from 'mimarjs/http'\nimport { html } from 'mimarjs/view'\n",
                 action(`GET ${path}`, `index(${request(parents, false)})`, heading(title)),
             ].join('\n')
         case 'endpoint':
             return [
-                "import { type HttpRequest, json } from 'mimar/http'\n",
+                "import { type HttpRequest, json } from 'mimarjs/http'\n",
                 action(`GET ${path}`, `index(${request(parents, false)})`, 'json({})'),
             ].join('\n')
         case 'api':
             return [
-                "import { created, type HttpRequest, json, noContent } from 'mimar/http'\n",
+                "import { created, type HttpRequest, json, noContent } from 'mimarjs/http'\n",
                 action(`GET ${path}`, `index(${request(parents, false)})`, 'json({ data: [] })'),
                 action(`POST ${path}`, `store(${request(parents, false)})`, 'created({ data: {} })'),
                 action(`GET ${member}`, `show(${request(own, true)})`, `json({ data: { id: request.param('${parameter}') } })`),
@@ -59,7 +59,7 @@ export function handlerStub(stub: HandlerStub): string {
             ].join('\n')
         case 'resource':
             return [
-                "import { type HttpRequest, view } from 'mimar/http'\nimport { redirectRoute } from 'mimar/routing'\nimport { html } from 'mimar/view'\n",
+                "import { type HttpRequest, view } from 'mimarjs/http'\nimport { redirectRoute } from 'mimarjs/routing'\nimport { html } from 'mimarjs/view'\n",
                 action(`GET ${path}`, `index(${request(parents, false)})`, heading(title)),
                 action(`GET ${path}/create`, `create(${request(parents, false)})`, heading(`New ${singular}`)),
                 action(`POST ${path}`, `store(${request(parents, parents.length > 0)})`, redirectTo('index', parents)),

@@ -1,6 +1,6 @@
-import { auth, verification } from 'mimar/auth'
-import { back, type HttpRequest, view } from 'mimar/http'
-import { html } from 'mimar/view'
+import { auth, verification } from 'mimarjs/auth'
+import { back, type HttpRequest, view } from 'mimarjs/http'
+import { html } from 'mimarjs/view'
 import * as dashboard from 'app/http/handlers/dashboard'
 
 export function notice(_request: HttpRequest) {

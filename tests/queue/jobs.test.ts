@@ -2,11 +2,11 @@
 // checks, the chained dispatch options and queue.fake(). The worker is tested in worker.test.ts.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { column, Model } from 'mimar/model'
-import { type AnyJob, defineJob, queue } from 'mimar/queue'
-import { context, contextKey } from 'mimar'
+import { column, Model } from 'mimarjs/model'
+import { type AnyJob, defineJob, queue } from 'mimarjs/queue'
+import { context, contextKey } from 'mimarjs'
 import { currentScope, currentUser } from '../../src/scope/index.ts'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 class Podcast extends Model('podcasts', { id: column.id() }) {}

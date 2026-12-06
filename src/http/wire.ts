@@ -1,4 +1,4 @@
-// toWire: the one serializer for `json()` responses and Inertia props. The type-level `Wire<T>` in `mimar/client`
+// toWire: the one serializer for `json()` responses and Inertia props. The type-level `Wire<T>` in `mimarjs/client`
 // describes the same rules, and both are tested against one table.
 import { MimarError } from '../errors/index.ts'
 import { Password } from '../hash/index.ts'

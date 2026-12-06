@@ -1,5 +1,5 @@
-import { config } from 'mimar'
-import { arg, defineCommand } from 'mimar/console'
+import { config } from 'mimarjs'
+import { arg, defineCommand } from 'mimarjs/console'
 import { services } from '../../../config/services.ts'
 
 export const greet = defineCommand({

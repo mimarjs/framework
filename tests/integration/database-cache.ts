@@ -3,11 +3,11 @@
 // processes. Run from database.test.ts, so it shares the test database with the other suites one after the other.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { Cache, cache, DatabaseCacheStore } from 'mimar/cache'
-import { DatabaseManager, db } from 'mimar/db'
-import { schema } from 'mimar/schema'
-import { createTestApp, type TestApplication } from 'mimar/testing'
-import { testCacheStore } from 'mimar/testing/conformance'
+import { Cache, cache, DatabaseCacheStore } from 'mimarjs/cache'
+import { DatabaseManager, db } from 'mimarjs/db'
+import { schema } from 'mimarjs/schema'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import { testCacheStore } from 'mimarjs/testing/conformance'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 import { assertSharedLimit } from '../http/shared-limits.ts'
 

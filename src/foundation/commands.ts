@@ -79,7 +79,7 @@ const about = defineCommand({
         const settings = application.config
         const bindings = application.container.describe().filter((binding) => !binding.internal)
         const report = {
-            framework: { name: 'mimar', version: frameworkVersion() },
+            framework: { name: 'mimarjs', version: frameworkVersion() },
             node: process.version,
             environment: {
                 name: settings.app.environment,
@@ -331,7 +331,7 @@ const docs = defineCommand({
         if (!existsSync(file)) {
             if (!existsSync(directory)) {
                 io.error(
-                    `The guides are not in this copy of mimar (${directory}). They are published with each release; in the framework repository run node tools/copy-docs.ts.`,
+                    `The guides are not in this copy of mimarjs (${directory}). They are published with each release; in the framework repository run node tools/copy-docs.ts.`,
                 )
                 return 1
             }

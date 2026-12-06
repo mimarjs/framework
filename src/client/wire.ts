@@ -1,4 +1,4 @@
-// The type of what the browser receives. `Wire<T>` follows `toWire` in mimar/http rule by rule; the two are tested
+// The type of what the browser receives. `Wire<T>` follows `toWire` in mimarjs/http rule by rule; the two are tested
 // against one table, so they cannot drift.
 import type { Password } from '../hash/index.ts'
 import type { toWireSymbol } from '../http/index.ts'

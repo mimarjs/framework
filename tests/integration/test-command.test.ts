@@ -13,7 +13,7 @@ let root = ''
 const files: Record<string, string> = {
     'package.json': JSON.stringify({ name: 'app', private: true, type: 'module' }),
     'main.ts': [
-        "import { Application } from 'mimar'",
+        "import { Application } from 'mimarjs'",
         '',
         'await Application.configure({ basePath: import.meta.dirname }).create().run()',
         '',
@@ -51,7 +51,7 @@ before(() => {
         writeFileSync(join(root, file), contents)
     }
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
 })
 
 after(() => {

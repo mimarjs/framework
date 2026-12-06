@@ -32,7 +32,7 @@ export declare function infoOf(model: RuntimeModel): QueryModel;
 export declare function isModel(value: unknown): value is RuntimeModel;
 /** The model's relationships, read once from `relations()` without a row. */
 export declare function relationsOf(model: RuntimeModel): Readonly<Record<string, Relation>>;
-/** The key `toWire()` (in `mimar/http`) looks for: a row's wire form is its JSON. */
+/** The key `toWire()` (in `mimarjs/http`) looks for: a row's wire form is its JSON. */
 declare const toWireKey: unique symbol;
 /** The key validation's database rules (`unique`, `exists`) ask a model under, so validation never imports the database. */
 declare const presenceKey: unique symbol;

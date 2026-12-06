@@ -1,5 +1,5 @@
-import { text } from 'mimar/http'
-import type { Router } from 'mimar/routing'
+import { text } from 'mimarjs/http'
+import type { Router } from 'mimarjs/routing'
 import * as greeting from '../app/http/handlers/greeting.ts'
 import { Note } from '../app/jobs/note.ts'
 

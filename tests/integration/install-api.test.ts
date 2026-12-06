@@ -7,9 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { Application } from 'mimar'
-import { generateKey } from 'mimar/crypt'
-import { createTestApp } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { generateKey } from 'mimarjs/crypt'
+import { createTestApp } from 'mimarjs/testing'
 
 const framework = join(import.meta.dirname, '..', '..')
 const roots: string[] = []
@@ -19,7 +19,7 @@ after(() => {
 })
 
 const bootstrap = [
-    "import { Application } from 'mimar'",
+    "import { Application } from 'mimarjs'",
     "import { User } from 'app/models/user'",
     "import web from 'app/routes/web'",
     '',
@@ -32,7 +32,7 @@ const bootstrap = [
     '    })',
     '    .create()',
     '',
-    "declare module 'mimar' {",
+    "declare module 'mimarjs' {",
     '    interface Register {',
     '        user: User',
     '    }',
@@ -80,9 +80,9 @@ function skeleton(change: Record<string, string | null> = {}): string {
         }),
         'main.ts': "import { app } from 'app/bootstrap/app'\n\nawait app.run()\n",
         'bootstrap/app.ts': bootstrap,
-        'routes/web.ts': "import type { Router } from 'mimar/routing'\n\nexport default (_route: Router) => {}\n",
+        'routes/web.ts': "import type { Router } from 'mimarjs/routing'\n\nexport default (_route: Router) => {}\n",
         'app/models/user.ts': [
-            "import { column, Model } from 'mimar/model'",
+            "import { column, Model } from 'mimarjs/model'",
             '',
             "export class User extends Model('users', {",
             '    id: column.id(),',
@@ -94,7 +94,7 @@ function skeleton(change: Record<string, string | null> = {}): string {
             '',
         ].join('\n'),
         'database/migrations/2026_01_01_000000_create_users_table.ts': [
-            "import { defineMigration, schema } from 'mimar/schema'",
+            "import { defineMigration, schema } from 'mimarjs/schema'",
             '',
             'export default defineMigration(async () => {',
             "    await schema.create('users', (table) => {",
@@ -108,8 +108,8 @@ function skeleton(change: Record<string, string | null> = {}): string {
             '',
         ].join('\n'),
         'database/factories/user.ts': [
-            "import { defineFactory } from 'mimar/factory'",
-            "import { Password } from 'mimar/hash'",
+            "import { defineFactory } from 'mimarjs/factory'",
+            "import { Password } from 'mimarjs/hash'",
             "import { User } from 'app/models/user'",
             '',
             'export const users = defineFactory(User, (fake) => ({',
@@ -120,7 +120,7 @@ function skeleton(change: Record<string, string | null> = {}): string {
             '',
         ].join('\n'),
         'tests/setup.ts': [
-            "import { defineTests } from 'mimar/testing'",
+            "import { defineTests } from 'mimarjs/testing'",
             "import { app } from 'app/bootstrap/app'",
             '',
             "export const test = defineTests(app, { env: { LOG_CHANNEL: 'null', HASH_COST: 'low' }, refreshDatabase: true })",
@@ -134,7 +134,7 @@ function skeleton(change: Record<string, string | null> = {}): string {
         writeFileSync(join(root, file), text)
     }
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     return root
 }
 

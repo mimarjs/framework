@@ -1,4 +1,4 @@
-import { listen } from 'mimar/events'
+import { listen } from 'mimarjs/events'
 import { seen } from '../../seen.ts'
 import { OrderPlaced } from '../events/orders.ts'
 

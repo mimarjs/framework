@@ -5,7 +5,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { after, describe, test } from 'node:test'
-import { DatabaseManager } from 'mimar/db'
+import { DatabaseManager } from 'mimarjs/db'
 import { dumpSchema, findExecutable, loadSchema, MissingToolError, sqliteStatements } from '../../src/migrations/index.ts'
 
 const roots: string[] = []

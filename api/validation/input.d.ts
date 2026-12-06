@@ -10,7 +10,7 @@ export interface Denial {
     /** 404 hides that the record exists from someone who may not see it. */
     readonly status?: 403 | 404;
 }
-/** What an authorizer returns: yes, no, or a decision (`allow()`, `deny(message)`, `denyAsNotFound()` from mimar/auth). */
+/** What an authorizer returns: yes, no, or a decision (`allow()`, `deny(message)`, `denyAsNotFound()` from mimarjs/auth). */
 export type Authorization = boolean | Denial | {
     readonly allowed: true;
 };

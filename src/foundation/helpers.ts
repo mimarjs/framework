@@ -1,4 +1,4 @@
-// Helpers exported from `mimar` that read the current application from the scope.
+// Helpers exported from `mimarjs` that read the current application from the scope.
 import { currentApplication, scope } from '../scope/index.ts'
 import type { Key } from '../support/index.ts'
 import type { Application } from './application.ts'

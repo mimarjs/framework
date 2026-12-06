@@ -2,11 +2,11 @@
 // another user's link, a changed address, and the resend throttle.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { InvalidVerificationLinkError, verification } from 'mimar/auth'
-import { Hasher, Password } from 'mimar/hash'
-import { InvalidSignatureError } from 'mimar/http'
-import { type MailFake, mail, VerifyEmailMail } from 'mimar/mail'
-import { createTestApp, TestApplication } from 'mimar/testing'
+import { InvalidVerificationLinkError, verification } from 'mimarjs/auth'
+import { Hasher, Password } from 'mimarjs/hash'
+import { InvalidSignatureError } from 'mimarjs/http'
+import { type MailFake, mail, VerifyEmailMail } from 'mimarjs/mail'
+import { createTestApp, TestApplication } from 'mimarjs/testing'
 import { application, createUsersTable, User, verifyEmail } from './fixture.ts'
 
 const password = 'correct-horse-battery'

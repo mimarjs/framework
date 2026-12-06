@@ -2,9 +2,9 @@
 // several processes do, count every attempt once between them.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import type { Cache } from 'mimar/cache'
-import { CacheRateLimitStore, RateLimiter } from 'mimar/http'
-import type { TestClock } from 'mimar/time'
+import type { Cache } from 'mimarjs/cache'
+import { CacheRateLimitStore, RateLimiter } from 'mimarjs/http'
+import type { TestClock } from 'mimarjs/time'
 
 /** Takes attempts on one key from a limiter on each of `caches` at once, and checks that they share its limit. */
 export async function assertSharedLimit(caches: readonly Cache[], clock: TestClock): Promise<void> {

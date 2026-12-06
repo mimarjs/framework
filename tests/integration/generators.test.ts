@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { Application } from 'mimar'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 
 const framework = join(import.meta.dirname, '..', '..')
 const roots: string[] = []
@@ -65,9 +65,9 @@ function skeleton(): string {
             4,
         ),
         'tests/setup.ts':
-            "import { defineTests } from 'mimar/testing'\nimport { app } from 'app/bootstrap/app'\n\nexport const test = defineTests(app)\n",
+            "import { defineTests } from 'mimarjs/testing'\nimport { app } from 'app/bootstrap/app'\n\nexport const test = defineTests(app)\n",
         'app/providers/app-service-provider.ts':
-            "import { defineProvider } from 'mimar'\n\nexport const AppServiceProvider = defineProvider({ name: 'app' })\n",
+            "import { defineProvider } from 'mimarjs'\n\nexport const AppServiceProvider = defineProvider({ name: 'app' })\n",
     }
     for (const [file, text] of Object.entries(files)) {
         mkdirSync(dirname(join(root, file)), { recursive: true })
@@ -75,7 +75,7 @@ function skeleton(): string {
     }
     mkdirSync(join(root, 'node_modules'))
     // A junction on Windows, where a directory symlink needs administrator rights; a plain symlink elsewhere.
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     return root
 }
 
@@ -219,7 +219,7 @@ describe('make:*', () => {
         assert.equal(
             readFileSync(join(root, 'app/models/blog-post.ts'), 'utf8'),
             [
-                "import { column, Model } from 'mimar/model'",
+                "import { column, Model } from 'mimarjs/model'",
                 '',
                 "export class BlogPost extends Model('blog_posts', {",
                 '    id: column.id(),',
@@ -261,7 +261,7 @@ describe('make:*', () => {
         assert.equal(
             readFileSync(join(root, 'app/policies/blog-post-policy.ts'), 'utf8'),
             [
-                "import { definePolicy } from 'mimar/auth'",
+                "import { definePolicy } from 'mimarjs/auth'",
                 "import type { BlogPost } from 'app/models/blog-post'",
                 "import type { User } from 'app/models/user'",
                 '',
@@ -327,7 +327,7 @@ describe('make:*', () => {
         const routeFile = (lines: string[], extra: string[] = []) => {
             const imports = [...lines.filter((line) => line.startsWith('import')), ...extra]
             const routes = lines.filter((line) => line.startsWith('route.'))
-            return `import type { Router } from 'mimar/routing'\n${imports.join('\n')}\n\nexport default (route: Router) => {\n${routes.map((line) => `    ${line}`).join('\n')}\n}\n`
+            return `import type { Router } from 'mimarjs/routing'\n${imports.join('\n')}\n\nexport default (route: Router) => {\n${routes.map((line) => `    ${line}`).join('\n')}\n}\n`
         }
         const users = web.indexOf("route.get('/admin/users', users.index)")
         assert.ok(users >= 0 && middlewareUse !== undefined)
@@ -339,7 +339,7 @@ describe('make:*', () => {
         writeFileSync(
             join(root, 'bootstrap/app.ts'),
             [
-                "import { Application } from 'mimar'",
+                "import { Application } from 'mimarjs'",
                 "import { AppServiceProvider } from 'app/providers/app-service-provider'",
                 providerImport,
                 "import api from 'app/routes/api'",

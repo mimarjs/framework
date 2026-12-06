@@ -1,7 +1,7 @@
-import { type HttpRequest, json, redirect } from 'mimar/http'
-import { inertia } from 'mimar/inertia'
-import { redirectRoute } from 'mimar/routing'
-import { anyone, input, v } from 'mimar/validation'
+import { type HttpRequest, json, redirect } from 'mimarjs/http'
+import { inertia } from 'mimarjs/inertia'
+import { redirectRoute } from 'mimarjs/routing'
+import { anyone, input, v } from 'mimarjs/validation'
 import { Post } from '../../models/post.ts'
 
 // Marks this file's code: the browser bundle must not contain it.

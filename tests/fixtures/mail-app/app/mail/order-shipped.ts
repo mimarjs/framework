@@ -1,5 +1,5 @@
-import { button, defineMail, mailLayout } from 'mimar/mail'
-import { html } from 'mimar/view'
+import { button, defineMail, mailLayout } from 'mimarjs/mail'
+import { html } from 'mimarjs/view'
 
 export const OrderShipped = defineMail({
     subject: (data: { orderId: number }) => `Order #${data.orderId} has shipped`,

@@ -1,5 +1,5 @@
-import { text } from 'mimar/http'
-import type { Router } from 'mimar/routing'
+import { text } from 'mimarjs/http'
+import type { Router } from 'mimarjs/routing'
 import * as register from '../app/http/handlers/auth/register.ts'
 import * as passwordReset from '../app/http/handlers/password-reset.ts'
 import * as posts from '../app/http/handlers/posts.ts'

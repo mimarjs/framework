@@ -11,13 +11,13 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { after, describe, test } from 'node:test'
-import { Application } from 'mimar'
-import { db, UniqueConstraintError } from 'mimar/db'
-import { defineFactory, defineSeeder } from 'mimar/factory'
-import { json } from 'mimar/http'
-import { belongsTo, column, hasMany, Model } from 'mimar/model'
-import { schema } from 'mimar/schema'
-import { createTestApp, type TestApplication } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { db, UniqueConstraintError } from 'mimarjs/db'
+import { defineFactory, defineSeeder } from 'mimarjs/factory'
+import { json } from 'mimarjs/http'
+import { belongsTo, column, hasMany, Model } from 'mimarjs/model'
+import { schema } from 'mimarjs/schema'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { type TestDatabaseLease, TestDatabases } from '../../src/testing/database.ts'
 
 const framework = join(import.meta.dirname, '..', '..')
@@ -37,7 +37,7 @@ after(() => {
     for (const root of roots) rmSync(root, { recursive: true, force: true })
 })
 
-const migration = `import { defineMigration, schema } from 'mimar/schema'
+const migration = `import { defineMigration, schema } from 'mimarjs/schema'
 
 export default defineMigration(async () => {
     await schema.create('users', (table) => {
@@ -54,13 +54,13 @@ export default defineMigration(async () => {
 })
 `
 
-/** An application folder with the migration, whose files import mimar. */
+/** An application folder with the migration, whose files import mimarjs. */
 function skeleton(files: Record<string, string> = {}): string {
     const root = mkdtempSync(join(tmpdir(), 'mimar-test-database-'))
     roots.push(root)
     writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', private: true, type: 'module' }))
     mkdirSync(join(root, 'node_modules'))
-    symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
+    symlinkSync(framework, join(root, 'node_modules', 'mimarjs'), 'junction')
     // The drivers' packages, which the application looks for in its own folder.
     for (const name of ['pg', 'mysql2'])
         symlinkSync(realpathSync(join(framework, 'node_modules', name)), join(root, 'node_modules', name), 'junction')
@@ -376,10 +376,10 @@ for (const { kind, url } of servers) {
         test('defineTests runs each test on the test database and rolls it back', async () => {
             const project = skeleton({
                 'tests/app.test.ts': `import { join } from 'node:path'
-import { Application } from 'mimar'
-import { db } from 'mimar/db'
-import { json } from 'mimar/http'
-import { defineTests } from 'mimar/testing'
+import { Application } from 'mimarjs'
+import { db } from 'mimarjs/db'
+import { json } from 'mimarjs/http'
+import { defineTests } from 'mimarjs/testing'
 
 const app = Application.configure({ basePath: join(import.meta.dirname, '..') })
     .withRouting((routing) => routing.api((route) => {
@@ -424,9 +424,9 @@ async function finished(child: ChildProcess): Promise<{ code: number | null; out
 }
 
 /** A process that holds the test database of the folder's application, says which one, and lets go when told. */
-const leaseScript = `import { Application } from 'mimar'
-import { db } from 'mimar/db'
-import { createTestApp } from 'mimar/testing'
+const leaseScript = `import { Application } from 'mimarjs'
+import { db } from 'mimarjs/db'
+import { createTestApp } from 'mimarjs/testing'
 
 const { TestDatabases } = await import(${JSON.stringify(pathToFileURL(join(framework, 'src', 'testing', 'database.ts')).href)})
 const instance = await createTestApp(Application.configure({ basePath: import.meta.dirname }).create(), {
@@ -499,7 +499,7 @@ for (const { kind, url } of servers) {
             assert.deepEqual([second.database, second.built], [first.database, false])
             writeFileSync(
                 join(project, 'database/migrations/2026_01_02_000000_create_tags.ts'),
-                `import { defineMigration, schema } from 'mimar/schema'
+                `import { defineMigration, schema } from 'mimarjs/schema'
 
 export default defineMigration(async () => {
     await schema.create('tags', (table) => {

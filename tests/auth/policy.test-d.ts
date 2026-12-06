@@ -1,8 +1,8 @@
 // The policy proofs: abilities are references, their subjects are checked, `before` is not an ability, and an ability
 // that accepts a guest must say so with allowGuests(). Also: only an authorized input can be validated.
-import { allow, allowGuests, authorize, can, definePolicy, deny, denyAsNotFound } from 'mimar/auth'
-import type { HttpRequest } from 'mimar/http'
-import { anyone, input, v } from 'mimar/validation'
+import { allow, allowGuests, authorize, can, definePolicy, deny, denyAsNotFound } from 'mimarjs/auth'
+import type { HttpRequest } from 'mimarjs/http'
+import { anyone, input, v } from 'mimarjs/validation'
 import { assertType } from '../../src/support/index.ts'
 import type { User } from './fixture.ts'
 

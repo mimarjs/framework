@@ -50,7 +50,7 @@ describe('check-layers', () => {
         const root = makeRepository(
             {
                 'src/support/types.ts': "import x from 'busboy'\n",
-                'src/http/body.ts': "import x from 'busboy'\nimport y from 'left-pad'\nimport { z } from 'mimar/http'\n",
+                'src/http/body.ts': "import x from 'busboy'\nimport y from 'left-pad'\nimport { z } from 'mimarjs/http'\n",
             },
             { dependencies: { busboy: '1.6.0' } },
         )
@@ -139,8 +139,8 @@ describe('check-layers', () => {
         const open = '$' + '{' // a template placeholder, written into the source under test
         const source = [
             "import a from 'a'",
-            `const stub = \`import { x } from 'mimar/http'\n${open}\`nested from 'n'\`}import('t')\``,
-            `const quoted = "import { y } from 'mimar/view'"`,
+            `const stub = \`import { x } from 'mimarjs/http'\n${open}\`nested from 'n'\`}import('t')\``,
+            `const quoted = "import { y } from 'mimarjs/view'"`,
             "// import z from 'z'",
             "/* export * from 'w' */",
             "const pattern = /from 'r'/",

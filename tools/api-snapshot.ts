@@ -83,7 +83,7 @@ export function updateSnapshot(packageDirectory: string): number {
     }
     writeFileSync(
         join(snapshotDirectory, 'README.md'),
-        '# API snapshot\n\nThe declarations of every public entry of `mimar`, as emitted by `pnpm build`. Do not edit these files: run `pnpm api:update` after an intended change and commit the result with it. `pnpm check` fails when they differ from the build.\n',
+        '# API snapshot\n\nThe declarations of every public entry of `mimarjs`, as emitted by `pnpm build`. Do not edit these files: run `pnpm api:update` after an intended change and commit the result with it. `pnpm check` fails when they differ from the build.\n',
     )
     return current.size
 }

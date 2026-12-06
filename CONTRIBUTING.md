@@ -45,7 +45,7 @@ Modules are layered. A module imports only from lower layers; a same-layer impor
 | 5 Composed        | `mail`, `notification`, `workflow`, `reverb`                                                                   |
 | 6 Foundation      | `foundation`, `testing`                                                                                        |
 
-A module with a `subpath` in `tools/layers.json` is public (`mimar/http`, `mimar/db`, …). The `exports` map of `package.json` must list exactly those, which `tools/check-exports.ts` checks.
+A module with a `subpath` in `tools/layers.json` is public (`mimarjs/http`, `mimarjs/db`, …). The `exports` map of `package.json` must list exactly those, which `tools/check-exports.ts` checks.
 
 ## Rules for code
 

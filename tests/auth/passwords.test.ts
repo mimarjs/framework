@@ -2,13 +2,13 @@
 // signing out other devices, and the application's own mailable.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { type Application, StartupError } from 'mimar'
-import { generateKey } from 'mimar/crypt'
-import { Hasher, Password } from 'mimar/hash'
-import { log } from 'mimar/log'
-import { defineMail, type MailFake, mail, ResetPasswordMail } from 'mimar/mail'
-import { createTestApp, TestApplication, type TestOverrides } from 'mimar/testing'
-import { html } from 'mimar/view'
+import { type Application, StartupError } from 'mimarjs'
+import { generateKey } from 'mimarjs/crypt'
+import { Hasher, Password } from 'mimarjs/hash'
+import { log } from 'mimarjs/log'
+import { defineMail, type MailFake, mail, ResetPasswordMail } from 'mimarjs/mail'
+import { createTestApp, TestApplication, type TestOverrides } from 'mimarjs/testing'
+import { html } from 'mimarjs/view'
 import { setup } from '../fixtures/app/bootstrap.ts'
 import { application, createUsersTable, home, showLogin, User, verificationNotice, web } from './fixture.ts'
 
@@ -261,7 +261,7 @@ describe('password reset', () => {
                 [
                     'auth.mail() replaces the reset and verify mails, not welcome.',
                     'auth.mail() takes mailables made with defineMail(): verify is not. Write auth.mail({ reset: ResetYourPassword }).',
-                    'auth.mail(): the reset mail is not a mailable. Make it with defineMail() from mimar/mail.',
+                    'auth.mail(): the reset mail is not a mailable. Make it with defineMail() from mimarjs/mail.',
                 ],
             )
             return true

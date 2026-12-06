@@ -1,5 +1,5 @@
 import type { AnyModel, Query } from '../model/index.ts';
-/** The key a model class answers database rules under. `mimar/model` implements it on every model. */
+/** The key a model class answers database rules under. `mimarjs/model` implements it on every model. */
 export declare const presenceKey: unique symbol;
 /** What narrows the rows a database rule looks at. */
 export interface PresenceOptions {

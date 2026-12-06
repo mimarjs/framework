@@ -2,11 +2,21 @@
 // inputs. Users are set with actingAs, so no database is needed.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { abort } from 'mimar'
-import { allow, allowGuests, AuthenticationError, AuthorizationError, authorize, can, definePolicy, deny, denyAsNotFound } from 'mimar/auth'
-import { type HttpRequest, json, text } from 'mimar/http'
-import { createTestApp, type TestApplication } from 'mimar/testing'
-import { anyone, input, v } from 'mimar/validation'
+import { abort } from 'mimarjs'
+import {
+    allow,
+    allowGuests,
+    AuthenticationError,
+    AuthorizationError,
+    authorize,
+    can,
+    definePolicy,
+    deny,
+    denyAsNotFound,
+} from 'mimarjs/auth'
+import { type HttpRequest, json, text } from 'mimarjs/http'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import { anyone, input, v } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
 import { home, showLogin, User } from './fixture.ts'
 

@@ -1,13 +1,13 @@
 // An application with session authentication, as an application sets it up: a users table, the guard, the pages, a
 // login form with throttling, password reset and email verification, and routes behind authenticate(), guest(),
 // verified() and authVia().
-import { auth, authenticate, authVia, guest, passwords, verification, verified } from 'mimar/auth'
-import { type HttpRequest, json, rateLimit, redirect, text } from 'mimar/http'
-import { column, Model } from 'mimar/model'
-import type { Router } from 'mimar/routing'
-import { schema } from 'mimar/schema'
-import { session } from 'mimar/session'
-import { anyone, input, v } from 'mimar/validation'
+import { auth, authenticate, authVia, guest, passwords, verification, verified } from 'mimarjs/auth'
+import { type HttpRequest, json, rateLimit, redirect, text } from 'mimarjs/http'
+import { column, Model } from 'mimarjs/model'
+import type { Router } from 'mimarjs/routing'
+import { schema } from 'mimarjs/schema'
+import { session } from 'mimarjs/session'
+import { anyone, input, v } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 export class User extends Model('auth_users', {
@@ -20,7 +20,7 @@ export class User extends Model('auth_users', {
     ...column.timestamps(),
 }) {}
 
-declare module 'mimar' {
+declare module 'mimarjs' {
     interface Register {
         user: User
     }

@@ -1,4 +1,4 @@
-import { belongsTo, column, Model } from 'mimar/model'
+import { belongsTo, column, Model } from 'mimarjs/model'
 import { User } from './user.ts'
 
 export class Post extends Model('client_posts', {

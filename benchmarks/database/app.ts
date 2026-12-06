@@ -3,10 +3,10 @@
 // ../run.ts, with DATABASE_URL pointing at a PostgreSQL database that ./seed.ts filled:
 //
 //   node --conditions=mimar-source database/app.ts serve --port=0
-import { Application } from 'mimar'
-import { json } from 'mimar/http'
-import { belongsTo, column, Model } from 'mimar/model'
-import type { Router } from 'mimar/routing'
+import { Application } from 'mimarjs'
+import { json } from 'mimarjs/http'
+import { belongsTo, column, Model } from 'mimarjs/model'
+import type { Router } from 'mimarjs/routing'
 
 class User extends Model('bench_users', {
     id: column.id(),

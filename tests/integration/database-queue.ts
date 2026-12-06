@@ -3,11 +3,11 @@
 // commits. Run from database.test.ts, so it shares the test database with the other suites one after the other.
 import assert from 'node:assert/strict'
 import { after, before, describe, test } from 'node:test'
-import { DatabaseManager, db } from 'mimar/db'
-import { type BatchUpdate, DatabaseQueueDriver, defineJob, QueueManager, queue } from 'mimar/queue'
-import { schema } from 'mimar/schema'
-import { createTestApp, type TestApplication } from 'mimar/testing'
-import { testQueueDriver } from 'mimar/testing/conformance'
+import { DatabaseManager, db } from 'mimarjs/db'
+import { type BatchUpdate, DatabaseQueueDriver, defineJob, QueueManager, queue } from 'mimarjs/queue'
+import { schema } from 'mimarjs/schema'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import { testQueueDriver } from 'mimarjs/testing/conformance'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
 const Queued = defineJob({ name: 'integration.queued', handle(_payload: { n: number }) {} })

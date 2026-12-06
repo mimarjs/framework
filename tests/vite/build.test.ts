@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import laravel from 'laravel-vite-plugin'
-import mimar, { Vite } from 'mimar/vite'
+import mimar, { Vite } from 'mimarjs/vite'
 import { build, createServer, type ViteDevServer } from 'vite'
 
 // laravel-vite-plugin refuses to start a development server on CI unless told it is meant.

@@ -1,7 +1,7 @@
-import { passwords } from 'mimar/auth'
-import { back, type HttpRequest, redirect, view } from 'mimar/http'
-import { anyone, input, v } from 'mimar/validation'
-import { html } from 'mimar/view'
+import { passwords } from 'mimarjs/auth'
+import { back, type HttpRequest, redirect, view } from 'mimarjs/http'
+import { anyone, input, v } from 'mimarjs/validation'
+import { html } from 'mimarjs/view'
 
 const ForgotPassword = input({ email: v.string().required().email() }).authorize(anyone)
 const ResetPassword = input({
