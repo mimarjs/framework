@@ -212,3 +212,19 @@ ${stub.notification === null ? '' : `    name: '${stub.notification}',\n`}    vi
 ${stub.queued ? '    queue: true,\n' : ''}})
 `
 }
+
+export function featureStub(stub: { readonly name: string; readonly feature: string; readonly userImport: string | null }): string {
+    if (stub.userImport === null) {
+        return `import { defineFeature } from 'mimarjs/feature'
+
+// One value for the whole application. It is decided on the first check and stored.
+export const ${stub.name} = defineFeature('${stub.feature}', () => false)
+`
+    }
+    return `import { defineFeature } from 'mimarjs/feature'
+import type { User } from '${stub.userImport}'
+
+// Decided once for each user, on their first check, and stored: return true for those who get it.
+export const ${stub.name} = defineFeature('${stub.feature}', (_user: User) => false)
+`
+}

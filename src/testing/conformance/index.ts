@@ -18,3 +18,4 @@ export {
     testMailTransport,
 } from './mail.ts'
 export { type DiskConformanceOptions, testDiskDriver } from './storage.ts'
+export { type FeatureConformanceOptions, testFeatureStore } from './feature.ts'

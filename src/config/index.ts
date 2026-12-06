@@ -3,6 +3,7 @@ export {
     type AppConfig,
     type AuthConfig,
     type CacheConfig,
+    type FeatureConfig,
     type Config,
     type ConfigProblem,
     type DatabaseConfig,

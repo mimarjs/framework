@@ -113,6 +113,17 @@ export interface CacheConfig {
     /** The Redis connection of the `redis` store. */
     redisConnection: string;
 }
+export interface FeatureConfig {
+    /**
+     * The store feature values are kept in: `database` once the application names a database (outside tests), else
+     * `memory`; or one registered with `app.feature().extend()`.
+     */
+    store: string;
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null;
+    /** The table of the `database` store, made by `feature.createTable()`. */
+    table: string;
+}
 /** A disk: where files are kept. The driver reads its own settings from the rest. */
 export interface StorageDiskConfig {
     /** `local`, `s3`, or one registered with `app.storage().extend()`. */
@@ -266,6 +277,7 @@ export interface Config {
     mail: MailConfig;
     database: DatabaseConfig;
     cache: CacheConfig;
+    feature: FeatureConfig;
     storage: StorageConfig;
     redis: RedisConfig;
     queue: QueueConfig;

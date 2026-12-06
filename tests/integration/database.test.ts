@@ -1,6 +1,6 @@
 // The database drivers, the query builder's grammars, the schema builder, the migrator, the database session driver, the
-// database cache store, the database queue driver, the Kysely bridge, stored notifications and session authentication
-// against real databases, through the conformance suites.
+// database cache store, the database queue driver, the Kysely bridge, stored notifications, feature flags and session
+// authentication against real databases, through the conformance suites.
 // SQLite always runs, on `node:sqlite` and on the `better-sqlite3` fallback; PostgreSQL and MySQL run when
 // TEST_DATABASES names them (`pnpm test:db`), against TEST_POSTGRES_URL and TEST_MYSQL_URL (by default CI's database
 // services).
@@ -18,6 +18,7 @@ import {
 import { testSessionAuth } from '../auth/session-auth.ts'
 import { testDatabaseCache } from './database-cache.ts'
 import { testDatabaseQueue } from './database-queue.ts'
+import { testDatabaseFeatures } from './database-features.ts'
 import { testKysely } from './database-kysely.ts'
 import { testDatabaseNotifications } from './database-notifications.ts'
 import { testDatabaseSessions } from './database-sessions.ts'
@@ -49,6 +50,7 @@ testDatabaseCache('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' }
 testDatabaseQueue('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
 testKysely('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
 testDatabaseNotifications('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
+testDatabaseFeatures('sqlite', { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
 
 if (databases.has('postgres')) {
     const connection = { url: process.env.TEST_POSTGRES_URL ?? 'postgres://mimar:mimar@127.0.0.1:55432/mimar_test' }
@@ -65,6 +67,7 @@ if (databases.has('postgres')) {
     testDatabaseQueue('pgsql', { DATABASE_URL: connection.url })
     testKysely('pgsql', { DATABASE_URL: connection.url })
     testDatabaseNotifications('pgsql', { DATABASE_URL: connection.url })
+    testDatabaseFeatures('pgsql', { DATABASE_URL: connection.url })
     testSessionAuth('pgsql', { DATABASE_URL: connection.url })
 }
 if (databases.has('mysql')) {
@@ -82,5 +85,6 @@ if (databases.has('mysql')) {
     testDatabaseQueue('mysql', { DATABASE_URL: connection.url })
     testKysely('mysql', { DATABASE_URL: connection.url })
     testDatabaseNotifications('mysql', { DATABASE_URL: connection.url })
+    testDatabaseFeatures('mysql', { DATABASE_URL: connection.url })
     testSessionAuth('mysql', { DATABASE_URL: connection.url })
 }

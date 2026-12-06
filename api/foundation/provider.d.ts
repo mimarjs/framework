@@ -2,6 +2,7 @@ import type { CacheStoreFactory } from '../cache/index.ts';
 import type { Config, ConfigSection } from '../config/index.ts';
 import type { Container } from '../container/index.ts';
 import type { Env } from '../env/index.ts';
+import type { FeatureStoreFactory } from '../feature/index.ts';
 import type { MiddlewareConfig } from '../http/index.ts';
 import type { LogChannelFactory } from '../log/index.ts';
 import type { MailTransportFactory } from '../mail/index.ts';
@@ -47,6 +48,8 @@ export interface Registrar {
     mail(): Drivers<MailTransportFactory>;
     /** Notification channels by name: `app.notification().extend('sms', () => smsChannel)`. */
     notification(): Drivers<NotificationChannelFactory>;
+    /** Feature stores by name: `app.feature().extend('redis', (context) => new RedisFeatureStore(…))`. */
+    feature(): Drivers<FeatureStoreFactory>;
     /** Cache stores by name: `app.cache().extend('dynamo', (context) => new DynamoCacheStore(…))`. */
     cache(): Drivers<CacheStoreFactory>;
     /** Queue drivers by name: `app.queue().extend('rabbitmq', (context) => new RabbitQueueDriver(…))`. */

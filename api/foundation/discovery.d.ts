@@ -7,6 +7,7 @@ export interface DiscoveryOptions {
     listeners?: string | false;
     commands?: string | false;
     workflows?: string | false;
+    /** Feature flags: checked for duplicate names, and kept by `feature:purge --except-defined`. */
     features?: string | false;
     /** Migrations are only listed at boot, never imported by discovery: a migration's file is imported when it runs. */
     migrations?: string | false;
