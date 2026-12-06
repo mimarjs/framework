@@ -11,6 +11,7 @@ import type { EnvValues } from '../env/index.ts'
 import { type Factory, type FactoryOverrides, runSeeder, type Seeder } from '../factory/index.ts'
 import { type Application, type AppOverrides, CommandResult, type Registrar } from '../foundation/index.ts'
 import { decryptCookie, encryptCookie } from '../http/index.ts'
+import { HttpClientManager } from '../http-client/index.ts'
 import type { AnyModel, UpdateValues } from '../model/index.ts'
 import type { WorkerOptions, WorkerResult } from '../queue/index.ts'
 import { currentScope, userSlot } from '../scope/index.ts'
@@ -524,6 +525,11 @@ export interface TestSetup extends TestOverrides {
      * build nor the development server.
      */
     withoutVite?: boolean
+    /**
+     * Makes every test's outgoing request fail unless an `http.fake()` route answers it, so no test reaches the network
+     * by accident.
+     */
+    preventStrayRequests?: boolean
     /** Another runner's `test` function (Vitest), instead of node:test. */
     runner?: (name: string, fn: () => Promise<void>) => unknown
     /** With `runner`: its hook that runs once after the tests (Vitest's `afterAll`), which closes the test database. */
@@ -559,6 +565,7 @@ export function defineTests(app: Application, setup: TestSetup = {}): TestFuncti
     const run = (body: TestBody, overrides?: TestOverrides) => async (context?: unknown) => {
         const instance = await prepare(overrides)
         if (setup.withoutVite === true) instance.withoutVite()
+        if (setup.preventStrayRequests === true) instance.app.resolve(HttpClientManager).fake().preventStrayRequests()
         let lease: TestDatabaseLease | undefined
         try {
             if (databases !== undefined) {
