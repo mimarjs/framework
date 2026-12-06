@@ -430,6 +430,11 @@
             "from": "schedule",
             "to": "queue",
             "why": "a scheduled task can dispatch a job"
+        },
+        {
+            "from": "notification",
+            "to": "mail",
+            "why": "the mail channel sends the mailable a notification returns"
         }
     ],
     "forbidden": [

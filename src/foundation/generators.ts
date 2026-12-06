@@ -18,6 +18,7 @@ import {
     jobStub,
     listenerStub,
     mailStub,
+    notificationStub,
     middlewareStub,
     migrationStub,
     modelStub,
@@ -655,6 +656,38 @@ const makeMail = defineCommand({
     },
 })
 
+const makeNotification = defineCommand({
+    name: 'make:notification',
+    description: 'Create a notification in app/notifications.',
+    args: { name: arg.string('The file: invoice-paid, InvoicePaid, invoices/paid.') },
+    flags: {
+        name: flag
+            .string(
+                "The notification's name, stored with its rows and kept by queued deliveries when the file moves (default: the export).",
+            )
+            .optional(),
+        queued: flag.boolean('Deliver it on a queue worker, each recipient and channel as its own job.'),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:notification invoice-paid' })
+            const base = name.parts[0]!
+            const exported = identifier(studly(base), ['defineNotification'])
+            const notification = flags.name === undefined ? null : definitionName(flags.name, name, 'a notification')
+            const created = write(
+                `app/notifications/${[...name.folders, base].join('/')}.ts`,
+                notificationStub({ name: exported, notification, queued: flags.queued }),
+                flags.force,
+            )
+            io.line(`Created ${created}`)
+            io.line(
+                `Notifications in app/notifications are found when the application starts. Send it: await notify(user, ${exported}.with({ message: 'Hello' }))`,
+            )
+        })
+    },
+})
+
 export const generators = Object.freeze([
     makeHandler,
     makeMiddleware,
@@ -670,4 +703,5 @@ export const generators = Object.freeze([
     makeListener,
     makeJob,
     makeMail,
+    makeNotification,
 ])

@@ -18,6 +18,8 @@ export interface DiscoveryOptions {
     inputs?: string | false;
     /** Mailables: named by their export in messages, and checked for duplicate names. */
     mail?: string | false;
+    /** Notifications: named by their export when they have no name, and checked for duplicate names. */
+    notifications?: string | false;
     /** The schedule: a file, not a folder. */
     schedule?: string | false;
 }
