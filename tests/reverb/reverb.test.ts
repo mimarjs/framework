@@ -1,23 +1,31 @@
 // The WebSocket server, driven by a raw WebSocket client and plain HTTP: the connection (handshake, unknown apps,
-// origins, the connection limit, pings, idle connections, message size, invalid messages, the rate limit); public
-// channels (subscribing, leaving, names, channels it does not serve, client events); the signed HTTP API (events,
-// batches, validation, signatures, sizes, channel queries, health, a path prefix); the application's broadcaster
-// publishing through it end to end; and the reverb:start command.
+// origins, the connection limit, pings, idle connections, message size, invalid messages, the rate limit); channels
+// (public ones, names, private and presence ones signed by the application, presence members counted once per user,
+// cache channels, client events); the signed HTTP API (events, batches, validation, signatures, sizes, channel and
+// user queries, terminating a user's connections, health, a path prefix); the application's broadcaster publishing
+// through it, and real pusher-js and Laravel Echo subscribing through the application's auth endpoint, end to end; and
+// the reverb:start command.
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import Echo from 'laravel-echo'
 import { Application } from 'mimarjs'
-import { BroadcastManager, type PusherClient, signedQuery } from 'mimarjs/broadcast'
-import { frameworkConfig } from '../../src/config/index.ts'
-import { createEnv } from '../../src/env/index.ts'
+import { BroadcastManager, type PusherClient, signChannel, signedQuery } from 'mimarjs/broadcast'
+import { Password } from 'mimarjs/hash'
 import { json } from 'mimarjs/http'
-import { createTestApp } from 'mimarjs/testing'
+import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import Pusher from 'pusher-js'
 import WebSocket from 'ws'
 import type { ReverbAppConfig, ReverbConfig } from '../../src/config/index.ts'
+import { frameworkConfig } from '../../src/config/index.ts'
+import { createEnv } from '../../src/env/index.ts'
 import { describeActivity } from '../../src/foundation/reverb-commands.ts'
 import { loadWs, originAllowed, type ReverbActivity, ReverbServer, verifySignature } from '../../src/reverb/index.ts'
+import { createUsersTable, User } from '../auth/fixture.ts'
 import { Announcement } from '../fixtures/broadcast-app/app/events/announcement.ts'
+import { OrderShipped } from '../fixtures/broadcast-app/app/events/order-shipped.ts'
+import channels from '../fixtures/broadcast-app/routes/channels.ts'
 
 const ws = loadWs(import.meta.dirname)!
 
@@ -31,6 +39,7 @@ function app(overrides: Partial<ReverbAppConfig> = {}): ReverbAppConfig {
         activityTimeout: Temporal.Duration.from({ seconds: 30 }),
         maxMessageSize: 10_000,
         maxConnections: null,
+        acceptClientEventsFrom: 'members',
         rateLimiting: { enabled: false, maxAttempts: 60, decay: Temporal.Duration.from({ seconds: 1 }), terminate: false },
         ...overrides,
     }
@@ -67,16 +76,22 @@ interface Message {
 
 /** A raw WebSocket client that keeps what it receives, to wait for. */
 class Client {
+    /** What it received and nobody waited for yet. */
     readonly received: Message[] = []
+    /** Everything it received, in order. */
+    readonly log: Message[] = []
     readonly #waiting: { test: (message: Message) => boolean; resolve: (message: Message) => void }[] = []
     readonly socket: WebSocket
     readonly closed: Promise<{ code: number; reason: string }>
     pings = 0
+    /** The socket id the server gave it, once connected. */
+    socketId = ''
 
     constructor(socket: WebSocket) {
         this.socket = socket
         socket.on('message', (data) => {
             const message = JSON.parse(String(data)) as Message
+            this.log.push(message)
             const waiter = this.#waiting.findIndex((entry) => entry.test(message))
             if (waiter === -1) this.received.push(message)
             else this.#waiting.splice(waiter, 1)[0]!.resolve(message)
@@ -101,7 +116,8 @@ class Client {
     static async connect(base: string, key = 'app-key', options: { origin?: string } = {}): Promise<{ client: Client; socketId: string }> {
         const client = await Client.open(`${base}/app/${key}?protocol=7&client=js&version=8.4.0&flash=false`, options)
         const established = await client.next('pusher:connection_established')
-        return { client, socketId: (JSON.parse(established.data as string) as { socket_id: string }).socket_id }
+        client.socketId = (JSON.parse(established.data as string) as { socket_id: string }).socket_id
+        return { client, socketId: client.socketId }
     }
 
     send(message: object | string): void {
@@ -128,9 +144,15 @@ class Client {
         })
     }
 
-    async subscribe(channel: string): Promise<void> {
-        this.send({ event: 'pusher:subscribe', data: { auth: '', channel } })
-        await this.next('pusher_internal:subscription_succeeded', channel)
+    /** Subscribes, with the application's signature for a private or presence channel, and waits for the answer. */
+    subscribe(channel: string, data: object = { auth: '', channel }): Promise<Message> {
+        this.send({ event: 'pusher:subscribe', data })
+        return this.next('pusher_internal:subscription_succeeded', channel)
+    }
+
+    /** Subscribes to a private or presence channel as the application signs it, as `member` on a presence one. */
+    join(channel: string, member?: object): Promise<Message> {
+        return this.subscribe(channel, signed(this.socketId, channel, member))
     }
 
     /** Lets messages in flight arrive, then says whether any with this event came. */
@@ -146,6 +168,14 @@ class Client {
 
 function decode(message: Message): unknown {
     return JSON.parse(message.data as string)
+}
+
+/** A subscription as /broadcasting/auth signs it: `auth`, and a presence member's `channel_data`. */
+function signed(socketId: string, channel: string, member?: object): { channel: string; auth: string; channel_data?: string } {
+    return {
+        channel,
+        ...signChannel('app-key', 'app-secret', socketId, channel, member === undefined ? undefined : JSON.stringify(member)),
+    }
 }
 
 /** A signed HTTP API request, as Pusher's libraries sign it. */
@@ -356,19 +386,20 @@ describe('public channels', () => {
         })
     })
 
-    test('private and presence channels, empty and too-long names get a subscription_error, and no subscription', async () => {
+    test('empty and too-long names get a subscription_error, and no subscription', async () => {
         await withServer(settings(), async ({ ws: base, http }) => {
             const { client } = await Client.connect(base)
-            for (const channel of ['private-orders.1', 'presence-rooms.1']) {
-                client.send({ event: 'pusher:subscribe', data: { channel, auth: 'app-key:abc' } })
-                const error = await client.next('pusher:subscription_error', channel)
-                assert.deepEqual(decode(error), { type: 'AuthError', error: 'This server serves public channels only', status: 4300 })
-            }
             const long = 'x'.repeat(165)
             client.send({ event: 'pusher:subscribe', data: { channel: long } })
             assert.deepEqual(decode(await client.next('pusher:subscription_error', long)), {
                 type: 'InvalidChannelName',
                 error: 'Channel name is too long',
+                status: 4300,
+            })
+            client.send({ event: 'pusher:subscribe', data: { channel: '' } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', '')), {
+                type: 'InvalidChannelName',
+                error: 'Channel name is empty',
                 status: 4300,
             })
             await client.subscribe('x'.repeat(164))
@@ -377,18 +408,215 @@ describe('public channels', () => {
             client.close()
         })
     })
+})
 
-    test('client events are refused: on public channels, and on channels the connection is not a member of', async () => {
-        await withServer(settings(), async ({ ws: base }) => {
-            const { client } = await Client.connect(base)
-            await client.subscribe('news')
-            client.send({ event: 'client-typing', channel: 'news', data: {} })
-            assert.deepEqual(decode(await client.next('pusher:error')), {
+describe('private, presence and cache channels, and client events', () => {
+    test('private and presence channels take the application signature; any other is answered with 4009, and no subscription', async () => {
+        await withServer(settings(), async ({ ws: base, http, activity }) => {
+            const { client, socketId } = await Client.connect(base)
+            const other = await Client.connect(base)
+            assert.equal((await client.join('private-orders.1')).data, '{}')
+            const member = JSON.stringify({ user_id: 1 })
+            const refused = [
+                { channel: 'private-orders.2', auth: 'app-key:0123' },
+                { channel: 'private-orders.2' },
+                { channel: 'private-orders.2', auth: null },
+                signed(other.socketId, 'private-orders.2'),
+                { ...signed(socketId, 'private-orders.1'), channel: 'private-orders.2' },
+                { ...signed(socketId, 'presence-room', { user_id: 1 }), channel_data: JSON.stringify({ user_id: 2 }) },
+                { channel: 'presence-room', ...signChannel('app-key', 'other-secret', socketId, 'presence-room', member) },
+            ]
+            for (const data of refused) {
+                client.send({ event: 'pusher:subscribe', data })
+                assert.deepEqual(decode(await client.next('pusher:error')), { code: 4009, message: 'Connection is unauthorized' })
+            }
+            assert.ok(activity.some((entry) => entry.kind === 'error' && entry.error.code === 4009))
+
+            // Only the signature after the key counts, as Laravel Reverb reads it.
+            const bare = signed(socketId, 'private-orders.3')
+            await client.subscribe('private-orders.3', { ...bare, auth: bare.auth.split(':')[1] })
+            await client.join('private-encrypted-orders.1')
+            client.send({ event: 'pusher:subscribe', data: { ...signed(socketId, 'presence-room', { user_id: 1 }), channel_data: '[1]' } })
+            assert.deepEqual(decode(await client.next('pusher:error')), { code: 4200, message: 'Invalid message format' })
+
+            const { body } = await api(http, 'GET', '/apps/app-id/channels')
+            assert.deepEqual(Object.keys((body as { channels: object }).channels), [
+                'private-encrypted-orders.1',
+                'private-orders.1',
+                'private-orders.3',
+            ])
+            const data = JSON.stringify({ ciphertext: 'abc', nonce: 'def' })
+            await api(http, 'POST', '/apps/app-id/events', { body: { name: 'Sealed', channel: 'private-encrypted-orders.1', data } })
+            assert.equal((await client.next('Sealed', 'private-encrypted-orders.1')).data, data)
+            client.close()
+            other.client.close()
+        })
+    })
+
+    test('presence channels list each user once, however many tabs; the others hear when the first tab joins and the last leaves', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const adaFirst = await Client.connect(base)
+            const adaSecond = await Client.connect(base)
+            const grace = await Client.connect(base)
+            const ada = { user_id: 1, user_info: { name: 'Ada' } }
+
+            assert.deepEqual(decode(await adaFirst.client.join('presence-room', ada)), {
+                presence: { count: 1, ids: [1], hash: { 1: { name: 'Ada' } } },
+            })
+            assert.deepEqual(decode(await grace.client.join('presence-room', { user_id: '2', user_info: { name: 'Grace' } })), {
+                presence: { count: 2, ids: [1, '2'], hash: { 1: { name: 'Ada' }, 2: { name: 'Grace' } } },
+            })
+            const added = await adaFirst.client.next('pusher_internal:member_added', 'presence-room')
+            assert.equal(typeof added.data, 'string')
+            assert.deepEqual(decode(added), { user_id: '2', user_info: { name: 'Grace' } })
+
+            // Ada again from another tab, her id as a string: the same user, so nobody hears of her.
+            assert.deepEqual(decode(await adaSecond.client.join('presence-room', { user_id: '1', user_info: { name: 'Ada' } })), {
+                presence: { count: 2, ids: [1, '2'], hash: { 1: { name: 'Ada' }, 2: { name: 'Grace' } } },
+            })
+            assert.equal(await grace.client.quiet('pusher_internal:member_added'), true)
+            assert.equal(await adaFirst.client.quiet('pusher_internal:member_added'), true)
+
+            const get = (path: string, params?: Record<string, string>) =>
+                api(http, 'GET', `/apps/app-id/${path}`, params === undefined ? {} : { params })
+            assert.deepEqual(await get('channels/presence-room/users'), { status: 200, body: { users: [{ id: 1 }, { id: '2' }] } })
+            assert.deepEqual(await get('channels/presence-room', { info: 'user_count,subscription_count' }), {
+                status: 200,
+                body: { occupied: true, user_count: 2 },
+            })
+            assert.deepEqual(await get('channels', { info: 'user_count' }), {
+                status: 200,
+                body: { channels: { 'presence-room': { user_count: 2 } } },
+            })
+
+            adaFirst.client.close()
+            await adaFirst.client.closed
+            assert.equal(await grace.client.quiet('pusher_internal:member_removed'), true, 'Ada is still there in her other tab')
+            adaSecond.client.send({ event: 'pusher:unsubscribe', data: { channel: 'presence-room' } })
+            assert.deepEqual(decode(await grace.client.next('pusher_internal:member_removed', 'presence-room')), { user_id: '1' })
+            assert.deepEqual(await get('channels/presence-room/users'), { status: 200, body: { users: [{ id: '2' }] } })
+
+            // A subscriber the application signed without a user leaves the member list unknown, as in Laravel Reverb.
+            const nobody = await Client.connect(base)
+            assert.deepEqual(decode(await nobody.client.subscribe('presence-room', signed(nobody.socketId, 'presence-room'))), {
+                presence: { count: 0, ids: [], hash: {} },
+            })
+            assert.deepEqual(decode(await grace.client.next('pusher_internal:member_added', 'presence-room')), {})
+            adaSecond.client.close()
+            grace.client.close()
+            nobody.client.close()
+        })
+    })
+
+    test('cache channels replay their latest event to each new subscriber, or say there is none, while they have subscribers', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const first = await Client.connect(base)
+            await first.client.subscribe('cache-prices')
+            await first.client.next('pusher:cache_miss', 'cache-prices')
+            for (const price of [1, 2]) {
+                const body = { name: 'PriceChanged', channel: 'cache-prices', data: JSON.stringify({ price }) }
+                await api(http, 'POST', '/apps/app-id/events', { body })
+                assert.deepEqual(decode(await first.client.next('PriceChanged', 'cache-prices')), { price })
+            }
+            const second = await Client.connect(base)
+            second.client.send({ event: 'pusher:subscribe', data: { channel: 'cache-prices' } })
+            assert.deepEqual(decode(await second.client.next('PriceChanged', 'cache-prices')), { price: 2 })
+            assert.deepEqual(
+                second.client.log.slice(1).map((message) => message.event),
+                ['pusher_internal:subscription_succeeded', 'PriceChanged'],
+                'the replay comes right after subscription_succeeded',
+            )
+            assert.equal(await second.client.quiet('pusher:cache_miss'), true)
+
+            // Private and presence cache channels, client events included.
+            await first.client.join('private-cache-desk')
+            await first.client.next('pusher:cache_miss', 'private-cache-desk')
+            await second.client.join('private-cache-desk')
+            await second.client.next('pusher:cache_miss', 'private-cache-desk')
+            first.client.send({ event: 'client-moved', channel: 'private-cache-desk', data: { x: 3 } })
+            await second.client.next('client-moved', 'private-cache-desk')
+            const third = await Client.connect(base)
+            await third.client.join('private-cache-desk')
+            assert.deepEqual((await third.client.next('client-moved', 'private-cache-desk')).data, { x: 3 })
+            await third.client.join('presence-cache-room', { user_id: 3 })
+            await third.client.next('pusher:cache_miss', 'presence-cache-room')
+
+            for (const peer of [first, second]) {
+                peer.client.close()
+                await peer.client.closed
+            }
+            await delay(20)
+            await third.client.subscribe('cache-prices')
+            await third.client.next('pusher:cache_miss', 'cache-prices')
+            third.client.close()
+        })
+    })
+
+    test('client events reach the channel other subscribers, with the sender user_id on presence; members only by default', async () => {
+        await withServer(settings(), async ({ ws: base, activity }) => {
+            const ada = await Client.connect(base)
+            const grace = await Client.connect(base)
+            const outsider = await Client.connect(base)
+            await ada.client.join('presence-chat', { user_id: 1 })
+            await grace.client.join('presence-chat', { user_id: 2 })
+
+            ada.client.send({ event: 'client-typing', channel: 'presence-chat', data: { typing: true }, user_id: 99 })
+            assert.deepEqual(await grace.client.next('client-typing', 'presence-chat'), {
+                event: 'client-typing',
+                channel: 'presence-chat',
+                data: { typing: true },
+                user_id: 1,
+            })
+            assert.equal(await ada.client.quiet('client-typing'), true, 'the sender does not hear its own event')
+            ada.client.send({ event: 'client-typing', channel: 'presence-chat', data: JSON.stringify({ typing: false }) })
+            assert.deepEqual((await grace.client.next('client-typing', 'presence-chat')).data, { typing: false })
+            assert.ok(activity.some((entry) => entry.kind === 'whispered' && entry.event === 'client-typing' && entry.recipients === 1))
+
+            await ada.client.join('private-chat')
+            await grace.client.join('private-chat')
+            grace.client.send({ event: 'client-wave', channel: 'private-chat', data: {} })
+            assert.deepEqual(await ada.client.next('client-wave', 'private-chat'), {
+                event: 'client-wave',
+                channel: 'private-chat',
+                data: {},
+            })
+
+            outsider.client.send({ event: 'client-wave', channel: 'private-chat', data: {} })
+            assert.deepEqual(decode(await outsider.client.next('pusher:error')), {
+                code: 4009,
+                message: 'The client is not a member of the specified channel.',
+            })
+            await outsider.client.subscribe('news')
+            outsider.client.send({ event: 'client-wave', channel: 'news', data: {} })
+            assert.deepEqual(decode(await outsider.client.next('pusher:error')), {
                 code: 4301,
                 message: 'Client events are accepted on private and presence channels only',
             })
-            client.send({ event: 'client-typing', channel: 'private-chat', data: {} })
-            assert.deepEqual(decode(await client.next('pusher:error')), { code: 4009, message: 'Connection is unauthorized' })
+            assert.equal(await ada.client.quiet('client-wave'), true)
+            for (const peer of [ada, grace, outsider]) peer.client.close()
+        })
+    })
+
+    test('REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM=all accepts them from any connection; none from no connection', async () => {
+        await withServer(settings([app({ acceptClientEventsFrom: 'all' })]), async ({ ws: base }) => {
+            const member = await Client.connect(base)
+            const outsider = await Client.connect(base)
+            await member.client.join('private-chat')
+            outsider.client.send({ event: 'client-wave', channel: 'private-chat', data: { from: 'outside' } })
+            assert.deepEqual((await member.client.next('client-wave', 'private-chat')).data, { from: 'outside' })
+            outsider.client.send({ event: 'client-wave', channel: 'private-nobody', data: {} })
+            assert.equal(await outsider.client.quiet('pusher:error'), true)
+            member.client.close()
+            outsider.client.close()
+        })
+        await withServer(settings([app({ acceptClientEventsFrom: 'none' })]), async ({ ws: base }) => {
+            const { client } = await Client.connect(base)
+            await client.join('private-chat')
+            client.send({ event: 'client-wave', channel: 'private-chat', data: {} })
+            assert.deepEqual(decode(await client.next('pusher:error')), {
+                code: 4301,
+                message: 'The app does not have client messaging enabled.',
+            })
             client.close()
         })
     })
@@ -578,6 +806,29 @@ describe('the HTTP API', () => {
         })
     })
 
+    test('terminate_connections closes the connections of a presence user, and the others hear the user left', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const ada = [await Client.connect(base), await Client.connect(base)]
+            const grace = await Client.connect(base)
+            for (const tab of ada) await tab.client.join('presence-room', { user_id: 7 })
+            await ada[0]!.client.subscribe('news')
+            await grace.client.join('presence-room', { user_id: 8 })
+            assert.deepEqual(await api(http, 'POST', '/apps/app-id/users/7/terminate_connections', { body: {} }), { status: 200, body: {} })
+            for (const tab of ada) assert.equal((await tab.client.closed).code, 1000)
+            assert.deepEqual(decode(await grace.client.next('pusher_internal:member_removed', 'presence-room')), { user_id: 7 })
+            assert.deepEqual(await api(http, 'GET', '/apps/app-id/channels/presence-room/users'), {
+                status: 200,
+                body: { users: [{ id: 8 }] },
+            })
+            assert.deepEqual(await api(http, 'GET', '/apps/app-id/connections'), { status: 200, body: { connections: 1 } })
+            assert.deepEqual(await api(http, 'GET', '/apps/app-id/channels'), { status: 200, body: { channels: { 'presence-room': {} } } })
+            assert.deepEqual(await api(http, 'POST', '/apps/app-id/users/9/terminate_connections'), { status: 200, body: {} })
+            assert.equal((await api(http, 'POST', '/apps/app-id/users/8/terminate_connections', { secret: 'wrong' })).status, 401)
+            assert.equal((await fetch(`${http}/apps/app-id/users/8/terminate_connections`)).status, 405)
+            grace.client.close()
+        })
+    })
+
     test('/up answers while it runs; other paths, and malformed ones, 404 and other methods 405', async () => {
         await withServer(settings(), async ({ http }) => {
             const up = await fetch(`${http}/up`)
@@ -620,24 +871,33 @@ describe('the application publishing through it', () => {
                         await Announcement.dispatch({ text: 'hello', rooms: [1] }, { toOthers: true })
                         return json({ announced: true })
                     })
+                    route.post('/orders/{order}/ship', async (request) => {
+                        const orderId = Number(request.param('order'))
+                        await OrderShipped.dispatch({ orderId, userId: 1, trackingUrl: `https://track.example/${orderId}` })
+                        return json({ shipped: true })
+                    })
                 })
+                routing.channels(channels)
             })
             .create()
 
+    /** The fixture application, broadcasting through the reverb connection to the server on `port`. */
+    const connected = (port: number) =>
+        createTestApp(application(), {
+            env: {
+                ...env,
+                BROADCAST_CONNECTION: 'reverb',
+                REVERB_APP_ID: 'app-id',
+                REVERB_APP_KEY: 'app-key',
+                REVERB_APP_SECRET: 'app-secret',
+                REVERB_HOST: '127.0.0.1',
+                REVERB_PORT: String(port),
+            },
+        })
+
     test('a dispatched event reaches subscribers through the reverb connection, leaving out the sender; channel queries answer', async () => {
         await withServer(settings(), async ({ ws: base, server }) => {
-            const port = String(server.address!.port)
-            const instance = await createTestApp(application(), {
-                env: {
-                    ...env,
-                    BROADCAST_CONNECTION: 'reverb',
-                    REVERB_APP_ID: 'app-id',
-                    REVERB_APP_KEY: 'app-key',
-                    REVERB_APP_SECRET: 'app-secret',
-                    REVERB_HOST: '127.0.0.1',
-                    REVERB_PORT: port,
-                },
-            })
+            const instance = await connected(server.address!.port)
             try {
                 const sender = await Client.connect(base)
                 const other = await Client.connect(base)
@@ -667,6 +927,162 @@ describe('the application publishing through it', () => {
     })
 })
 
+describe('pusher-js and Laravel Echo', () => {
+    const basePath = join(import.meta.dirname, '..', 'fixtures', 'broadcast-app')
+    const env = { LOG_CHANNEL: 'null', DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:', CACHE_STORE: 'memory', QUEUE_CONNECTION: 'sync' }
+    const application = () =>
+        Application.configure({ basePath })
+            .withRouting((routing) => {
+                routing.web((route) => {
+                    route.post('/announce', async () => {
+                        await Announcement.dispatch({ text: 'hello', rooms: [1] })
+                        return json({ announced: true })
+                    })
+                    route.post('/orders/{order}/ship', async (request) => {
+                        const orderId = Number(request.param('order'))
+                        await OrderShipped.dispatch({ orderId, userId: 1, trackingUrl: `https://track.example/${orderId}` })
+                        return json({ shipped: true })
+                    })
+                })
+                routing.channels(channels)
+            })
+            .create()
+
+    interface EchoChannel {
+        subscribed(callback: () => void): unknown
+        error(callback: (error: unknown) => void): unknown
+    }
+
+    /** What `register` calls back with, within two seconds. */
+    function once<T>(register: (resolve: (value: T) => void, reject: (error: Error) => void) => unknown, what = 'callback'): Promise<T> {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error(`No ${what} within 2 s.`)), 2000)
+            register(
+                (value) => {
+                    clearTimeout(timer)
+                    resolve(value)
+                },
+                (error) => {
+                    clearTimeout(timer)
+                    reject(error)
+                },
+            )
+        })
+    }
+
+    /** Resolves once Echo's subscription succeeds; rejects when the auth endpoint refuses it. */
+    const subscribed = (channel: EchoChannel) =>
+        once<void>((resolve, reject) => {
+            channel.subscribed(() => resolve())
+            channel.error((error) => reject(new Error(JSON.stringify(error))))
+        }, 'subscription')
+
+    /** Echo in Node, as a browser runs it, authorizing through the application's /broadcasting/auth as `user`. */
+    function echoFor(instance: TestApplication, user: User, port: number) {
+        return new Echo({
+            broadcaster: 'reverb',
+            key: 'app-key',
+            wsHost: '127.0.0.1',
+            wsPort: port,
+            forceTLS: false,
+            enabledTransports: ['ws'],
+            withoutInterceptors: true,
+            Pusher,
+            channelAuthorization: {
+                customHandler: (
+                    params: { socketId: string; channelName: string },
+                    callback: (error: Error | null, data: { auth: string; channel_data?: string } | null) => void,
+                ) => {
+                    const form = { socket_id: params.socketId, channel_name: params.channelName }
+                    instance
+                        .actingAs(user)
+                        .post('/broadcasting/auth', { form })
+                        .then((response) =>
+                            response.status === 200
+                                ? callback(null, response.json() as { auth: string; channel_data?: string })
+                                : callback(new Error(`The auth endpoint answered ${response.status}.`), null),
+                        )
+                },
+            },
+        } as never)
+    }
+
+    test('Echo subscribes to public, private and presence channels through the application, and receives what it dispatches', async () => {
+        await withServer(settings(), async ({ server }) => {
+            const port = server.address!.port
+            const instance = await createTestApp(application(), {
+                env: {
+                    ...env,
+                    BROADCAST_CONNECTION: 'reverb',
+                    REVERB_APP_ID: 'app-id',
+                    REVERB_APP_KEY: 'app-key',
+                    REVERB_APP_SECRET: 'app-secret',
+                    REVERB_HOST: '127.0.0.1',
+                    REVERB_PORT: String(port),
+                },
+            })
+            const echoes: ReturnType<typeof echoFor>[] = []
+            try {
+                const people = await instance.app.scope(async () => {
+                    await createUsersTable()
+                    const user = (name: string, email: string) => User.create({ name, email, password: new Password('secret-password') })
+                    return {
+                        ada: await user('Ada Lovelace', 'ada@example.com'),
+                        alan: await user('Alan Turing', 'alan@example.com'),
+                        grace: await user('Grace Hopper', 'grace@example.com'),
+                    }
+                })
+                const connect = (user: User) => {
+                    const echo = echoFor(instance, user, port)
+                    echoes.push(echo)
+                    return echo
+                }
+                const ada = connect(people.ada)
+                const alan = connect(people.alan)
+                const grace = connect(people.grace)
+                const member = (user: User) => ({ id: user.id, name: user.name, room: '1' })
+
+                const announcements = ada.channel('announcements')
+                const orders = ada.private(`orders.${people.ada.id * 100}`)
+                const room = ada.join('rooms.1')
+                const here = once<unknown[]>((resolve) => room.here(resolve))
+                await Promise.all([subscribed(announcements), subscribed(orders), subscribed(room)])
+                assert.deepEqual(await here, [member(people.ada)])
+
+                const joining = once<unknown>((resolve) => room.joining(resolve))
+                const alanRoom = alan.join('rooms.1')
+                await subscribed(alanRoom)
+                assert.deepEqual(await joining, member(people.alan))
+                await assert.rejects(subscribed(grace.join('rooms.1')), /AuthError/)
+                await assert.rejects(subscribed(grace.private(`orders.${people.ada.id * 100}`)), /AuthError/)
+
+                const whispered = once<unknown>((resolve) => room.listenForWhisper('typing', resolve))
+                alanRoom.whisper('typing', { name: 'Alan' })
+                assert.deepEqual(await whispered, { name: 'Alan' })
+
+                const shipped = once<unknown>((resolve) => orders.listen('.OrderShipped', resolve))
+                const announced = once<unknown>((resolve) => announcements.listen('.announcements.made', resolve))
+                const inRoom = once<unknown>((resolve) => room.listen('.announcements.made', resolve))
+                ;(await instance.post(`/orders/${people.ada.id * 100}/ship`)).assertOk()
+                ;(await instance.post('/announce')).assertOk()
+                assert.deepEqual(await shipped, {
+                    orderId: people.ada.id * 100,
+                    trackingUrl: `https://track.example/${people.ada.id * 100}`,
+                })
+                assert.deepEqual(await announced, { text: 'hello', rooms: [1] })
+                assert.deepEqual(await inRoom, { text: 'hello', rooms: [1] })
+
+                const leaving = once<unknown>((resolve) => room.leaving(resolve))
+                alan.leave('rooms.1')
+                assert.deepEqual(await leaving, member(people.alan))
+            } finally {
+                for (const echo of echoes) echo.disconnect()
+                await instance.app.close()
+            }
+        })
+    })
+})
+
 describe('the settings and the command', () => {
     test('one application comes from REVERB_APP_*, allowed from the host of APP_URL; none without REVERB_APP_ID', () => {
         const read = (values: Record<string, string>) => frameworkConfig(createEnv(values)).config.reverb
@@ -689,6 +1105,8 @@ describe('the settings and the command', () => {
         assert.equal(only.pingInterval.total('seconds'), 120)
         assert.equal(only.activityTimeout.total('seconds'), 30)
         assert.equal(only.maxMessageSize, 10_000)
+        assert.equal(only.acceptClientEventsFrom, 'members')
+        assert.equal(read({ REVERB_APP_ID: 'id', REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM: 'none' }).apps[0]!.acceptClientEventsFrom, 'none')
         assert.equal(read({ REVERB_APP_ID: 'id', REVERB_APP_ALLOWED_ORIGINS: '*' }).apps[0]!.allowedOrigins[0], '*')
     })
 
@@ -763,6 +1181,17 @@ describe('the settings and the command', () => {
         assert.equal(
             describeActivity({ kind: 'published', app: 'a', event: 'OrderShipped', channel: 'news', recipients: 1 }),
             'Event "OrderShipped" sent on news to 1 connection.',
+        )
+        assert.equal(
+            describeActivity({
+                kind: 'whispered',
+                app: 'a',
+                socket: '1.2',
+                event: 'client-typing',
+                channel: 'presence-chat',
+                recipients: 2,
+            }),
+            'Client event "client-typing" from 1.2 sent on presence-chat to 2 connections.',
         )
         assert.equal(
             describeActivity({

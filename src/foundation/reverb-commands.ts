@@ -27,6 +27,8 @@ export function describeActivity(activity: ReverbActivity): string {
             return `Error sent to ${activity.socket}: ${activity.error.message} (${activity.error.code}).`
         case 'published':
             return `Event "${activity.event}" sent on ${activity.channel} to ${activity.recipients} ${activity.recipients === 1 ? 'connection' : 'connections'}.`
+        case 'whispered':
+            return `Client event "${activity.event}" from ${activity.socket} sent on ${activity.channel} to ${activity.recipients} ${activity.recipients === 1 ? 'connection' : 'connections'}.`
     }
 }
 
