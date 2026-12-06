@@ -1,0 +1,360 @@
+// The WebSocket server: a Pusher-protocol server that Laravel Echo and pusher-js connect to, and that applications
+// publish to through the signed HTTP API. It keeps its connections and channels in memory, in one process.
+//
+// Browsers connect to `/app/{key}`; the HTTP API answers under `/apps/{id}`; `/up` says the server is running. Each
+// route sits under REVERB_SERVER_PATH when one is set.
+import { randomInt } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { Duplex } from 'node:stream'
+import type { ReverbAppConfig, ReverbConfig } from '../config/index.ts'
+import { MimarError } from '../errors/index.ts'
+import type { Frozen } from '../support/index.ts'
+import { answerApi } from './api.ts'
+import { Connection, type ReverbActivity, ReverbApp } from './app.ts'
+import { channelKind, errorFrame, frame, maxChannelName, type PusherError, parseMessage, pusherErrors } from './protocol.ts'
+import type { WsModule, WsServer, WsSocket } from './ws.ts'
+
+/** Thrown when the server's settings cannot work, before it starts. */
+export class ReverbConfigError extends MimarError {
+    constructor(message: string) {
+        super('E_REVERB_CONFIG', message)
+    }
+}
+
+export interface ReverbServerOptions {
+    readonly config: Frozen<ReverbConfig>
+    /** The `ws` package. */
+    readonly ws: WsModule
+    /** Called for each connection, subscription, message and event: what `reverb:start --debug` prints. */
+    readonly activity?: (activity: ReverbActivity) => void
+    /** Milliseconds since the epoch. */
+    readonly now?: () => number
+}
+
+/** What is wrong with the applications in the settings, so the server cannot start. */
+export function reverbProblems(apps: readonly Frozen<ReverbAppConfig>[]): string[] {
+    if (apps.length === 0) {
+        return ['The WebSocket server has no application to serve. Set REVERB_APP_ID, REVERB_APP_KEY and REVERB_APP_SECRET.']
+    }
+    const problems: string[] = []
+    apps.forEach((app, index) => {
+        const which = apps.length === 1 ? 'The application' : `Application ${index + 1} (id "${app.id}")`
+        const missing = (
+            [
+                ['REVERB_APP_ID', app.id],
+                ['REVERB_APP_KEY', app.key],
+                ['REVERB_APP_SECRET', app.secret],
+            ] as const
+        )
+            .filter(([, value]) => typeof value !== 'string' || value === '')
+            .map(([name]) => name)
+        if (missing.length > 0) problems.push(`${which} has no ${missing.join(', ')}.`)
+        if (apps.findIndex((other) => other.id === app.id) !== index) problems.push(`Two applications have the id "${app.id}".`)
+        if (apps.findIndex((other) => other.key === app.key) !== index) problems.push(`Two applications have the key "${app.key}".`)
+        if (app.maxMessageSize < 1)
+            problems.push(`${which} has REVERB_APP_MAX_MESSAGE_SIZE ${app.maxMessageSize}; it takes at least 1 byte.`)
+    })
+    return problems
+}
+
+/** A path segment, unescaped; null when its escapes are malformed. */
+function decoded(segment: string): string | null {
+    try {
+        return decodeURIComponent(segment)
+    } catch {
+        return null
+    }
+}
+
+/** The path of a URL, and its query. */
+function split(url: string): { path: string; query: URLSearchParams } {
+    const at = url.indexOf('?')
+    return at === -1
+        ? { path: url, query: new URLSearchParams() }
+        : { path: url.slice(0, at), query: new URLSearchParams(url.slice(at + 1)) }
+}
+
+/** Whether a connection from `origin` may connect: `*` matches any part of a host. */
+export function originAllowed(allowed: readonly string[], origin: string | null): boolean {
+    if (allowed.includes('*')) return true
+    if (origin === null || origin === '') return false
+    let host: string
+    try {
+        host = new URL(origin).hostname.toLowerCase()
+    } catch {
+        return false
+    }
+    if (host === '') return false
+    return allowed.some((pattern) => {
+        const source = pattern
+            .toLowerCase()
+            .split('*')
+            .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .join('.*')
+        return new RegExp(`^${source}$`).test(host)
+    })
+}
+
+export class ReverbServer {
+    readonly #apps: ReverbApp[]
+    readonly #config: Frozen<ReverbConfig>
+    readonly #prefix: string
+    readonly #wss: WsServer
+    readonly #now: () => number
+    readonly #activity: (activity: ReverbActivity) => void
+    #http: Server | null = null
+    #sweep: ReturnType<typeof setInterval> | null = null
+    #sequence = 0
+    /** Every open socket, refused ones included, so closing the server can wait for them. */
+    readonly #sockets = new Set<WsSocket>()
+
+    constructor(options: ReverbServerOptions) {
+        const problems = reverbProblems(options.config.apps)
+        if (problems.length > 0) throw new ReverbConfigError(problems.join('\n'))
+        this.#config = options.config
+        this.#now = options.now ?? (() => Temporal.Now.instant().epochMilliseconds)
+        this.#activity = options.activity ?? (() => {})
+        this.#apps = options.config.apps.map((app) => new ReverbApp(app, this.#activity))
+        const trimmed = options.config.server.path.replace(/^\/+|\/+$/g, '')
+        this.#prefix = trimmed === '' ? '' : `/${trimmed}`
+        // Each application checks its own message size; the socket refuses anything larger than the largest.
+        const maxPayload = Math.max(...options.config.apps.map((app) => app.maxMessageSize))
+        this.#wss = new options.ws.WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false, clientTracking: false })
+    }
+
+    /** The address it listens on, once listening. */
+    get address(): AddressInfo | null {
+        const address = this.#http?.address()
+        return typeof address === 'object' && address !== null ? address : null
+    }
+
+    /** Starts listening, on the configured host and port unless others are given. Resolves once it listens. */
+    async listen(port: number = this.#config.server.port, host: string = this.#config.server.host): Promise<AddressInfo> {
+        if (this.#http !== null) throw new ReverbConfigError('The WebSocket server is already listening.')
+        const http = createServer((request, response) => void this.#request(request, response))
+        http.on('upgrade', (request: IncomingMessage, socket: Duplex, head: Buffer) => this.#upgrade(request, socket, head))
+        http.on('clientError', (_error, socket) => socket.destroy())
+        this.#http = http
+        await new Promise<void>((resolve, reject) => {
+            http.once('error', reject)
+            http.listen(port, host, () => {
+                http.off('error', reject)
+                resolve()
+            })
+        })
+        const interval = Math.min(...this.#apps.map((app) => app.config.pingInterval.total('milliseconds')))
+        this.#sweep = setInterval(() => this.#ping(), Math.max(10, Math.floor(interval / 4)))
+        this.#sweep.unref()
+        return this.address!
+    }
+
+    /** How many connections are open, across the applications. */
+    get connections(): number {
+        return this.#apps.reduce((total, app) => total + app.connections.size, 0)
+    }
+
+    /**
+     * Stops: tells every connection to reconnect (4200) and closes it, stops listening, and waits up to `grace` ms for
+     * the browsers to answer the close before cutting the rest off.
+     */
+    async close(grace = 3000): Promise<void> {
+        if (this.#sweep !== null) clearInterval(this.#sweep)
+        this.#sweep = null
+        for (const app of this.#apps) {
+            for (const connection of [...app.connections.values()]) {
+                connection.close(pusherErrors.shuttingDown)
+                app.disconnect(connection)
+            }
+        }
+        this.#wss.close()
+        const http = this.#http
+        this.#http = null
+        if (http !== null) {
+            await new Promise<void>((resolve) => {
+                http.close(() => resolve())
+                http.closeAllConnections()
+            })
+        }
+        const deadline = performance.now() + grace
+        while (this.#sockets.size > 0 && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10))
+        for (const socket of this.#sockets) socket.terminate()
+        this.#sockets.clear()
+    }
+
+    /** The path after the server's prefix, or null when the path is not under it. */
+    #route(path: string): string | null {
+        if (this.#prefix === '') return path
+        if (path === this.#prefix) return '/'
+        return path.startsWith(`${this.#prefix}/`) ? path.slice(this.#prefix.length) : null
+    }
+
+    async #request(request: IncomingMessage, response: ServerResponse): Promise<void> {
+        const { path: fullPath, query } = split(request.url ?? '/')
+        const path = this.#route(fullPath)
+        try {
+            if (path === '/up' && (request.method === 'GET' || request.method === 'HEAD')) {
+                response.writeHead(200, { 'content-type': 'application/json' })
+                response.end(JSON.stringify({ health: 'OK' }))
+                return
+            }
+            if (path !== null && /^\/app\/[^/]+$/.test(path)) {
+                response.writeHead(426, { 'content-type': 'text/plain; charset=utf-8', upgrade: 'websocket' })
+                response.end('This address takes WebSocket connections.')
+                return
+            }
+            const context = {
+                apps: this.#apps,
+                maxRequestSize: this.#config.server.maxRequestSize,
+                now: () => Math.floor(this.#now() / 1000),
+            }
+            if (path !== null && (await answerApi(context, request, response, path, fullPath, query))) return
+            response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+            response.end('Not found.')
+        } catch {
+            if (!response.headersSent) response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' })
+            response.end('The server could not answer the request.')
+        }
+    }
+
+    #upgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+        // A browser that goes away mid-handshake is no error of the server's.
+        socket.on('error', () => socket.destroy())
+        const { path: fullPath } = split(request.url ?? '/')
+        const path = this.#route(fullPath)
+        const match = path === null ? null : /^\/app\/([^/]+)$/.exec(path)
+        if (match === null || request.method !== 'GET') {
+            socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+            return
+        }
+        const key = decoded(match[1]!)
+        const origin = typeof request.headers.origin === 'string' ? request.headers.origin : null
+        this.#wss.handleUpgrade(request, socket, head, (ws) => {
+            this.#sockets.add(ws)
+            ws.on('close', () => this.#sockets.delete(ws))
+            ws.on('error', () => ws.terminate())
+            this.#open(ws, key ?? '', origin)
+        })
+    }
+
+    #refuse(ws: WsSocket, app: string | null, origin: string | null, error: PusherError): void {
+        ws.send(errorFrame(error))
+        ws.close(error.code, error.message)
+        this.#activity({ kind: 'refused', app, origin, error })
+    }
+
+    #open(ws: WsSocket, key: string, origin: string | null): void {
+        const app = this.#apps.find((candidate) => candidate.config.key === key)
+        const refusal =
+            app === undefined
+                ? pusherErrors.unknownApp
+                : !originAllowed(app.config.allowedOrigins, origin)
+                  ? pusherErrors.originNotAllowed
+                  : app.hasRoom()
+                    ? null
+                    : pusherErrors.overQuota
+        if (app === undefined || refusal !== null) {
+            this.#refuse(ws, app?.id ?? null, origin, refusal ?? pusherErrors.unknownApp)
+            return
+        }
+
+        const socketId = `${randomInt(1, 1_000_000_000)}.${++this.#sequence}`
+        const connection = new Connection(app, socketId, ws, this.#now())
+        app.connections.set(socketId, connection)
+        ws.on('message', (data, isBinary) => this.#message(connection, data, isBinary))
+        ws.on('ping', () => {
+            connection.controlFrames = true
+            connection.touch(this.#now())
+        })
+        ws.on('pong', () => connection.touch(this.#now()))
+        ws.on('close', () => app.disconnect(connection))
+        ws.on('error', () => app.disconnect(connection))
+        const activityTimeout = Math.max(1, Math.round(app.config.activityTimeout.total('seconds')))
+        connection.send(frame('pusher:connection_established', { socket_id: socketId, activity_timeout: activityTimeout }))
+        this.#activity({ kind: 'connected', app: app.id, socket: socketId, origin })
+    }
+
+    #message(connection: Connection, data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean): void {
+        const now = this.#now()
+        connection.touch(now)
+        const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer)
+        const { app } = connection
+        if (bytes.length > app.config.maxMessageSize) {
+            connection.socket.close(1009, 'Message too big')
+            return
+        }
+        const text = bytes.toString('utf8')
+        this.#activity({ kind: 'received', app: app.id, socket: connection.socketId, message: text })
+        if (!connection.allows(now)) {
+            this.#fail(connection, pusherErrors.rateLimited)
+            if (app.config.rateLimiting.terminate) connection.close()
+            return
+        }
+        const message = isBinary ? ({ kind: 'invalid' } as const) : parseMessage(text)
+        switch (message.kind) {
+            case 'ping':
+                connection.send(frame('pusher:pong'))
+                return
+            case 'pong':
+            case 'ignored':
+                return
+            case 'invalid':
+                this.#fail(connection, pusherErrors.invalidMessage)
+                return
+            case 'subscribe':
+                this.#subscribe(connection, message.channel)
+                return
+            case 'unsubscribe':
+                app.unsubscribe(connection, message.channel)
+                return
+            case 'client':
+                this.#fail(connection, channelKind(message.channel) === 'public' ? pusherErrors.clientEvents : pusherErrors.unauthorized)
+                return
+        }
+    }
+
+    #fail(connection: Connection, error: PusherError): void {
+        connection.error(error)
+        this.#activity({ kind: 'error', app: connection.app.id, socket: connection.socketId, error })
+    }
+
+    #subscribe(connection: Connection, name: string): void {
+        if (name === '' || name.length > maxChannelName) {
+            const reason = name === '' ? 'Channel name is empty' : 'Channel name is too long'
+            connection.send(frame('pusher:subscription_error', { type: 'InvalidChannelName', error: reason, status: 4300 }, name))
+            return
+        }
+        if (channelKind(name) !== 'public') {
+            connection.send(
+                frame(
+                    'pusher:subscription_error',
+                    { type: 'AuthError', error: 'This server serves public channels only', status: 4300 },
+                    name,
+                ),
+            )
+            return
+        }
+        connection.app.subscribe(connection, name)
+        connection.send(frame('pusher_internal:subscription_succeeded', {}, name))
+    }
+
+    /** Pings each connection silent for its ping interval, and closes one that stayed silent as long again. */
+    #ping(): void {
+        const now = this.#now()
+        for (const app of this.#apps) {
+            const interval = app.config.pingInterval.total('milliseconds')
+            for (const connection of [...app.connections.values()]) {
+                if (now - connection.lastActive < interval) continue
+                if (connection.pinged) {
+                    connection.close(pusherErrors.pongNotReceived)
+                    app.disconnect(connection)
+                    continue
+                }
+                connection.pinged = true
+                connection.lastActive = now
+                if (connection.controlFrames) connection.socket.ping()
+                else connection.send(frame('pusher:ping'))
+            }
+        }
+    }
+}

@@ -234,7 +234,8 @@
         "nodemailer": "^10.0.0",
         "pg": "^8.23.0",
         "redis": "^6.4.0",
-        "vite": "^8.0.0"
+        "vite": "^8.0.0",
+        "ws": "^8.18.0"
     },
     "peerDependenciesMeta": {
         "kysely": {
@@ -254,6 +255,9 @@
         },
         "vite": {
             "optional": true
+        },
+        "ws": {
+            "optional": true
         }
     },
     "devDependencies": {
@@ -261,6 +265,7 @@
         "@changesets/cli": "^3.1.0",
         "@inertiajs/react": "3.11.0",
         "@types/node": "^26.6.11",
+        "@types/ws": "^8.18.2",
         "@vitejs/plugin-react": "6.3.1",
         "autocannon": "9.0.0",
         "better-sqlite3": "^13.2.0",
@@ -275,6 +280,7 @@
         "react-dom": "19.3.1",
         "redis": "^6.4.0",
         "typescript": "^7.0.2",
-        "vite": "8.4.1"
+        "vite": "8.4.1",
+        "ws": "^8.23.1"
     }
 }
