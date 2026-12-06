@@ -5,7 +5,7 @@
             "layer": 0
         },
         "str": {
-            "layer": 0,
+            "layer": 1,
             "subpath": "./str"
         },
         "time": {
@@ -203,8 +203,13 @@
         },
         {
             "from": "str",
-            "to": "support",
-            "why": "support holds the shared types, the duration and size grammars and the text helpers"
+            "to": "scope",
+            "why": "str.random(), str.uuid() and str.ulid() refuse to run in a workflow's replayed code outside a step"
+        },
+        {
+            "from": "config",
+            "to": "str",
+            "why": "the session cookie and the cache and queue prefixes default to the application's name as a slug"
         },
         {
             "from": "config",

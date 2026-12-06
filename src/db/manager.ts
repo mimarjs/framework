@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import { isAbsolute, join } from 'node:path'
 import type { DatabaseConfig, DatabaseConnectionConfig } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
-import { currentScope, report, scopeSlot } from '../scope/index.ts'
+import { currentScope, refuseOutsideStep, report, scopeSlot } from '../scope/index.ts'
 import type {
     Connection,
     Driver,
@@ -306,6 +306,7 @@ export class DatabaseConnection {
 
     /** Runs one statement: in the current transaction if there is one, else on a pooled connection. */
     async run(query: Sql | CompiledSql, helper = 'db.execute()'): Promise<QueryResult> {
+        refuseOutsideStep('ran a database query')
         const { sql, bindings } = this.compile(query, helper)
         const transaction = this.#transaction()
         const held = transaction !== undefined && transaction === this.#held
@@ -333,6 +334,7 @@ export class DatabaseConnection {
 
     /** Streams the rows of a query. Inside a transaction the rows are read in one go (the connection is shared). */
     async *cursor(query: Sql | CompiledSql): AsyncIterable<Row> {
+        refuseOutsideStep('ran a database query')
         const { sql, bindings } = this.compile(query, 'db.cursor()')
         if (this.#transaction() !== undefined) {
             yield* (await this.run({ sql, bindings }, 'db.cursor()')).rows
@@ -440,6 +442,7 @@ export class DatabaseConnection {
      * on this connection it is a savepoint.
      */
     async transaction<T>(work: () => T | Promise<T>, options: TransactionOptions = {}): Promise<T> {
+        refuseOutsideStep('opened a database transaction')
         const parent = this.#transaction()
         if (parent !== undefined && parent === this.#held) {
             // Under a test's held transaction the application's outermost transaction is a savepoint: its after-commit

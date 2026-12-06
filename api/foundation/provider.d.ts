@@ -13,6 +13,7 @@ import type { Routing } from '../routing/index.ts';
 import type { SessionStoreFactory } from '../session/index.ts';
 import type { DiskDriverFactory } from '../storage/index.ts';
 import type { HeadData } from '../view/index.ts';
+import type { WorkflowStoreFactory } from '../workflow/index.ts';
 import type { Draft, Frozen, Key } from '../support/index.ts';
 import type { Exceptions } from './exceptions.ts';
 declare const providerBrand: unique symbol;
@@ -51,6 +52,8 @@ export interface Registrar {
     notification(): Drivers<NotificationChannelFactory>;
     /** Feature stores by name: `app.feature().extend('redis', (context) => new RedisFeatureStore(…))`. */
     feature(): Drivers<FeatureStoreFactory>;
+    /** Workflow stores by name: `app.workflow().extend('dynamo', (context) => new DynamoWorkflowStore(…))`. */
+    workflow(): Drivers<WorkflowStoreFactory>;
     /** Broadcast drivers by name: `app.broadcast().extend('ably', (context) => new AblyBroadcastDriver(…))`. */
     broadcast(): Drivers<BroadcastDriverFactory>;
     /** Cache stores by name: `app.cache().extend('dynamo', (context) => new DynamoCacheStore(…))`. */

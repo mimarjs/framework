@@ -10,7 +10,7 @@ import type { Encrypter } from '../crypt/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { MimarError } from '../errors/index.ts'
 import type { RedisClient } from '../redis/index.ts'
-import { type ContextKey, contextKeyNamed, currentScope, type ScopeApplication } from '../scope/index.ts'
+import { type ContextKey, contextKeyNamed, currentScope, refuseOutsideStep, type ScopeApplication } from '../scope/index.ts'
 import type { Clock, Frozen, JsonValue } from '../support/index.ts'
 import { Batch, type BatchOptions, type BatchSpec, BatchStore, type ChainSpec, PendingBatch, PendingChain } from './batches.ts'
 import { DatabaseQueueDriver } from './database.ts'
@@ -235,6 +235,7 @@ export class QueueManager extends JobDispatcher {
     }
 
     prepare(job: AnyJob, payload: unknown, helper: string): (options: DispatchOptions) => Promise<string | null> {
+        refuseOutsideStep(`dispatched the job "${job.name}"`)
         this.#registered(job)
         checkPayload(job.name, payload)
         // The context is the dispatcher's at the moment of the call.
@@ -304,6 +305,7 @@ export class QueueManager extends JobDispatcher {
     }
 
     async #dispatchChain(spec: ChainSpec): Promise<string | null> {
+        refuseOutsideStep('dispatched a chain of jobs')
         for (const call of [...spec.jobs, ...(spec.catchJob === null ? [] : [spec.catchJob])]) this.#registered(call.job)
         const first = spec.jobs[0]!
         const where = this.#where(first.job, spec)
@@ -325,6 +327,7 @@ export class QueueManager extends JobDispatcher {
     }
 
     async #dispatchBatch(spec: BatchSpec): Promise<Batch> {
+        refuseOutsideStep('dispatched a batch of jobs')
         const callbacks = [spec.thenJob, spec.catchJob, spec.finallyJob].filter((call) => call !== null)
         for (const call of [...spec.jobs, ...callbacks]) this.#registered(call.job)
         const id = randomUUID()
@@ -372,6 +375,7 @@ export class QueueManager extends JobDispatcher {
 
     /** Queues several jobs at once, with one push per queue where the driver allows it. Gives their ids, as dispatch does. */
     async bulk(jobs: readonly AnyJobCall[]): Promise<(string | null)[]> {
+        refuseOutsideStep('dispatched jobs with queue.bulk()')
         const prepared = jobs.map((call) => {
             this.#registered(call.job)
             return { call, envelope: this.#envelope(call.job, call.payload) }
@@ -540,6 +544,7 @@ export class QueueManager extends JobDispatcher {
     }
 
     async runNow(job: AnyJob, payload: unknown): Promise<void> {
+        refuseOutsideStep(`ran the job "${job.name}"`)
         if (this.#jobs.get(job.name) !== job) throw new UnregisteredJobError(job.name)
         checkPayload(job.name, payload)
         await this.#runSync(job, this.#envelope(job, payload), 'sync', job.queue ?? 'default')

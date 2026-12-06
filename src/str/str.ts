@@ -1,5 +1,6 @@
 // String helpers. There is deliberately no pluralizer: nothing in the framework derives a name by pluralizing.
 import { getRandomValues, randomBytes } from 'node:crypto'
+import { refuseOutsideStep } from '../scope/index.ts'
 
 function words(text: string): string[] {
     return text
@@ -62,6 +63,7 @@ export function mask(text: string, character: string, start: number, length?: nu
 
 /** A random string of URL-safe characters (`A–Z a–z 0–9 - _`), from the system's secure random source. */
 export function random(length = 32): string {
+    refuseOutsideStep('made a random string with random()', 'random')
     return randomBytes(Math.ceil((length * 3) / 4) + 2)
         .toString('base64url')
         .slice(0, length)
@@ -69,6 +71,7 @@ export function random(length = 32): string {
 
 /** A version 7 UUID: time-ordered, so rows inserted later sort later. */
 export function uuid(timestamp: number = Number(Temporal.Now.instant().epochMilliseconds)): string {
+    refuseOutsideStep('made a UUID with uuid()', 'random')
     const bytes = getRandomValues(new Uint8Array(16))
     const time = BigInt(timestamp)
     for (let index = 0; index < 6; index++) bytes[index] = Number((time >> BigInt(8 * (5 - index))) & 0xffn)
@@ -82,6 +85,7 @@ const crockford = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 
 /** A ULID: 26 characters, time-ordered, case-insensitive. */
 export function ulid(timestamp: number = Number(Temporal.Now.instant().epochMilliseconds)): string {
+    refuseOutsideStep('made a ULID with ulid()', 'random')
     let time = ''
     let rest = timestamp
     for (let index = 0; index < 10; index++) {

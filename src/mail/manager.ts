@@ -7,7 +7,7 @@ import diagnostics from 'node:diagnostics_channel'
 import type { MailConfig, MailerConfig } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { type AnyJob, defineJob } from '../queue/index.ts'
-import { currentApplication } from '../scope/index.ts'
+import { currentApplication, refuseOutsideStep } from '../scope/index.ts'
 import { type Clock, type DurationInput, type Frozen, formatList } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { checkAddress, checkRecipients, type MailAddress, type Recipients } from './address.ts'
@@ -275,6 +275,7 @@ export class MailManager {
 
     /** Builds and sends one message. Addresses are checked before anything else happens. */
     async send<D>(mailer: string | null, envelope: MailEnvelope, mailable: Mailable<D>): Promise<SentMessage> {
+        refuseOutsideStep('sent mail')
         const name = mailer ?? this.config.mailer
         const message = await this.#build(envelope, mailable)
         if (this.#fake !== null) {
@@ -306,6 +307,7 @@ export class MailManager {
         mailable: Mailable<D>,
         delay: DurationInput | Temporal.Instant | null,
     ): Promise<string | null> {
+        refuseOutsideStep('queued mail')
         if (!isMailable(mailable)) {
             throw new MimarError('E_NOT_A_MAILABLE', 'Mail takes a mailable with its data: OrderShipped.with({ orderId }).')
         }

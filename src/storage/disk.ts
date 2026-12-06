@@ -5,6 +5,7 @@ import { createReadStream } from 'node:fs'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { HttpResponse, requestSlot, signUrl, UploadedFile } from '../http/index.ts'
+import { refuseOutsideStep } from '../scope/index.ts'
 import type { DurationInput, Frozen } from '../support/index.ts'
 import type { Clock } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
@@ -101,6 +102,7 @@ export class Disk {
     }
 
     #trace<T>(operation: string, path: string, work: () => Promise<T>): Promise<T> {
+        refuseOutsideStep(`used the disk "${this.name}"`)
         if (!storageOperationChannel.hasSubscribers) return work()
         return storageOperationChannel.tracePromise(work, { disk: this.name, operation, path })
     }

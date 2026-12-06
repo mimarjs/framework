@@ -72,6 +72,7 @@ import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { humanize, milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
+import { advanceJob, isWorkflow, WorkflowManager, WorkflowStarter, type WorkflowStoreFactory } from '../workflow/index.ts'
 import { Inertia, inertiaOptionsOf } from '../inertia/index.ts'
 import { Vite } from '../vite/index.ts'
 import { builtInCommands } from './commands.ts'
@@ -204,6 +205,7 @@ export class Application implements ScopeApplication, Services {
     readonly #notificationChannels = new Map<string, NotificationChannelFactory>()
     readonly #cacheStores = new Map<string, CacheStoreFactory>()
     readonly #featureStores = new Map<string, FeatureStoreFactory>()
+    readonly #workflowStores = new Map<string, WorkflowStoreFactory>()
     readonly #broadcastDrivers = new Map<string, BroadcastDriverFactory>()
     readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
@@ -712,6 +714,24 @@ export class Application implements ScopeApplication, Services {
         )
         container.singleton(JobDispatcher, (app) => app.resolve(QueueManager), { internal: true })
         container.singleton(
+            WorkflowManager,
+            (app) =>
+                new WorkflowManager({
+                    config: config.workflow,
+                    app: this,
+                    clock: this.#clock,
+                    drivers: this.#workflowStores,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
+                    encrypter: () => app.resolve(Encrypter),
+                    queue: () => app.resolve(QueueManager),
+                }),
+            { internal: true },
+        )
+        container.singleton(WorkflowStarter, (app) => app.resolve(WorkflowManager), { internal: true })
+        container.singleton(
             EventManager,
             (app) =>
                 new EventManager({
@@ -1033,6 +1053,12 @@ export class Application implements ScopeApplication, Services {
                 `Two jobs are named "${broadcastJob.name}":\n  mimarjs/broadcast\n  ${jobSources.get(broadcastJob.name)}`,
             )
         }
+        // The job every workflow advance goes through; not a discovery, so not listed with them.
+        if (this.resolve(QueueManager).register(advanceJob) !== null) {
+            problem('E_DUPLICATE_JOB', `Two jobs are named "${advanceJob.name}":\n  mimarjs/workflow\n  ${jobSources.get(advanceJob.name)}`)
+        }
+        // Workflows: their names are what runs are stored under, so two workflows cannot share one.
+        const workflowSources = new Map<string, string>()
         for (const { value, source } of discovered) {
             if (isCommand(value)) {
                 const earlier = commandSources.get(value.name)
@@ -1061,6 +1087,16 @@ export class Application implements ScopeApplication, Services {
                 this.#discovered.push(`tick ${value.name} (${source})`)
             } else if (isJob(value)) {
                 registerJob(value, source)
+            } else if (isWorkflow(value)) {
+                if (this.resolve(WorkflowManager).register(value) !== null) {
+                    problem(
+                        'E_DUPLICATE_WORKFLOW',
+                        `Two workflows are named "${value.name}":\n  ${workflowSources.get(value.name)}\n  ${source}`,
+                    )
+                } else if (!workflowSources.has(value.name)) {
+                    workflowSources.set(value.name, source)
+                    this.#discovered.push(`workflow ${value.name} (${source})`)
+                }
             } else if (isEvent(value) && value.model === null) {
                 const duplicate = this.resolve(EventManager).registerEvent(value, source)
                 if (duplicate !== null) problem('E_DUPLICATE_EVENT', duplicate)
@@ -1242,6 +1278,19 @@ export class Application implements ScopeApplication, Services {
                 `FEATURE_STORE is "${config.feature.store}", which is not a feature store. Use ${FeatureManager.builtInStores.join(' or ')}, or register one with app.feature().extend().`,
             )
         }
+        if (!WorkflowManager.knows(config.workflow.store, this.#workflowStores)) {
+            problem(
+                'E_UNKNOWN_DRIVER',
+                `WORKFLOW_STORE is "${config.workflow.store}", which is not a workflow store. Use ${WorkflowManager.builtInStores.join(' or ')}, or register one with app.workflow().extend().`,
+            )
+        }
+        const workflowConnection = config.workflow.connection
+        if (workflowConnection !== null && !this.resolve(DatabaseManager).names().includes(workflowConnection)) {
+            problem(
+                'E_DATABASE_CONFIG',
+                `DB_WORKFLOW_CONNECTION is "${workflowConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
+            )
+        }
         const featureConnection = config.feature.connection
         if (featureConnection !== null && !this.resolve(DatabaseManager).names().includes(featureConnection)) {
             problem(
@@ -1323,6 +1372,7 @@ export class Application implements ScopeApplication, Services {
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
             notification: () => ({ extend: (name, factory) => void this.#notificationChannels.set(name, factory) }),
             feature: () => ({ extend: (name, factory) => void this.#featureStores.set(name, factory) }),
+            workflow: () => ({ extend: (name, factory) => void this.#workflowStores.set(name, factory) }),
             broadcast: () => ({ extend: (name, factory) => void this.#broadcastDrivers.set(name, factory) }),
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
             storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
@@ -1404,6 +1454,8 @@ export class Application implements ScopeApplication, Services {
         for (const job of this.resolve(QueueManager).jobs()) {
             const connection = config.connections[job.connection ?? config.default]
             if (connection === undefined || connection.driver === 'sync' || connection.driver === 'null') continue
+            // A workflow advance holds its run's lease while it runs, so a second delivery finds it taken and stops.
+            if (job.name === advanceJob.name) continue
             if (job.timeout + grace < retryAfter) continue
             problems.push({
                 code: 'E_QUEUE_RETRY_AFTER',

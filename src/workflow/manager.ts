@@ -1,0 +1,516 @@
+// The workflow manager: the application's workflows, the store their runs are kept in, starting runs, and the advance,
+// the queued job (`workflow:advance`) that moves a run on.
+//
+// An advance claims the run's lease, restores the context the run started with, drives the handler against the run's
+// journal, and releases the lease with how the drive ended: waiting (with the next advance queued for its wake time),
+// completed or failed. In `local` and `testing` the handler is then driven once more against the journal, running
+// nothing, and a different sequence of `run.*` calls fails the run: code outside steps that is not deterministic.
+import diagnostics from 'node:diagnostics_channel'
+import type { WorkflowConfig } from '../config/index.ts'
+import type { Encrypter } from '../crypt/index.ts'
+import type { DatabaseConnection } from '../db/index.ts'
+import { MimarError } from '../errors/index.ts'
+import { defineJob, type JobContext, type QueueManager } from '../queue/index.ts'
+import {
+    type ContextKey,
+    contextKeyNamed,
+    currentApplication,
+    currentScope,
+    openScope,
+    refuseOutsideStep,
+    type ScopeApplication,
+} from '../scope/index.ts'
+import { ulid } from '../str/index.ts'
+import { type Clock, decodePlainData, encodePlainData, type Frozen, type JsonValue, NotPlainDataError } from '../support/index.ts'
+import { milliseconds } from '../time/index.ts'
+import { DatabaseWorkflowStore } from './database.ts'
+import {
+    InvalidWorkflowError,
+    UnknownWorkflowStoreError,
+    UnregisteredWorkflowError,
+    WorkflowInputError,
+    WorkflowReplayError,
+} from './errors.ts'
+import { checkAttributes, type DriveResult, type Driven, drive, entryKey, errorText } from './run.ts'
+import {
+    type Entry,
+    type EntryStatus,
+    MemoryWorkflowStore,
+    type NewRun,
+    type Outcome,
+    type RunAttributes,
+    type RunRecord,
+    type RunStatus,
+    type WorkflowStore,
+    type WorkflowStoreFactory,
+} from './store.ts'
+import { type AnyWorkflow, type StartOptions, type Started, WorkflowStarter } from './workflow.ts'
+
+/** How long an advance holds a run: renewed every third of it while the advance runs. */
+const leaseMilliseconds = 60_000
+
+/** How an advance ended, and the error of a run that failed. */
+interface Advanced {
+    readonly outcome: NonNullable<WorkflowAdvanceEvent['outcome']>
+    readonly error: unknown
+}
+
+/** What `mimar:workflow.advance` publishes for each advance. */
+export interface WorkflowAdvanceEvent {
+    readonly run: string
+    readonly workflow: string
+    /** How the advance ended, set before the trace ends. `lost`: its lease ran out or the run was cancelled meanwhile. */
+    outcome?: 'waiting' | 'completed' | 'failed' | 'lost'
+}
+
+/** Traces every advance of a run: subscribe with `diagnostics.tracingChannel('mimar:workflow.advance')`. */
+export const workflowAdvanceChannel = diagnostics.tracingChannel<WorkflowAdvanceEvent>('mimar:workflow.advance')
+
+/** The payload of an advance: the run, and the time it was queued for (epoch milliseconds), or null for at once. */
+export interface AdvancePayload {
+    readonly run: string
+    readonly at?: number | null
+}
+
+/** A run an advance holds. */
+interface Claimed {
+    readonly workflow: AnyWorkflow
+    readonly run: RunRecord
+    readonly entries: readonly Entry[]
+    readonly lease: string
+    readonly store: WorkflowStore
+    readonly signal: AbortSignal
+    /** The time this advance was queued for, or null. */
+    readonly wokeFor: Temporal.Instant | null
+}
+
+/** The job that advances a run once. Queued by `start`, and by each advance for the run's next wake time. */
+export const advanceJob = defineJob({
+    name: 'workflow:advance',
+    tries: 10,
+    backoff: ['1 second', '10 seconds', '1 minute'],
+    // An advance runs steps one after another, each within its own timeout; the lease keeps other advances out.
+    timeout: '1 hour',
+    async handle(payload: AdvancePayload, job: JobContext) {
+        const wokeFor = typeof payload.at === 'number' ? Temporal.Instant.fromEpochMilliseconds(payload.at) : null
+        await currentApplication('the workflow advance').resolve(WorkflowManager).advance(payload.run, job, wokeFor)
+    },
+})
+
+/** A step of a run, as `workflow.find()` gives it. */
+export interface StepRecord {
+    readonly name: string
+    readonly status: EntryStatus
+    readonly tries: number
+    readonly output: unknown
+    readonly error: string | null
+    /** When a step that failed is tried again. */
+    readonly wakeAt: Temporal.Instant | null
+    readonly startedAt: Temporal.Instant
+    readonly finishedAt: Temporal.Instant | null
+}
+
+/** A run, as `workflow.find()` gives it. */
+export interface RunInfo {
+    readonly id: string
+    readonly name: string
+    readonly status: RunStatus
+    readonly input: unknown
+    readonly output: unknown
+    readonly error: string | null
+    readonly attributes: RunAttributes
+    readonly attempt: number
+    /** When the run next has something to do. */
+    readonly wakeAt: Temporal.Instant | null
+    readonly startedAt: Temporal.Instant
+    readonly finishedAt: Temporal.Instant | null
+    readonly steps: readonly StepRecord[]
+}
+
+export interface WorkflowManagerOptions {
+    readonly config: Frozen<WorkflowConfig>
+    readonly app: ScopeApplication
+    readonly clock: Clock
+    /** Stores registered with `app.workflow().extend()`, by name. */
+    readonly drivers?: ReadonlyMap<string, WorkflowStoreFactory>
+    /** The `database` store's connection by name, or the default connection for null. */
+    readonly database?: (name: string | null) => DatabaseConnection
+    /** Encrypts the hidden context values a run keeps. */
+    readonly encrypter: () => Encrypter
+    readonly queue: () => QueueManager
+}
+
+/** The application's workflows and the store of their runs. */
+export class WorkflowManager extends WorkflowStarter {
+    static readonly builtInStores: readonly string[] = ['database', 'memory']
+
+    readonly config: Frozen<WorkflowConfig>
+    readonly #options: WorkflowManagerOptions
+    readonly #drivers: ReadonlyMap<string, WorkflowStoreFactory>
+    readonly #stores = new Map<string, WorkflowStore>()
+    readonly #workflows = new Map<string, AnyWorkflow>()
+
+    constructor(options: WorkflowManagerOptions) {
+        super()
+        this.config = options.config
+        this.#options = options
+        this.#drivers = options.drivers ?? new Map()
+    }
+
+    /** Whether `name` is a store this manager can build. */
+    static knows(name: string, drivers: ReadonlyMap<string, unknown>): boolean {
+        return WorkflowManager.builtInStores.includes(name) || drivers.has(name)
+    }
+
+    /** The store of this name, built once: WORKFLOW_STORE when no name is given. */
+    store(name: string = this.config.store): WorkflowStore {
+        let store = this.#stores.get(name)
+        if (store !== undefined) return store
+        const factory = this.#drivers.get(name)
+        if (factory !== undefined) store = factory({ name })
+        else if (name === 'memory') store = new MemoryWorkflowStore()
+        else if (name === 'database' && this.#options.database !== undefined) {
+            const database = this.#options.database
+            const connection = this.config.connection
+            store = new DatabaseWorkflowStore({ connection: () => database(connection) })
+        } else {
+            throw new UnknownWorkflowStoreError(name, [...new Set([...WorkflowManager.builtInStores, ...this.#drivers.keys()])].sort())
+        }
+        this.#stores.set(name, store)
+        return store
+    }
+
+    // ── workflows ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Registers a workflow discovery found. Returns the workflow already registered under its name, when that is another. */
+    register(workflow: AnyWorkflow): AnyWorkflow | null {
+        const earlier = this.#workflows.get(workflow.name)
+        if (earlier !== undefined && earlier !== workflow) return earlier
+        this.#workflows.set(workflow.name, workflow)
+        return null
+    }
+
+    /** The workflow named `name`, or undefined. */
+    workflow(name: string): AnyWorkflow | undefined {
+        return this.#workflows.get(name)
+    }
+
+    /** Every registered workflow. */
+    workflows(): AnyWorkflow[] {
+        return [...this.#workflows.values()]
+    }
+
+    // ── starting ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    async start(workflow: AnyWorkflow, input: unknown, options: StartOptions): Promise<Started> {
+        refuseOutsideStep(`started the workflow "${workflow.name}"`)
+        if (this.#workflows.get(workflow.name) !== workflow) throw new UnregisteredWorkflowError(workflow.name)
+        let encoded: string
+        try {
+            encoded = encodePlainData(input)
+        } catch (error) {
+            if (error instanceof NotPlainDataError) throw new WorkflowInputError(workflow.name, error)
+            throw error
+        }
+        const attributes = checkAttributes(options.attributes ?? {})
+        const unique = options.unique ?? null
+        if (unique !== null && (typeof unique !== 'string' || unique === '' || unique.length > 255)) {
+            throw new InvalidWorkflowError(
+                `A unique key is a string of 1 to 255 characters, such as \`orders.42\`, not ${JSON.stringify(unique)}.`,
+            )
+        }
+        let delay = 0
+        if (options.delay !== undefined) {
+            delay = milliseconds(options.delay)
+            if (!(delay >= 0)) throw new InvalidWorkflowError(`${workflow.name}.start() has a negative delay.`)
+        }
+        const queue = this.#options.queue()
+        const connection = options.connection ?? workflow.connection ?? queue.config.default
+        const now = this.#options.clock.now()
+        const run: NewRun = {
+            id: ulid(now.epochMilliseconds),
+            name: workflow.name,
+            input: encoded,
+            context: this.#captureContext(workflow.name),
+            connection,
+            queue: options.queue ?? workflow.queue ?? queue.defaultQueue(connection),
+            createdAt: now,
+            wakeAt: now.add({ milliseconds: delay }),
+            attributes,
+            unique,
+        }
+        // A connection that is not configured fails the start, not the first advance.
+        queue.isSync(connection)
+        const begin = async (): Promise<Started> => {
+            const created = await this.store().create(run)
+            if (created.kind === 'existing') return { id: created.id, existing: true, pending: false }
+            await this.#schedule(run, run.wakeAt)
+            return { id: run.id, existing: false, pending: false }
+        }
+        const transaction = this.#transaction()
+        if (transaction === null) return begin()
+        await transaction.afterCommit(() =>
+            begin().then(
+                () => {},
+                (error: unknown) => this.#options.app.report(error, { during: `${workflow.name}.start() after the transaction committed` }),
+            ),
+        )
+        return { id: run.id, existing: false, pending: true }
+    }
+
+    /** The database connection with an open transaction in this unit of work, or null. */
+    #transaction(): DatabaseConnection | null {
+        if (currentScope() === undefined || this.#options.database === undefined) return null
+        let connection: DatabaseConnection
+        try {
+            connection = this.#options.database(null)
+        } catch {
+            return null
+        }
+        return connection.inTransaction() ? connection : null
+    }
+
+    #captureContext(workflow: string): string {
+        const scope = currentScope()
+        if (scope === undefined) return encodePlainData({ values: {}, hidden: null })
+        const values = Object.fromEntries([...scope.values].map(([key, value]) => [key.name, value]))
+        const hidden =
+            scope.hidden.size === 0
+                ? null
+                : this.#options
+                      .encrypter()
+                      .encrypt(Object.fromEntries([...scope.hidden].map(([key, value]) => [key.name, value])) as JsonValue)
+        try {
+            return encodePlainData({ values, hidden })
+        } catch (error) {
+            if (!(error instanceof NotPlainDataError)) throw error
+            throw new MimarError(
+                'E_WORKFLOW_CONTEXT',
+                `A context value of the scope that starts the workflow "${workflow}" is not plain data: ${error.message} A run keeps the context it started with, so its values are JSON values and Temporal values.`,
+            )
+        }
+    }
+
+    #restoreContext(text: string): { values: [ContextKey<unknown>, unknown][]; hidden: [ContextKey<unknown>, unknown][] } {
+        const stored = decodePlainData(text) as { values?: Record<string, unknown>; hidden?: string | null }
+        const values = Object.entries(stored.values ?? {}).map(([name, value]): [ContextKey<unknown>, unknown] => [
+            contextKeyNamed(name),
+            value,
+        ])
+        const hidden =
+            typeof stored.hidden === 'string'
+                ? Object.entries(this.#options.encrypter().decrypt<Record<string, unknown>>(stored.hidden)).map(
+                      ([name, value]): [ContextKey<unknown>, unknown] => [contextKeyNamed(name), value],
+                  )
+                : []
+        return { values, hidden }
+    }
+
+    /**
+     * Queues an advance of the run, at `at` or at once. A connection that runs jobs as they are sent (`sync`) cannot
+     * wait, so a later advance is not queued there: the run pauses until something advances it.
+     */
+    async #schedule(run: Pick<RunRecord, 'id' | 'connection' | 'queue'>, at: Temporal.Instant): Promise<void> {
+        const delay = Math.max(0, at.epochMilliseconds - this.#options.clock.now().epochMilliseconds)
+        if (delay > 0 && this.#options.queue().isSync(run.connection)) return
+        const dispatch = advanceJob
+            .dispatch({ run: run.id, at: delay > 0 ? at.epochMilliseconds : null })
+            .onConnection(run.connection)
+            .onQueue(run.queue)
+        if (delay > 0) dispatch.delay(Temporal.Duration.from({ milliseconds: delay }))
+        await dispatch
+    }
+
+    // ── advancing ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Advances a run once: the `workflow:advance` job. `wokeFor` is the time the advance was queued for, or null. */
+    async advance(id: string, job: Pick<JobContext, 'signal'>, wokeFor: Temporal.Instant | null = null): Promise<void> {
+        const store = this.store()
+        const claim = await store.claim(id, leaseMilliseconds)
+        if (claim.kind !== 'claimed') return
+        const { run, lease, entries } = claim
+        const workflow = this.#workflows.get(run.name)
+        if (workflow === undefined) {
+            // A deploy that no longer (or not yet) defines it: the job is tried again, and the run waits for it.
+            await store.release(id, lease, { kind: 'waiting', wakeAt: run.wakeAt }, this.#options.clock.now())
+            throw new UnregisteredWorkflowError(run.name)
+        }
+        const context = this.#restoreContext(run.context)
+        const handle = openScope(this.#options.app, 'workflow', { signal: job.signal, ...context })
+        const event: WorkflowAdvanceEvent = { run: run.id, workflow: run.name }
+        let failure: { error: unknown } | null = null
+        const advance = async () => {
+            const ended = await this.#advance({ workflow, run, entries, lease, store, signal: job.signal, wokeFor })
+            event.outcome = ended.outcome
+            if (ended.outcome === 'failed') failure = { error: ended.error }
+        }
+        try {
+            await handle.run(() =>
+                workflowAdvanceChannel.hasSubscribers ? workflowAdvanceChannel.tracePromise(advance, event) : advance(),
+            )
+        } finally {
+            await handle.finish()
+        }
+        if (failure !== null) await this.#failed(workflow, run, context, (failure as { error: unknown }).error)
+    }
+
+    async #advance(claimed: Claimed): Promise<Advanced> {
+        const { workflow, run, entries, lease, store, signal } = claimed
+        const { clock, app } = this.#options
+        const scope = currentScope()!
+        const journal = new Map(entries.map((entry) => [entryKey(entry.kind, entry.name), entry]))
+        let input: unknown
+        try {
+            input = decodePlainData(run.input)
+        } catch (error) {
+            return this.#release(claimed, { kind: 'failed', error: `The run's input could not be read: ${errorText(error)}` }, error)
+        }
+        const options = { workflow, record: run, journal, input, store, lease, clock, scope, signal }
+        const renewal = setInterval(() => {
+            store
+                .renew(run.id, lease, leaseMilliseconds)
+                .catch((error: unknown) => app.report(error, { during: 'renewing a workflow lease' }))
+        }, leaseMilliseconds / 3)
+        renewal.unref()
+        let first: DriveResult
+        try {
+            first = await drive({ ...options, check: false })
+        } finally {
+            clearInterval(renewal)
+        }
+        const driven = first.driven
+        if (driven.kind === 'lost') return { outcome: 'lost', error: null }
+        if (driven.kind === 'store') {
+            // The job is tried again; the run waits for it, due now.
+            await store.release(run.id, lease, { kind: 'waiting', wakeAt: clock.now() }, clock.now()).catch(() => {})
+            throw driven.error
+        }
+        let ended = this.#ended(workflow, driven)
+        if ((app.environment === 'local' || app.environment === 'testing') && driven.kind !== 'broken') {
+            const second = await drive({ ...options, journal: new Map(journal), check: true })
+            const different = this.#difference(workflow, first, second)
+            if (different !== null) ended = { outcome: { kind: 'failed', error: different.message }, error: different }
+        }
+        return this.#release(claimed, ended.outcome, ended.error)
+    }
+
+    /** What a drive's ending saves. */
+    #ended(workflow: AnyWorkflow, driven: Exclude<Driven, { kind: 'lost' | 'store' }>): { outcome: Outcome; error: unknown } {
+        switch (driven.kind) {
+            case 'returned':
+                try {
+                    return { outcome: { kind: 'completed', output: encodePlainData(driven.output ?? null) }, error: null }
+                } catch (error) {
+                    if (!(error instanceof NotPlainDataError)) throw error
+                    const problem = new MimarError(
+                        'E_WORKFLOW_OUTPUT',
+                        `The workflow "${workflow.name}" returned a value that is not plain data: ${error.message} A run keeps what its workflow returns, so it is JSON values and Temporal values.`,
+                    )
+                    return { outcome: { kind: 'failed', error: problem.message }, error: problem }
+                }
+            case 'threw':
+                return { outcome: { kind: 'failed', error: errorText(driven.error) }, error: driven.error }
+            case 'broken':
+                return { outcome: { kind: 'failed', error: driven.error.message }, error: driven.error }
+            case 'suspended':
+                return { outcome: { kind: 'waiting', wakeAt: driven.wakeAt }, error: null }
+        }
+    }
+
+    /** The error of a check replay that did not make the same `run.*` calls as the advance, or null. */
+    #difference(workflow: AnyWorkflow, first: DriveResult, second: DriveResult): WorkflowReplayError | null {
+        const ending = (result: DriveResult) =>
+            result.driven.kind === 'returned' ? 'returned' : result.driven.kind === 'threw' ? 'threw' : 'waited'
+        const shown = (result: DriveResult) => [...result.calls, ending(result)].join(', ')
+        const same =
+            first.calls.length === second.calls.length &&
+            first.calls.every((call, index) => call === second.calls[index]) &&
+            ending(first) === ending(second)
+        if (same) return null
+        return new WorkflowReplayError(
+            'E_WORKFLOW_NONDETERMINISTIC',
+            `The workflow "${workflow.name}" made different run.* calls when it was replayed, so its code outside steps is not deterministic.\n` +
+                `  Advanced: ${shown(first)}\n` +
+                `  Replayed: ${shown(second)}\n` +
+                'Code outside steps may decide only from the input and from what run.* calls return. Move Math.random(), reads of the system clock and state that changes into a step, or use run.random() and run.now().',
+        )
+    }
+
+    /** Saves how the advance ended and gives up the lease, then queues the next advance of a waiting run. */
+    async #release(claimed: Claimed, outcome: Outcome, error: unknown): Promise<Advanced> {
+        const { run, lease, store, wokeFor } = claimed
+        const now = this.#options.clock.now()
+        if (!(await store.release(run.id, lease, outcome, now))) return { outcome: 'lost', error: null }
+        if (outcome.kind === 'failed') {
+            const failure = error ?? new MimarError('E_WORKFLOW_FAILED', outcome.error)
+            this.#options.app.report(failure, { workflow: run.name, run: run.id })
+            return { outcome: 'failed', error: failure }
+        }
+        if (outcome.kind === 'completed') return { outcome: 'completed', error: null }
+        // An advance that was not the wake-up for its time, and waits for the same time as before, already has its next
+        // advance queued: the one an earlier advance queued for that time.
+        const wakeAt = outcome.wakeAt
+        if (wakeAt === null) return { outcome: 'waiting', error: null }
+        const queued =
+            run.wakeAt?.equals(wakeAt) === true && Temporal.Instant.compare(wakeAt, now) > 0 && !(wokeFor?.equals(wakeAt) ?? false)
+        if (!queued) await this.#schedule(run, wakeAt)
+        return { outcome: 'waiting', error: null }
+    }
+
+    /** Runs the workflow's `failed` hook in a scope of its own. Its error is reported, never thrown. */
+    async #failed(
+        workflow: AnyWorkflow,
+        run: RunRecord,
+        context: { values: [ContextKey<unknown>, unknown][]; hidden: [ContextKey<unknown>, unknown][] },
+        failure: unknown,
+    ): Promise<void> {
+        if (workflow.failed === null) return
+        const error = failure instanceof Error ? failure : new MimarError('E_WORKFLOW_FAILED', errorText(failure))
+        const handle = openScope(this.#options.app, 'workflow', context)
+        try {
+            await handle.run(() => workflow.failed!(decodePlainData(run.input), error))
+        } catch (hookError) {
+            this.#options.app.report(hookError, { during: `the failed() hook of the workflow "${workflow.name}"` })
+        } finally {
+            await handle.finish()
+        }
+    }
+
+    // ── inspecting ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** The run with this id, with its steps, or null. */
+    async find(id: string): Promise<RunInfo | null> {
+        const store = this.store()
+        const run = await store.find(id)
+        if (run === null) return null
+        const entries = await store.entries(id)
+        const read = (text: string | null) => (text === null ? undefined : decodePlainData(text))
+        return Object.freeze({
+            id: run.id,
+            name: run.name,
+            status: run.status,
+            input: read(run.input),
+            output: read(run.output),
+            error: run.error,
+            attributes: run.attributes,
+            attempt: run.attempt,
+            wakeAt: run.wakeAt,
+            startedAt: run.createdAt,
+            finishedAt: run.finishedAt,
+            steps: entries
+                .filter((entry) => entry.kind === 'step')
+                .map((entry) =>
+                    Object.freeze({
+                        name: entry.name,
+                        status: entry.status,
+                        tries: entry.tries,
+                        output: read(entry.output),
+                        error: entry.error,
+                        wakeAt: entry.wakeAt,
+                        startedAt: entry.startedAt,
+                        finishedAt: entry.finishedAt,
+                    }),
+                ),
+        })
+    }
+}
