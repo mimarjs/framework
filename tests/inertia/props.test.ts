@@ -1,7 +1,9 @@
 // Which props a response carries, and the page metadata for the rest: partial reloads, and the optional, always,
-// deferred, merge, once and scroll prop kinds, at the top level and nested.
+// deferred, merge, once, scroll and live prop kinds, at the top level and nested.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { channel, presenceChannel, privateChannel } from 'mimarjs/broadcast'
+import { defineEvent } from 'mimarjs/events'
 import { inertia } from 'mimarjs/inertia'
 import { LogManager } from 'mimarjs/log'
 import { CursorPaginator, Paginator, SimplePaginator } from 'mimarjs/model'
@@ -488,5 +490,115 @@ describe('scroll props', () => {
         assert.deepStrictEqual(Object.keys(loaded.scrollProps ?? {}), ['feed.posts'])
         assert.deepStrictEqual(loaded.mergeProps, ['feed.posts.data'])
         assert.equal(loaded.deferredProps, undefined)
+    })
+})
+
+describe('live props', () => {
+    const OrderShipped = defineEvent<{ orderId: number }>('orders.shipped', {
+        broadcast: { on: ({ orderId }) => privateChannel(`orders.${orderId}`) },
+    })
+    const OrderUpdated = defineEvent<{ orderId: number }>('orders.updated', {
+        broadcast: { on: ({ orderId }) => [privateChannel(`orders.${orderId}`), channel('orders')], as: 'OrderUpdated' },
+    })
+    const RoomJoined = defineEvent('rooms.joined', { broadcast: { on: () => presenceChannel('rooms.7') } })
+    const Quiet = defineEvent<{ id: number }>('quiet')
+    const Nowhere = defineEvent<{ ids: number[] }>('nowhere', { broadcast: { on: () => [] } })
+
+    test('are sent like any prop, with the channel and name of each event that refreshes them in liveProps', async () => {
+        const { calls, counted } = counter()
+        const app = await page(() => ({ status: inertia.live(counted('status', 'shipped')).on(OrderShipped, { orderId: 42 }) }))
+        const response = (await app.get('/', { headers: visit() })).inertiaPage()
+        assert.equal(response.props.status, 'shipped')
+        assert.deepStrictEqual(calls, { status: 1 })
+        assert.deepStrictEqual(response.liveProps, {
+            status: { listeners: [{ channel: { name: 'orders.42', type: 'private' }, events: ['orders.shipped'] }] },
+        })
+    })
+
+    test("an event's broadcast name and every channel it goes out on; events on one channel share a listener", () => {
+        const prop = inertia.live(1).on(OrderUpdated, { orderId: 1 }).on(OrderShipped, { orderId: 1 }).on(RoomJoined)
+        assert.deepStrictEqual(prop.listeners, [
+            { channel: { name: 'orders.1', type: 'private' }, events: ['OrderUpdated', 'orders.shipped'] },
+            { channel: { name: 'orders', type: 'public' }, events: ['OrderUpdated'] },
+            { channel: { name: 'rooms.7', type: 'presence' }, events: ['rooms.joined'] },
+        ])
+        assert.deepStrictEqual(inertia.live(1).on(OrderShipped, { orderId: 1 }).on(OrderShipped, { orderId: 1 }).listeners, [
+            { channel: { name: 'orders.1', type: 'private' }, events: ['orders.shipped'] },
+        ])
+    })
+
+    test('channels given instead of a payload win, and a name as broadcast goes with its channels', () => {
+        const prop = inertia
+            .live(1)
+            .on(OrderShipped, [presenceChannel('rooms.1'), channel('orders')])
+            .on('stock.changed', privateChannel('stock'))
+            .on(Quiet, channel('quiet'))
+        assert.deepStrictEqual(prop.listeners, [
+            { channel: { name: 'rooms.1', type: 'presence' }, events: ['orders.shipped'] },
+            { channel: { name: 'orders', type: 'public' }, events: ['orders.shipped'] },
+            { channel: { name: 'stock', type: 'private' }, events: ['stock.changed'] },
+            { channel: { name: 'quiet', type: 'public' }, events: ['quiet'] },
+        ])
+    })
+
+    test('a throttle in milliseconds goes with the listeners', async () => {
+        const app = await page(() => ({ status: inertia.live('shipped').on(OrderShipped, { orderId: 1 }).throttle('2 seconds') }))
+        assert.deepStrictEqual((await app.get('/', { headers: visit() })).inertiaPage().liveProps?.status, {
+            listeners: [{ channel: { name: 'orders.1', type: 'private' }, events: ['orders.shipped'] }],
+            throttle: 2000,
+        })
+    })
+
+    test('a partial reload lists the live props it carries, and those inside a function it ran', async () => {
+        const { calls, counted } = counter()
+        const app = await page(() => ({
+            status: inertia.live(counted('status', 'shipped')).on(OrderShipped, { orderId: 1 }),
+            other: 'value',
+            stats: () => ({ total: 3, open: inertia.live(2).on(RoomJoined) }),
+            order: { items: inertia.live(() => [1]).on(OrderUpdated, { orderId: 1 }) },
+        }))
+        const first = (await app.get('/', { headers: visit() })).inertiaPage()
+        assert.deepStrictEqual(Object.keys(first.liveProps ?? {}), ['status', 'stats.open', 'order.items'])
+
+        const reload = (await app.get('/', { headers: partial('Home', { only: ['status'] }) })).inertiaPage()
+        assert.deepStrictEqual(Object.keys(reload.liveProps ?? {}), ['status'])
+        const elsewhere = (await app.get('/', { headers: partial('Home', { only: ['other'] }) })).inertiaPage()
+        assert.equal(elsewhere.liveProps, undefined)
+        assert.equal(calls.status, 2, 'not evaluated for a reload of another prop')
+        const inside = (await app.get('/', { headers: partial('Home', { only: ['stats.total'] }) })).inertiaPage()
+        assert.deepStrictEqual(inside.props.stats, { total: 3, open: 2 })
+        assert.deepStrictEqual(Object.keys(inside.liveProps ?? {}), ['stats.open'])
+    })
+
+    test('one that listens for nothing fails the response, and .on() says what it needs', async () => {
+        const app = await page(() => ({ status: inertia.live('shipped') }))
+        const logs = app.resolve(LogManager).fake()
+        ;(await app.get('/', { headers: visit() })).assertServerError()
+        logs.assertLogged(
+            'error',
+            'inertia.live() at `status` listens for no event, so nothing would refresh it. Name one: inertia.live(() => …).on(OrderShipped, { orderId }).',
+        )
+
+        const code = 'E_INVALID_LIVE_PROP'
+        assert.throws(() => inertia.live(1).on(Quiet, { id: 1 }), {
+            code,
+            message:
+                'inertia.live().on(): the event "quiet" is not broadcast, so a live prop cannot hear it. Give it broadcast options, or name the channels: .on(event, privateChannel(\'orders.1\')).',
+        })
+        assert.throws(() => inertia.live(1).on(Nowhere, { ids: [] }), {
+            code,
+            message:
+                'inertia.live().on(): the event "nowhere" is broadcast on no channel for this payload, so a live prop cannot hear it. Name the channels: .on(event, privateChannel(\'orders.1\')).',
+        })
+        assert.throws(() => inertia.live(1).on('stock.changed' as never), {
+            code,
+            message:
+                "inertia.live().on('stock.changed') names the event as it is broadcast, so the channels come with it: .on('stock.changed', privateChannel('orders.1')).",
+        })
+        assert.throws(() => inertia.live(1).on({} as never), {
+            code,
+            message:
+                "inertia.live().on() takes an event and its payload, .on(OrderShipped, { orderId }), or the name an event is broadcast as with its channels: .on('orders.shipped', privateChannel('orders.1')).",
+        })
     })
 })

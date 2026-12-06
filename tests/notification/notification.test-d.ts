@@ -2,6 +2,7 @@
 // name channels the notification has a function for (and channels that exist), `notify` takes recipients of the type
 // the functions declare, `notify.route()` takes only notifications whose functions accept an OnDemand recipient, and
 // the fake's predicates see the data. The `sms` channel is added to NotificationChannels by notification.test.ts.
+import { privateChannel } from 'mimarjs/broadcast'
 import { defineMail, type Mailable } from 'mimarjs/mail'
 import type { Paginator } from 'mimarjs/model'
 import {
@@ -82,6 +83,20 @@ const Welcome = defineNotification({
 })
 assertType<Mailable<{ name: string; invoiceId: number; amount: string }>>(PaidMail.with({ name: '', invoiceId: 0, amount: '' }))
 
+// The broadcast channel: the data browsers receive, an object, with the same data type as the other channels.
+const Broadcast = defineNotification({
+    name: 'invoices.broadcast',
+    via: ['database', 'broadcast'],
+    database: (_user: User, data: { invoiceId: number }) => ({ invoiceId: data.invoiceId }),
+    broadcast: (_user, data) => ({ invoiceId: data.invoiceId }),
+})
+assertTrue<Equal<typeof Broadcast, Notification<User, { invoiceId: number }>>>()
+defineNotification({
+    via: ['broadcast'],
+    // @ts-expect-error browsers receive an object
+    broadcast: () => 'paid',
+})
+
 async function sending() {
     await notify(user, InvoicePaid.with({ invoiceId: 1, amount: '1.00' }))
     await notify(users, InvoicePaid.with({ invoiceId: 1, amount: '1.00' }))
@@ -92,6 +107,9 @@ async function sending() {
     await notify(user, InvoicePaid)
 
     await notify.route({ mail: 'billing@example.com' }, Welcome.with())
+    await notify.route({ broadcast: [privateChannel('orders.1'), 'announcements'] }, Welcome.with())
+    // @ts-expect-error broadcast routes are channels
+    await notify.route({ broadcast: 1 }, Welcome.with())
     // @ts-expect-error InvoicePaid's functions take a User, not an OnDemand recipient
     await notify.route({ mail: 'billing@example.com' }, InvoicePaid.with({ invoiceId: 1, amount: '1.00' }))
 

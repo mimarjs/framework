@@ -1,11 +1,12 @@
-// Notifications: channels chosen per recipient, the mail and database channels, one failing delivery not stopping the
-// others, queued deliveries as one job per recipient and channel carrying keys rather than rows, notify.route(),
-// reading and marking stored notifications, custom channels, the fake, tracing, and discovery.
+// Notifications: channels chosen per recipient, the mail, database and broadcast channels, one failing delivery not
+// stopping the others, queued deliveries as one job per recipient and channel carrying keys rather than rows,
+// notify.route(), reading and marking stored notifications, custom channels, the fake, tracing, and discovery.
 import assert from 'node:assert/strict'
 import diagnostics from 'node:diagnostics_channel'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { Application, StartupError } from 'mimarjs'
+import { broadcast, presenceChannel, privateChannel } from 'mimarjs/broadcast'
 import { generateKey } from 'mimarjs/crypt'
 import { db } from 'mimarjs/db'
 import { defineMail, MailManager, mail } from 'mimarjs/mail'
@@ -156,7 +157,7 @@ describe('notify()', () => {
             await assert.rejects(notify(ada, Texted.with()), {
                 code: 'E_UNKNOWN_CHANNEL',
                 message:
-                    'There is no notification channel named "sms". The channels are: mail, database. Register one in a provider: app.notification().extend(\'sms\', () => channel).',
+                    'There is no notification channel named "sms". The channels are: mail, database, broadcast. Register one in a provider: app.notification().extend(\'sms\', () => channel).',
             })
             assert.equal(await DatabaseNotification.query().count(), 0, 'nothing was delivered')
         })
@@ -212,6 +213,138 @@ describe('notify()', () => {
             channel.unsubscribe(handlers)
         }
         assert.deepEqual(seen, ['invoices.paid mail', 'invoices.paid database'])
+    })
+})
+
+describe('the broadcast channel', () => {
+    const notificationEvent = 'Illuminate\\Notifications\\Events\\BroadcastNotificationCreated'
+    const Paid = defineNotification({
+        name: 'invoices.paid',
+        via: ['database', 'broadcast'],
+        database: (_user: User, data: { invoiceId: number }) => ({ invoiceId: data.invoiceId }),
+        broadcast: (_user, data) => ({ invoiceId: data.invoiceId, id: 'not this one' }),
+    })
+
+    test("sends the data with the notification's id and type on the recipient's private channel, as Laravel does", async () => {
+        await withApp(async (_app, { ada, grace }) => {
+            const broadcasts = broadcast.fake()
+            await notify([ada, grace], Paid.with({ invoiceId: 7 }))
+
+            const sent = broadcasts.broadcasted(notificationEvent)
+            assert.deepEqual(
+                sent.map((entry) => entry.channels),
+                [[`private-users.${ada.id}`], [`private-users.${grace.id}`]],
+            )
+            const rows = await DatabaseNotification.query().orderBy('notifiableId').get()
+            assert.deepEqual(
+                sent[0]?.data,
+                { invoiceId: 7, id: rows[0]?.id, type: 'invoices.paid' },
+                "the row's id, which Echo can mark as read",
+            )
+            assert.equal(sent[1]?.data.id, rows[1]?.id)
+        })
+    })
+
+    test('a model names its own channel with receivesBroadcastNotificationsOn(), as Laravel notifiables do', async () => {
+        class Member extends User {
+            receivesBroadcastNotificationsOn(): unknown {
+                return this.wantsEmail ? `members.${this.id}` : presenceChannel('team')
+            }
+        }
+        class Broken extends User {
+            receivesBroadcastNotificationsOn(): unknown {
+                return 42
+            }
+        }
+        await withApp(async () => {
+            const broadcasts = broadcast.fake()
+            const ada = (await Member.query().orderBy('id').first())!
+            const grace = (await Member.query().orderBy('id', 'desc').first())!
+            const Ping = defineNotification({ name: 'ping', via: ['broadcast'], broadcast: () => ({}) })
+            await notify([ada, grace], Ping.with())
+            assert.deepEqual(
+                broadcasts.broadcasted(notificationEvent).map((entry) => entry.channels),
+                [[`private-members.${ada.id}`], ['presence-team']],
+            )
+
+            const broken = (await Broken.query().first())!
+            await assert.rejects(notify(broken, Ping.with()), (error: unknown) => {
+                assert.deepEqual(
+                    (error as { failures: { error: Error }[] }).failures.map((failure) => failure.error.message),
+                    [
+                        'The receivesBroadcastNotificationsOn() of Broken returns the name of its private channel, such as users.1, or channels. It returned number, so ping cannot be broadcast.',
+                    ],
+                )
+                return true
+            })
+        })
+    })
+
+    test('notify.route() broadcasts on the channels of its broadcast route', async () => {
+        await withApp(async () => {
+            const broadcasts = broadcast.fake()
+            const Released = defineNotification({
+                name: 'released',
+                via: ['broadcast'],
+                broadcast: (_recipient: unknown, data: { version: string }) => ({ version: data.version }),
+            })
+            await notify.route({ broadcast: privateChannel('orders.1') }, Released.with({ version: '1.2' }))
+            await notify.route({ broadcast: ['announcements', privateChannel('staff')] }, Released.with({ version: '1.3' }))
+            assert.deepEqual(
+                broadcasts.broadcasted(notificationEvent).map((entry) => [entry.channels, entry.data.version]),
+                [
+                    [['private-orders.1'], '1.2'],
+                    [['announcements', 'private-staff'], '1.3'],
+                ],
+            )
+            await assert.rejects(notify.route({ broadcast: [] }, Released.with({ version: '1' })), {
+                code: 'E_INVALID_NOTIFICATION',
+                message: "notify.route() takes the broadcast's channels: { broadcast: privateChannel('orders.1') }, or a list of them.",
+            })
+        })
+    })
+
+    test('it needs a model row, an object of data, and a name', async () => {
+        await withApp(async (_app, { ada }) => {
+            broadcast.fake()
+            const Note = defineNotification({ name: 'note', via: ['broadcast'], broadcast: () => ({ note: true }) })
+            const Listed = defineNotification({ name: 'listed', via: ['broadcast'], broadcast: () => [1, 2] as never })
+            const Nameless = defineNotification({ via: ['broadcast'], broadcast: () => ({}) })
+            const messages = async (promise: Promise<void>) =>
+                promise.then(
+                    () => [],
+                    (error: { failures: { error: Error }[] }) => error.failures.map((failure) => failure.error.message),
+                )
+            assert.deepEqual(await messages(notify({ name: 'Someone' }, Note.with())), [
+                "The broadcast channel sends to a model row's private channel, such as users.1 for the user 1, and this recipient is not a model's row.",
+            ])
+            assert.deepEqual(await messages(notify(ada, Listed.with())), [
+                'The broadcast function of listed returns an object of plain data, such as { invoiceId: data.invoiceId }.',
+            ])
+            assert.deepEqual(await messages(notify(ada, Nameless.with())), [
+                "The broadcast channel sends the notification with its name, and this one has none: it was not found in app/notifications/. Give it one: defineNotification({ name: 'invoices.paid', … }).",
+            ])
+        })
+    })
+
+    test('queued, the job carries the key, and the worker broadcasts', async () => {
+        const Shipped = defineNotification({
+            name: 'orders.shipped',
+            via: ['broadcast'],
+            broadcast: (_user: User, data: { orderId: number }) => ({ orderId: data.orderId }),
+            queue: 'notifications',
+        })
+        await withApp(
+            async (app, { ada }) => {
+                const broadcasts = broadcast.fake()
+                await notify(ada, Shipped.with({ orderId: 3 }))
+                assert.equal(broadcasts.broadcasts.length, 0, 'nothing until the worker runs the job')
+                await app.work({ stopWhenEmpty: true, queues: ['notifications'] })
+                assert.deepEqual(broadcasts.broadcasted(notificationEvent)[0]?.channels, [`private-users.${ada.id}`])
+                assert.equal(broadcasts.broadcasted(notificationEvent)[0]?.data.orderId, 3)
+            },
+            { register: (app) => app.add(Shipped) },
+        )
     })
 })
 

@@ -27,6 +27,7 @@ import {
     AlwaysProp,
     DeferProp,
     type Lazy,
+    LiveProp,
     type MergeOptions,
     MergeProp,
     mergeSettings,
@@ -546,6 +547,13 @@ export const inertia = Object.freeze({
 
     /** A paginator for `<InfiniteScroll>`: the next page's items are appended as the visitor scrolls. */
     scroll: <T>(value: T | Lazy<T>, options: ScrollOptions<T> = {}): ScrollProp<T> => new ScrollProp(value, options),
+
+    /**
+     * Refreshed by the client whenever an event it names is broadcast:
+     * `inertia.live(() => order.status).on(OrderShipped, { orderId: order.id })`. The page's Echo hears the event, and
+     * Inertia reloads the prop.
+     */
+    live: <T>(value: T | Lazy<T>): LiveProp<T> => new LiveProp(value),
 
     /**
      * A full page load of `url`: another site, or a page the Inertia client cannot show. Inertia visits get a 409 that

@@ -1,3 +1,4 @@
+import { type BroadcastChannel } from '../events/index.ts';
 import type { Mailable, Recipients } from '../mail/index.ts';
 import type { DurationInput } from '../support/index.ts';
 declare const onDemandBrand: unique symbol;
@@ -11,8 +12,10 @@ export interface NotificationChannels {
     mail: Mailable<any>;
     /** The row's data, stored as JSON in the notifications table: plain data. */
     database: Readonly<Record<string, unknown>>;
+    /** The data browsers receive on the recipient's private channel, with the notification's `id` and `type`. */
+    broadcast: Readonly<Record<string, unknown>>;
 }
-/** A channel's name: `mail`, `database`, or one a provider added to `NotificationChannels`. */
+/** A channel's name: `mail`, `database`, `broadcast`, or one a provider added to `NotificationChannels`. */
 export type ChannelName = keyof NotificationChannels & string;
 /** What a notification's function for channel `C` takes and returns. */
 export type ChannelFunction<C extends ChannelName, R, D> = (recipient: R, data: D) => NotificationChannels[C] | Promise<NotificationChannels[C]>;
@@ -20,6 +23,8 @@ export type ChannelFunction<C extends ChannelName, R, D> = (recipient: R, data: 
 export interface NotificationRoutes {
     /** Who the mail goes to: an address, `{ address, name }`, or a list. */
     readonly mail?: Recipients;
+    /** The channels the broadcast goes out on: `privateChannel('orders.1')`, its full name `'private-orders.1'`, or a list. */
+    readonly broadcast?: BroadcastChannel | string | readonly (BroadcastChannel | string)[];
     readonly [channel: string]: unknown;
 }
 /** A recipient that is not a model, made by `notify.route()`: the channel functions receive it. */

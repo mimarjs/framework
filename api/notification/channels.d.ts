@@ -26,3 +26,13 @@ export declare class NotificationChannelError extends MimarError {
 export declare const mailChannel: NotificationChannel;
 /** Stores a row in the notifications table for the recipient, a model's row. */
 export declare const databaseChannel: NotificationChannel;
+/**
+ * The name notifications are broadcast under, as Laravel broadcasts them, so Echo's `.notification(callback)` and
+ * `useEchoNotification()` receive them.
+ */
+export declare const broadcastNotificationEvent = "Illuminate\\Notifications\\Events\\BroadcastNotificationCreated";
+/**
+ * Broadcasts the data, with the notification's `id` and `type`, on the recipient's private channel (`users.1` for the
+ * user 1). The broadcast is queued as any other, once the transaction commits.
+ */
+export declare const broadcastChannel: NotificationChannel;

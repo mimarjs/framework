@@ -1,6 +1,6 @@
 // reverb:install in a new application folder shaped like the starter: it writes the server's credentials into .env and
 // sets BROADCAST_CONNECTION, adds Echo, pusher-js and ws to package.json, configures Echo in resources/js/app.tsx and
-// creates and mounts routes/channels.ts; the result reads as a working configuration and passes tsc and Biome. Then a
+// hands it the live props, and creates and mounts routes/channels.ts; the result reads as a working configuration and passes tsc and Biome. Then a
 // second run, a .env with some of the variables, and an application whose files read otherwise.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -150,6 +150,7 @@ describe('reverb:install', () => {
                 'Set BROADCAST_CONNECTION=reverb in .env',
                 'Added @laravel/echo-react, pusher-js and ws to package.json',
                 'Configured Echo in resources/js/app.tsx',
+                'Handed live props to Echo in resources/js/app.tsx',
                 'Created routes/channels.ts',
                 'Mounted routes/channels.ts in bootstrap/app.ts',
                 'Next: npm install, then npx mimar dev runs the WebSocket server beside the application.',
@@ -199,26 +200,32 @@ describe('reverb:install', () => {
 
         assert.equal(
             read(root, 'resources/js/app.tsx'),
-            page.replace(
-                "import { page, title } from 'app/resources/js/pages.ts'\n\n",
-                [
-                    "import { page, title } from 'app/resources/js/pages.ts'",
-                    "import { configureEcho } from '@laravel/echo-react'",
-                    '',
-                    '// Echo, which brings the broadcasts to the pages: it connects to the WebSocket server the VITE_REVERB_ variables name.',
-                    'configureEcho({',
-                    "    broadcaster: 'reverb',",
-                    '    key: import.meta.env.VITE_REVERB_APP_KEY,',
-                    '    wsHost: import.meta.env.VITE_REVERB_HOST,',
-                    '    wsPort: import.meta.env.VITE_REVERB_PORT,',
-                    '    wssPort: import.meta.env.VITE_REVERB_PORT,',
-                    "    forceTLS: import.meta.env.VITE_REVERB_SCHEME === 'https',",
-                    "    enabledTransports: ['ws', 'wss'],",
-                    '})',
-                    '',
-                    '',
-                ].join('\n'),
-            ),
+            page
+                .replace(
+                    "import { page, title } from 'app/resources/js/pages.ts'\n\n",
+                    [
+                        "import { page, title } from 'app/resources/js/pages.ts'",
+                        "import { configureEcho } from '@laravel/echo-react'",
+                        "import { echo } from '@inertiajs/react/echo'",
+                        '',
+                        '// Echo, which brings the broadcasts to the pages: it connects to the WebSocket server the VITE_REVERB_ variables name.',
+                        'configureEcho({',
+                        "    broadcaster: 'reverb',",
+                        '    key: import.meta.env.VITE_REVERB_APP_KEY,',
+                        '    wsHost: import.meta.env.VITE_REVERB_HOST,',
+                        '    wsPort: import.meta.env.VITE_REVERB_PORT,',
+                        '    wssPort: import.meta.env.VITE_REVERB_PORT,',
+                        "    forceTLS: import.meta.env.VITE_REVERB_SCHEME === 'https',",
+                        "    enabledTransports: ['ws', 'wss'],",
+                        '})',
+                        '',
+                        '',
+                    ].join('\n'),
+                )
+                .replace(
+                    'void createInertiaApp({\n',
+                    'void createInertiaApp({\n    // Live props reload when an event they listen for is broadcast: Echo hears it.\n    live: echo(),\n',
+                ),
         )
         assert.equal(
             read(root, 'bootstrap/app.ts'),
@@ -328,5 +335,37 @@ describe('reverb:install', () => {
         assert.equal(existsSync(join(root, 'resources/js/app.tsx')), false)
         assert.ok(read(root, 'package.json').startsWith('{\n  "name": "app",'), 'indented as it was')
         assert.equal(read(root, 'bootstrap/app.ts'), bootstrap.replace('routing.web(web)', 'routing.web(pages)'))
+    })
+
+    test('hands the live props to Echo configured before, and prints the option where createInertiaApp() reads otherwise', async () => {
+        const configured = page.replace(
+            "import { page, title } from 'app/resources/js/pages.ts'\n",
+            "import { page, title } from 'app/resources/js/pages.ts'\nimport { configureEcho } from '@laravel/echo-react'\n\nconfigureEcho({ broadcaster: 'reverb' })\n",
+        )
+        const root = skeleton({ 'resources/js/app.tsx': configured })
+        const result = await installReverb(root)
+        result.assertSuccessful()
+        assert.doesNotMatch(result.output, /Configured Echo/)
+        assert.match(result.output, /\nHanded live props to Echo in resources\/js\/app\.tsx\n/)
+        assert.equal(
+            read(root, 'resources/js/app.tsx'),
+            configured
+                .replace("from '@laravel/echo-react'\n", "from '@laravel/echo-react'\nimport { echo } from '@inertiajs/react/echo'\n")
+                .replace(
+                    'createInertiaApp({\n',
+                    'createInertiaApp({\n    // Live props reload when an event they listen for is broadcast: Echo hears it.\n    live: echo(),\n',
+                ),
+        )
+
+        const inline = skeleton({
+            'resources/js/app.tsx': "import { createInertiaApp } from '@inertiajs/react'\n\ncreateInertiaApp({ resolve })\n",
+        })
+        const printed = await installReverb(inline)
+        printed.assertSuccessful()
+        assert.match(
+            printed.output,
+            /\nHand live props to Echo in createInertiaApp\(\):\n\n {4}import \{ echo \} from '@inertiajs\/react\/echo'\n\n {4}createInertiaApp\(\{\n {8}\/\/ Live props reload when an event they listen for is broadcast: Echo hears it\.\n {8}live: echo\(\),\n {8}\/\/ …\n {4}\}\)\n\n/,
+        )
+        assert.doesNotMatch(read(inline, 'resources/js/app.tsx'), /live:/)
     })
 })

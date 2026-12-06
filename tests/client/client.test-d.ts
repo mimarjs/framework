@@ -11,6 +11,7 @@ import {
     type SharedProps,
 } from '../../src/client/index.ts'
 import { type HttpRequest, json, redirect } from '../../src/http/index.ts'
+import { privateChannel } from '../../src/events/index.ts'
 import { inertia } from '../../src/inertia/index.ts'
 import { belongsTo, column, hasMany, Model, type Paginator } from '../../src/model/index.ts'
 import { assertTrue, type Equal } from '../../src/support/index.ts'
@@ -163,6 +164,7 @@ async function kinds(_request: HttpRequest) {
         once: inertia.once(() => 'once'),
         scroll: inertia.scroll(page),
         scrollDeferred: inertia.scroll(() => page).defer(),
+        live: inertia.live(async () => ({ count: 1 })).on('counts.changed', privateChannel('counts')),
         becomesDeferred: () => inertia.defer(() => 'later'),
         nested: { inner: inertia.defer(() => 1), value: (): string => 'v', list: [(): string => 'x'] },
         appName: 42, // a page's own prop wins over a shared prop of the same name
@@ -185,6 +187,7 @@ assertTrue<Equal<Kinds['once'], string>>()
 assertTrue<Equal<Kinds['scroll']['data'][number]['body'], string>>()
 assertTrue<Equal<Kinds['scroll']['nextPageUrl'], string | null>>()
 assertTrue<Equal<Kinds['scrollDeferred'], Kinds['scroll'] | undefined>>()
+assertTrue<Equal<Kinds['live'], { count: number }>>()
 assertTrue<Equal<Kinds['becomesDeferred'], string | undefined>>()
 assertTrue<Equal<Kinds['nested'], { inner?: number; value: string; list: string[] }>>()
 assertTrue<Equal<Kinds['appName'], number>>()

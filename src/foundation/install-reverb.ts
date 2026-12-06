@@ -1,7 +1,7 @@
 // reverb:install: broadcasting to the browsers through the WebSocket server, as Laravel's `reverb:install` and
 // `install:broadcasting` set it up. It writes the server's credentials into .env and points BROADCAST_CONNECTION at it;
-// adds Echo, the Pusher client and the server's `ws` package to package.json; configures Echo in resources/js/app.tsx;
-// and creates routes/channels.ts, mounted in bootstrap/app.ts. Each step leaves what is already there as it is, so a
+// adds Echo, the Pusher client and the server's `ws` package to package.json; configures Echo in resources/js/app.tsx
+// and hands it Inertia's live props; and creates routes/channels.ts, mounted in bootstrap/app.ts. Each step leaves what is already there as it is, so a
 // second run changes nothing. A file that does not read as the starter wrote it is not edited: the lines to add are
 // printed instead.
 import { randomInt } from 'node:crypto'
@@ -116,6 +116,12 @@ const plainEcho = [
     ...echoSetup.slice(2),
 ]
 
+/** Where the last import of a page script ends; null when it has none. */
+function importsEnd(text: string): number | null {
+    const last = [...text.matchAll(/^import\s[^;]*?\sfrom\s+(['"])[^'"\n]+\1[ \t]*;?[ \t]*$/gm)].at(-1)
+    return last === undefined ? null : last.index + last[0].length
+}
+
 /** Configures Echo in resources/js/app.tsx, after its imports. Returns what happened, or the lines to add. */
 function configureEcho(application: Application, react: boolean): 'configured' | 'already' | readonly string[] {
     if (!react) return plainEcho
@@ -124,17 +130,37 @@ function configureEcho(application: Application, react: boolean): 'configured' |
     if (!existsSync(file)) return lines
     const text = readFileSync(file, 'utf8')
     if (text.includes('configureEcho')) return 'already'
-    const imports = [...text.matchAll(/^import\s[^;]*?\sfrom\s+(['"])[^'"\n]+\1[ \t]*;?[ \t]*$/gm)]
-    const last = imports.at(-1)
-    if (last === undefined) return lines
+    const end = importsEnd(text)
+    if (end === null) return lines
     const newline = text.includes('\r\n') ? '\r\n' : '\n'
-    const end = last.index + last[0].length
     const rest = text.slice(end).replace(/^(?:\r?\n)+/, '')
     writeFileSync(
         file,
         `${text.slice(0, end)}${newline}${echoImport}${newline}${newline}${echoSetup.join(newline)}${newline}${newline}${rest}`,
     )
     return 'configured'
+}
+
+const liveImport = "import { echo } from '@inertiajs/react/echo'"
+const liveOption = ['// Live props reload when an event they listen for is broadcast: Echo hears it.', 'live: echo(),']
+
+/** Hands Inertia's live props to Echo: `live: echo()` in createInertiaApp(). Returns what happened, or the lines to add. */
+function wireLiveProps(application: Application): 'wired' | 'already' | readonly string[] {
+    const lines = [liveImport, '', 'createInertiaApp({', ...liveOption.map((line) => `    ${line}`), '    // …', '})']
+    const file = application.path('resources', 'js', 'app.tsx')
+    if (!existsSync(file)) return lines
+    const text = readFileSync(file, 'utf8')
+    if (text.includes("from '@inertiajs/react/echo'")) return 'already'
+    const calls = [...text.matchAll(/createInertiaApp\(\{[ \t]*\r?\n([ \t]+)/g)]
+    const call = calls[0]
+    const end = importsEnd(text)
+    if (calls.length !== 1 || call === undefined || end === null || end > call.index) return lines
+    const newline = text.includes('\r\n') ? '\r\n' : '\n'
+    const indent = call[1] ?? ''
+    const at = call.index + call[0].length - indent.length
+    const option = liveOption.map((line) => `${indent}${line}${newline}`).join('')
+    writeFileSync(file, `${text.slice(0, end)}${newline}${liveImport}${text.slice(end, at)}${option}${text.slice(at)}`)
+    return 'wired'
 }
 
 const channelsStub = `// Who may listen on each private and presence channel: /broadcasting/auth asks these callbacks before the WebSocket
@@ -212,6 +238,12 @@ export const installReverb = defineCommand({
             if (echo === 'configured') io.line('Configured Echo in resources/js/app.tsx')
             else if (echo !== 'already') printLines(io, 'Configure Echo where the page script starts', echo)
             changed ||= echo === 'configured'
+            if (react) {
+                const live = wireLiveProps(application)
+                if (live === 'wired') io.line('Handed live props to Echo in resources/js/app.tsx')
+                else if (live !== 'already') printLines(io, 'Hand live props to Echo in createInertiaApp()', live)
+                changed ||= live === 'wired'
+            }
 
             if (!existsSync(application.path('routes', 'channels.ts'))) {
                 io.line(`Created ${write('routes/channels.ts', channelsStub, false)}`)

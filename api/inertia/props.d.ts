@@ -1,3 +1,5 @@
+import { type AnyEvent, type BroadcastChannel, type EventDefinition } from '../events/index.ts';
+import type { PayloadArgs } from '../queue/index.ts';
 import type { DurationInput } from '../support/index.ts';
 /** A prop evaluated only when the response includes it. */
 export type Lazy<T> = () => T | Promise<T>;
@@ -131,6 +133,36 @@ export declare class ScrollProp<T, Deferred extends boolean = false> extends Ine
     constructor(value: T | Lazy<T>, options: ScrollOptions<T>, deferGroup?: string | null);
     /** Loads the first page after the page itself, with the deferred props of `group`. */
     defer(group?: string): ScrollProp<T, true>;
+}
+/** A channel a live prop listens on: its name without the prefix, and its kind, as the Inertia client takes them. */
+export interface LiveChannel {
+    readonly name: string;
+    readonly type: 'public' | 'private' | 'presence';
+}
+/** A channel, and the events on it that refresh a live prop. */
+export interface LiveListener {
+    readonly channel: LiveChannel;
+    readonly events: readonly string[];
+}
+/**
+ * A prop the client refreshes, with a partial reload, whenever one of its events is broadcast:
+ * `inertia.live(() => order.status).on(OrderShipped, { orderId: order.id })`.
+ */
+export declare class LiveProp<T> extends InertiaProp<T> {
+    readonly value: T | Lazy<T>;
+    readonly listeners: readonly LiveListener[];
+    /** The least time between two refreshes, in milliseconds; null leaves it to the client. */
+    readonly throttleMilliseconds: number | null;
+    constructor(value: T | Lazy<T>, listeners?: readonly LiveListener[], throttleMilliseconds?: number | null);
+    /**
+     * Refreshes the prop when the event is broadcast: on the channels its `broadcast.on` gives for this payload, under
+     * the name it is broadcast as (`.on(OrderShipped, { orderId })`). With channels instead of a payload, on those
+     * channels; an event may also be named as it is broadcast, with its channels: `.on('orders.shipped', channel('orders'))`.
+     */
+    on<P>(event: EventDefinition<P>, ...payload: PayloadArgs<P>): LiveProp<T>;
+    on(event: AnyEvent | string, channels: BroadcastChannel | readonly BroadcastChannel[]): LiveProp<T>;
+    /** Refreshes it at most once per `duration` (`'2 seconds'`), however many of its events arrive. */
+    throttle(duration: DurationInput): LiveProp<T>;
 }
 export declare function mergeSettings(mode: MergeSettings['mode'], options: MergeOptions): MergeSettings;
 export declare function onceSettings(options: OnceOptions): OnceSettings;
