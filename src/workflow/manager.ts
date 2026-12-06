@@ -244,7 +244,7 @@ export class WorkflowManager extends WorkflowStarter {
         const begin = async (): Promise<Started> => {
             const created = await this.store().create(run)
             if (created.kind === 'existing') return { id: created.id, existing: true, pending: false }
-            await this.#schedule(run, run.wakeAt)
+            await this.#schedule(run, run.wakeAt, now)
             return { id: run.id, existing: false, pending: false }
         }
         const transaction = this.#transaction()
@@ -307,11 +307,12 @@ export class WorkflowManager extends WorkflowStarter {
     }
 
     /**
-     * Queues an advance of the run, at `at` or at once. A connection that runs jobs as they are sent (`sync`) cannot
-     * wait, so a later advance is not queued there: the run pauses until something advances it.
+     * Queues an advance of the run, at `at` or at once. `now` is the time `at` was worked out from, so the delay is the
+     * one asked for. A connection that runs jobs as they are sent (`sync`) cannot wait, so a later advance is not queued
+     * there: the run pauses until something advances it.
      */
-    async #schedule(run: Pick<RunRecord, 'id' | 'connection' | 'queue'>, at: Temporal.Instant): Promise<void> {
-        const delay = Math.max(0, at.epochMilliseconds - this.#options.clock.now().epochMilliseconds)
+    async #schedule(run: Pick<RunRecord, 'id' | 'connection' | 'queue'>, at: Temporal.Instant, now: Temporal.Instant): Promise<void> {
+        const delay = Math.max(0, at.epochMilliseconds - now.epochMilliseconds)
         if (delay > 0 && this.#options.queue().isSync(run.connection)) return
         const dispatch = advanceJob
             .dispatch({ run: run.id, at: delay > 0 ? at.epochMilliseconds : null })
@@ -453,7 +454,7 @@ export class WorkflowManager extends WorkflowStarter {
         if (wakeAt === null) return { outcome: 'waiting', error: null }
         const queued =
             run.wakeAt?.equals(wakeAt) === true && Temporal.Instant.compare(wakeAt, now) > 0 && !(wokeFor?.equals(wakeAt) ?? false)
-        if (!queued) await this.#schedule(run, wakeAt)
+        if (!queued) await this.#schedule(run, wakeAt, now)
         return { outcome: 'waiting', error: null }
     }
 
