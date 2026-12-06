@@ -170,6 +170,6 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly secret: import("../console/command.ts").Flag<string | undefined>;
-    readonly withSecret: import("../console/command.ts").Flag<boolean>;
+    readonly 'with-secret': import("../console/command.ts").Flag<boolean>;
     readonly retry: import("../console/command.ts").Flag<number | undefined>;
 }> | import("../console/command.ts").CommandDefinition<{}, {}>)[];
