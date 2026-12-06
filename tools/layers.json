@@ -107,10 +107,6 @@
             "layer": 3,
             "subpath": "./schedule"
         },
-        "feature": {
-            "layer": 3,
-            "subpath": "./feature"
-        },
         "http": {
             "layer": 4,
             "subpath": "./http"
@@ -161,6 +157,10 @@
         "notification": {
             "layer": 5,
             "subpath": "./notification"
+        },
+        "feature": {
+            "layer": 5,
+            "subpath": "./feature"
         },
         "workflow": {
             "layer": 5,

@@ -16,6 +16,7 @@ import { studly } from '../str/index.ts'
 import { now } from '../time/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
 import { cacheCommands } from './cache-commands.ts'
+import { featureCommands } from './feature-commands.ts'
 import { databaseCommands } from './database-commands.ts'
 import { devCommand } from './dev.ts'
 import { generators } from './generators.ts'
@@ -425,6 +426,7 @@ export const builtInCommands = Object.freeze([
     up,
     ...databaseCommands,
     ...cacheCommands,
+    ...featureCommands,
     ...queueCommands,
     ...scheduleCommands,
     ...generators,

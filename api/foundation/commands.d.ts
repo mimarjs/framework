@@ -6,6 +6,11 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly key: import("../console/command.ts").Arg<string>;
     readonly store: import("../console/command.ts").Arg<string | undefined>;
 }, {}> | import("../console/command.ts").CommandDefinition<{
+    readonly features: import("../console/command.ts").Arg<string[]>;
+}, {
+    readonly except: import("../console/command.ts").Flag<string[]>;
+    readonly 'except-defined': import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly name: import("../console/command.ts").Arg<string | undefined>;
 }, {
     readonly connection: import("../console/command.ts").Flag<string | undefined>;
@@ -63,6 +68,12 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly name: import("../console/command.ts").Flag<string | undefined>;
     readonly queued: import("../console/command.ts").Flag<boolean>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly name: import("../console/command.ts").Arg<string>;
+}, {
+    readonly name: import("../console/command.ts").Flag<string | undefined>;
+    readonly global: import("../console/command.ts").Flag<boolean>;
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
     readonly connection: import("../console/command.ts").Arg<string | undefined>;

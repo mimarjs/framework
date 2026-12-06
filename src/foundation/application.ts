@@ -46,6 +46,7 @@ import {
     ResetPasswordMail,
     VerifyEmailMail,
 } from '../mail/index.ts'
+import { type AnyFeature, FeatureManager, type FeatureStoreFactory, isFeature } from '../feature/index.ts'
 import { type AnyNotification, isNotification, type NotificationChannelFactory, NotificationManager } from '../notification/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
@@ -201,6 +202,7 @@ export class Application implements ScopeApplication, Services {
     readonly #mailTransports = new Map<string, MailTransportFactory>()
     readonly #notificationChannels = new Map<string, NotificationChannelFactory>()
     readonly #cacheStores = new Map<string, CacheStoreFactory>()
+    readonly #featureStores = new Map<string, FeatureStoreFactory>()
     readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #headDefaults: HeadData[] = []
@@ -612,6 +614,20 @@ export class Application implements ScopeApplication, Services {
             () => new NotificationManager({ channels: this.#notificationChannels, models: () => this.#models, clock: this.#clock }),
             { internal: true },
         )
+        container.singleton(
+            FeatureManager,
+            (app) =>
+                new FeatureManager({
+                    config: config.feature,
+                    clock: this.#clock,
+                    drivers: this.#featureStores,
+                    database: (name) => {
+                        const manager = app.resolve(DatabaseManager)
+                        return manager.connection(name ?? manager.defaultName)
+                    },
+                }),
+            { internal: true },
+        )
         container.singleton(HttpClientManager, () => new HttpClientManager(), { internal: true })
         container.singleton(
             StorageManager,
@@ -892,6 +908,32 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
             }
         }
+        // Features: their names are what values are stored under, so two features cannot share one.
+        const featureNames = new Map<string, { feature: AnyFeature; source: string }>()
+        const addFeature = (feature: AnyFeature, source: string) => {
+            const earlier = featureNames.get(feature.name)
+            if (earlier === undefined) {
+                featureNames.set(feature.name, { feature, source })
+                this.resolve(FeatureManager).define(feature)
+            } else if (earlier.feature !== feature) {
+                problem('E_DUPLICATE_FEATURE', `Two features are named "${feature.name}":\n  ${earlier.source}\n  ${source}`)
+            }
+        }
+        for (const value of definitions) if (isFeature(value)) addFeature(value, 'app.add()')
+        if (this.#setup.discovery.features !== false) {
+            const folder = this.#setup.discovery.features
+            try {
+                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                    for (const [name, value] of Object.entries(exports)) {
+                        if (!isFeature(value)) continue
+                        addFeature(value, `${file} ${name}`)
+                        this.#discovered.push(`feature ${value.name} (${file} ${name})`)
+                    }
+                }
+            } catch (error) {
+                problem('E_DISCOVERY_FAILED', `A file in ${folder}/ could not be loaded: ${(error as Error).message}`)
+            }
+        }
         // Models: every file in the folder declares one, so that the checks see them all.
         const models: FoundModel[] = []
         const addModel = (model: RuntimeModel, source: string) => {
@@ -1139,6 +1181,19 @@ export class Application implements ScopeApplication, Services {
                 if (message !== null) problem('E_STORAGE_CONFIG', message)
             }
         }
+        if (!FeatureManager.knows(config.feature.store, this.#featureStores)) {
+            problem(
+                'E_UNKNOWN_DRIVER',
+                `FEATURE_STORE is "${config.feature.store}", which is not a feature store. Use ${FeatureManager.builtInStores.join(' or ')}, or register one with app.feature().extend().`,
+            )
+        }
+        const featureConnection = config.feature.connection
+        if (featureConnection !== null && !this.resolve(DatabaseManager).names().includes(featureConnection)) {
+            problem(
+                'E_DATABASE_CONFIG',
+                `DB_FEATURE_CONNECTION is "${featureConnection}", which is not a database connection. Use one of: ${this.resolve(DatabaseManager).names().join(', ')}.`,
+            )
+        }
         if (!CacheManager.knows(config.cache.store, this.#cacheStores)) {
             problem(
                 'E_UNKNOWN_DRIVER',
@@ -1212,6 +1267,7 @@ export class Application implements ScopeApplication, Services {
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
             notification: () => ({ extend: (name, factory) => void this.#notificationChannels.set(name, factory) }),
+            feature: () => ({ extend: (name, factory) => void this.#featureStores.set(name, factory) }),
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
             storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
             queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),

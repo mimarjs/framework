@@ -182,6 +182,9 @@ describe('make:*', () => {
         ;(await instance.command('make:notification invoices/paid --name=invoices!'))
             .assertExitCode(1)
             .assertErrorOutputContains('"invoices!" cannot name a notification.')
+        ;(await instance.command('make:feature NewDashboard'))
+            .assertOutputContains('Created app/features/new-dashboard.ts')
+            .assertOutputContains('Check it: await feature.active(newDashboard)')
         await instance.app.close()
     })
 
@@ -335,6 +338,8 @@ describe('make:*', () => {
         await run('make:model user')
         await run('make:policy blog-post')
         await run('make:policy User')
+        await run('make:feature new-dashboard')
+        await run('make:feature billing/maintenance-banner --global')
         await instance.app.close()
 
         const routeFile = (lines: string[], extra: string[] = []) => {
@@ -379,6 +384,7 @@ describe('make:*', () => {
             'app/http',
             'app/console',
             'app/events',
+            'app/features',
             'app/jobs',
             'app/listeners',
             'app/models',

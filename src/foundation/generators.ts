@@ -18,6 +18,7 @@ import {
     jobStub,
     listenerStub,
     mailStub,
+    featureStub,
     notificationStub,
     middlewareStub,
     migrationStub,
@@ -688,6 +689,36 @@ const makeNotification = defineCommand({
     },
 })
 
+const makeFeature = defineCommand({
+    name: 'make:feature',
+    description: 'Create a feature flag in app/features.',
+    args: { name: arg.string('The file: new-dashboard, NewDashboard, billing/new-invoices.') },
+    flags: {
+        name: flag.string('The name its values are stored under (default: the path, with dots: billing.new-invoices).').optional(),
+        global: flag.boolean('One value for the whole application, instead of one for each user.'),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:feature new-dashboard' })
+            const base = name.parts[0]!
+            const exported = identifier(camel(base), ['defineFeature', 'User'])
+            const stored = definitionName(flags.name, name, 'a feature')
+            const created = write(
+                `app/features/${[...name.folders, base].join('/')}.ts`,
+                featureStub({
+                    name: exported,
+                    feature: stored,
+                    userImport: flags.global ? null : modelImport(app(), 'User', ['user']).from,
+                }),
+                flags.force,
+            )
+            io.line(`Created ${created}`)
+            io.line(`Features in app/features are found when the application starts. Check it: await feature.active(${exported})`)
+        })
+    },
+})
+
 export const generators = Object.freeze([
     makeHandler,
     makeMiddleware,
@@ -704,4 +735,5 @@ export const generators = Object.freeze([
     makeJob,
     makeMail,
     makeNotification,
+    makeFeature,
 ])

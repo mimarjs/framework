@@ -121,6 +121,18 @@ export interface CacheConfig {
     redisConnection: string
 }
 
+export interface FeatureConfig {
+    /**
+     * The store feature values are kept in: `database` once the application names a database (outside tests), else
+     * `memory`; or one registered with `app.feature().extend()`.
+     */
+    store: string
+    /** The database connection of the `database` store; null for the default connection. */
+    connection: string | null
+    /** The table of the `database` store, made by `feature.createTable()`. */
+    table: string
+}
+
 /** A disk: where files are kept. The driver reads its own settings from the rest. */
 export interface StorageDiskConfig {
     /** `local`, `s3`, or one registered with `app.storage().extend()`. */
@@ -280,6 +292,7 @@ export interface Config {
     mail: MailConfig
     database: DatabaseConfig
     cache: CacheConfig
+    feature: FeatureConfig
     storage: StorageConfig
     redis: RedisConfig
     queue: QueueConfig
@@ -438,6 +451,17 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             connection: env.string('CACHE_CONNECTION') ?? null,
             table: env.string('CACHE_TABLE', 'cache'),
             redisConnection: 'cache',
+        },
+        feature: {
+            // Values go to the database once the application names one, and stay in memory before that and in tests.
+            store: env.string(
+                'FEATURE_STORE',
+                environment !== 'testing' && (env.has('DATABASE_URL') || env.has('DB_CONNECTION') || env.has('DB_DATABASE'))
+                    ? 'database'
+                    : 'memory',
+            ),
+            connection: env.string('DB_FEATURE_CONNECTION') ?? null,
+            table: env.string('DB_FEATURE_TABLE', 'features'),
         },
         storage: {
             default: env.string('FILESYSTEM_DISK', 'local'),
