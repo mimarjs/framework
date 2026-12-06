@@ -2,7 +2,7 @@
 // `node main.ts dev` as a developer runs it: the server, Vite and mimar types. The fixture writes the server's process
 // id to storage/servers.log each time the server starts, and Vite's to storage/vite.pid each time Vite starts.
 import assert from 'node:assert/strict'
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -66,8 +66,15 @@ async function until(check: () => boolean | Promise<boolean>, what: string, time
     assert.fail(`Timed out waiting for ${what}. mimar dev wrote:\n${current.dev?.output() ?? ''}`)
 }
 
-/** Starts `mimar dev` in a fresh copy of the fixture. */
-async function startDev(flags: readonly string[] = []): Promise<Dev> {
+/**
+ * Starts `mimar dev` in a fresh copy of the fixture, with `env` added to its environment; `prepare` runs a command in
+ * the copy first, as `node main.ts <args>`.
+ */
+async function startDev(
+    flags: readonly string[] = [],
+    env: Readonly<Record<string, string>> = {},
+    prepare?: readonly string[],
+): Promise<Dev> {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'mimar-dev-')))
     cpSync(fixture, root, { recursive: true })
     mkdirSync(join(root, 'database'))
@@ -76,15 +83,20 @@ async function startDev(flags: readonly string[] = []): Promise<Dev> {
     symlinkSync(framework, join(root, 'node_modules', 'mimar'), 'junction')
     symlinkSync(realpathSync(join(framework, 'node_modules', 'vite')), join(root, 'node_modules', 'vite'), 'junction')
     const port = await freePort()
+    const environment = {
+        ...process.env,
+        APP_ENV: 'local',
+        APP_KEY: key,
+        LOG_CHANNEL: 'null',
+        VITE_PORT: String(await freePort()),
+        ...env,
+    }
+    if (prepare !== undefined) {
+        execFileSync(process.execPath, ['--conditions=mimar-source', join(root, 'main.ts'), ...prepare], { cwd: root, env: environment })
+    }
     const child = spawn(process.execPath, ['--conditions=mimar-source', join(root, 'main.ts'), 'dev', '--port', String(port), ...flags], {
         cwd: root,
-        env: {
-            ...process.env,
-            APP_ENV: 'local',
-            APP_KEY: key,
-            LOG_CHANNEL: 'null',
-            VITE_PORT: String(await freePort()),
-        },
+        env: environment,
         stdio: ['ignore', 'pipe', 'pipe'],
     })
     let output = ''
@@ -141,6 +153,7 @@ describe('mimar dev', () => {
         assert.ok(existsSync(join(dev.root, '.mimar/routes.ts')))
         assert.equal(dev.servers().length, 1)
         assert.equal(dev.vite(), undefined, '--no-vite leaves Vite out')
+        assert.doesNotMatch(dev.output(), /^queue/m, 'the sync connection needs no worker')
 
         const handler = join(dev.root, 'app/http/handlers/greeting.ts')
         writeFileSync(handler, readFileSync(handler, 'utf8').replace("'Hello'", "'Hello again'"))
@@ -163,6 +176,36 @@ describe('mimar dev', () => {
         await until(async () => (await dev.get('/hello')) === 'Hello again', 'the new route')
         await until(() => readFileSync(join(dev.root, '.mimar/routes.ts'), 'utf8').includes("'/hello'"), 'the routes written again')
         assert.equal(dev.servers().length, 3)
+        await dev.stop()
+    })
+
+    test('with a queue connection, runs a worker, which a change starts again with the server', async () => {
+        const queued = { QUEUE_CONNECTION: 'database', DB_CONNECTION: 'sqlite', DB_DATABASE: 'database/app.sqlite' }
+        const dev = await startDev(['--no-vite'], queued, ['eval', "await (await import('mimar/queue')).queue.createTables()"])
+        await until(() => /queue {2}\| Working the queue "default" on the database connection/.test(dev.output()), 'the worker')
+        await until(async () => (await dev.get('/note')) === 'Queued.', 'the server')
+        const jobs = join(dev.root, 'storage', 'jobs.log')
+        await until(() => existsSync(jobs) && readFileSync(jobs, 'utf8').includes('queued'), 'the job to run')
+        const [worker] = readFileSync(jobs, 'utf8').split(' ')
+        assert.notEqual(Number(worker), dev.servers()[0], 'the worker ran it, not the server')
+
+        const handler = join(dev.root, 'app/http/handlers/greeting.ts')
+        writeFileSync(handler, readFileSync(handler, 'utf8').replace("'Hello'", "'Hello again'"))
+        await until(() => /queue {2}\| app\/http\/handlers\/greeting\.ts changed; restarting/.test(dev.output()), 'the worker to restart')
+        await until(() => (dev.output().match(/queue {2}\| Working the queue/g) ?? []).length === 2, 'the worker to start again')
+        assert.match(dev.output(), /queue {2}\| The worker stopped: asked to stop\./)
+        await dev.stop()
+        assert.doesNotMatch(dev.output(), /queue {2}\| .*exited with code/, 'the worker was never restarted after a crash')
+    })
+
+    test('--no-queue leaves the worker out', async () => {
+        const dev = await startDev(['--no-vite', '--no-queue'], {
+            QUEUE_CONNECTION: 'database',
+            DB_CONNECTION: 'sqlite',
+            DB_DATABASE: 'database/app.sqlite',
+        })
+        await until(async () => (await dev.get('/greeting')) === 'Hello', 'the server')
+        assert.doesNotMatch(dev.output(), /queue/)
         await dev.stop()
     })
 
