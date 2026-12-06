@@ -348,13 +348,13 @@ const down = defineCommand({
     description: 'Put the application into maintenance mode: every request gets 503 until "npx mimar up".',
     flags: {
         secret: flag.string('A path segment that lets a browser in while the application is down (visit /<secret>).').optional(),
-        withSecret: flag.boolean('Generate the secret and print it.'),
+        'with-secret': flag.boolean('Generate the secret and print it.'),
         retry: flag.number('Seconds for the Retry-After header.').optional(),
     },
     run({ flags, io }) {
         const application = app()
         const file = application.path('storage', 'framework', 'down')
-        const secret = flags.withSecret ? randomBytes(18).toString('base64url') : (flags.secret ?? null)
+        const secret = flags['with-secret'] ? randomBytes(18).toString('base64url') : (flags.secret ?? null)
         if (secret !== null && !/^[\w-]+$/.test(secret)) {
             io.error('The secret may contain only letters, digits, - and _: it becomes a path, /<secret>.')
             return 1

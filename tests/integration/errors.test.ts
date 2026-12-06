@@ -202,6 +202,25 @@ describe('maintenance mode', () => {
         }
         await instance.app.close()
     })
+
+    test('down --with-secret makes up a secret and prints the link that lets a browser in', async () => {
+        const instance = await app()
+        const file = join(instance.app.basePath, 'storage', 'framework', 'down')
+        try {
+            const down = await instance.command('down', ['--with-secret'])
+            down.assertSuccessful()
+            const link = /Visit (\S+) to use it anyway/.exec(down.output)?.[1]
+            assert.ok(link !== undefined, down.output)
+            const secret = new URL(link).pathname.slice(1)
+            assert.match(secret, /^[\w-]{24}$/)
+            ;(await instance.get('/post')).assertStatus(503)
+            ;(await instance.get(`/${secret}`)).assertRedirect('/')
+            ;(await instance.get('/post')).assertOk()
+        } finally {
+            rmSync(file, { force: true })
+        }
+        await instance.app.close()
+    })
 })
 
 describe('forms', () => {
