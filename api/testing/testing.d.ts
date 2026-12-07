@@ -10,7 +10,9 @@ import type { WorkerOptions, WorkerResult } from '../queue/index.ts';
 import { type SessionData } from '../session/index.ts';
 import type { DurationInput, Frozen, Key } from '../support/index.ts';
 import { TestClock } from '../time/index.ts';
+import type { AnyWorkflow, WorkflowInput, WorkflowOutput } from '../workflow/index.ts';
 import { TestResponse } from './response.ts';
+import { type RunWorkflowArgs, type TestRun } from './workflow.ts';
 export interface RequestOptions {
     headers?: Readonly<Record<string, string>>;
     query?: Readonly<Record<string, string | number | boolean>>;
@@ -113,6 +115,12 @@ export declare class TestApplication {
      * `watchdog: true` asks for one.
      */
     work(options?: WorkerOptions): Promise<WorkerResult>;
+    /**
+     * Starts a run of `workflow` in this application's workflow store and advances it in this process, without a queue or
+     * a worker, until it ends or waits: `const run = await app.runWorkflow(OnboardUser, { userId: user.id })`. The run
+     * advances again when the test calls `run.advance()` (after `app.travel()`, for a sleep) or `run.resume()`.
+     */
+    runWorkflow<W extends AnyWorkflow>(workflow: W, ...args: RunWorkflowArgs<WorkflowInput<W>>): Promise<TestRun<Awaited<WorkflowOutput<W>>>>;
     /** Moves the application's clock forward (or back). */
     travel(duration: DurationInput): void;
     travelTo(instant: Temporal.Instant): void;

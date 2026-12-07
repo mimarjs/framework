@@ -1,16 +1,18 @@
 // `workflow`: the workflow helpers. `workflow.createTables()` makes the `database` store's tables in a migration;
 // `workflow.find(id)` reads a run with its steps; `workflow.resume(token, value)` gives a value to the run that waits
 // for the token, and `workflow.resumeUrl()` / `workflow.webhookUrl()` make signed URLs that do it; `workflow.cancel(id)`
-// cancels a run, `workflow.retry(id)` makes a failed run go on, and `workflow.list()` lists runs. Also the handler of
-// the route those URLs point at.
+// cancels a run, `workflow.retry(id)` makes a failed run go on, and `workflow.list()` lists runs; `workflow.fake()`
+// records starts instead of starting runs, in tests. Also the handler of the route those URLs point at.
 import { HttpError } from '../errors/index.ts'
 import { type HttpRequest, type HttpResponse, InvalidSignatureError, json } from '../http/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { decodePlainData } from '../support/index.ts'
 import { createWorkflowTables } from './database.ts'
+import type { WorkflowFake } from './fake.ts'
 import { type Resumed, type ResumeUrlOptions, type RunInfo, type RunSummary, WorkflowManager } from './manager.ts'
 import type { RunFilter } from './store.ts'
 import type { Token, TokenLike } from './token.ts'
+import type { AnyWorkflow } from './workflow.ts'
 
 function manager(helper: string): WorkflowManager {
     return currentApplication(helper).resolve(WorkflowManager)
@@ -54,6 +56,11 @@ export const workflow = Object.freeze({
     retry: (id: string): Promise<boolean> => manager('workflow.retry()').retry(id),
     /** The runs with this status, workflow name and attributes, newest first: at most 100 unless `limit` says more. */
     list: (filter?: RunFilter): Promise<RunSummary[]> => manager('workflow.list()').list(filter),
+    /**
+     * Records the runs the application starts instead of starting them, for the rest of the test: `const started =
+     * workflow.fake()`, or `workflow.fake([OnboardUser])` to catch only some. A faked start saves nothing and runs nothing.
+     */
+    fake: (only?: readonly AnyWorkflow[]): WorkflowFake => manager('workflow.fake()').fake(only),
 })
 
 /**

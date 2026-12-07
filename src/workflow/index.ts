@@ -11,6 +11,7 @@ export {
     workflowWaitColumns,
 } from './database.ts'
 export {
+    ChildWorkflowError,
     InvalidWorkflowError,
     PermanentFailure,
     StepFailedError,
@@ -24,6 +25,7 @@ export {
     WorkflowReplayError,
 } from './errors.ts'
 export { RunCancelled, RunCompleted, RunFailed, runEvents } from './events.ts'
+export { type StartedRun, WorkflowFake } from './fake.ts'
 export {
     type AdvancePayload,
     advanceJob,
@@ -40,6 +42,7 @@ export {
 } from './manager.ts'
 export { resumeRequest, workflow } from './module.ts'
 export {
+    type ChildArgs,
     type Inbox,
     type Run,
     type StepInfo,

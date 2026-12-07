@@ -187,6 +187,21 @@ export const ${stub.name} = defineJob({
 `
 }
 
+export function workflowStub(stub: { readonly name: string; readonly workflow: string }): string {
+    return `import { defineWorkflow } from 'mimarjs/workflow'
+
+// The handler runs from the top on every advance, and each step that has run gives back its stored result. Decide only
+// from the input and from what run.* calls give; put queries, mail, HTTP calls and the time in steps.
+export const ${stub.name} = defineWorkflow('${stub.workflow}', async (run, input: { id: number }) => {
+    const found = await run.step('first step', () => input.id)
+    await run.sleep('1 day')
+    await run.step('second step', () => {
+        void found
+    })
+})
+`
+}
+
 export function mailStub(stub: { readonly name: string; readonly mail: string | null; readonly subject: string }): string {
     return `import { button, defineMail, mailLayout } from 'mimarjs/mail'
 import { html } from 'mimarjs/view'

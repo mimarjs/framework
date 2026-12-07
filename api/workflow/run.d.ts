@@ -4,7 +4,7 @@ import { type Clock, type DurationInput } from '../support/index.ts';
 import { TokenTakenError, WorkflowReplayError } from './errors.ts';
 import type { Entry, EntryKind, RunAttributes, RunRecord, WorkflowStore } from './store.ts';
 import { type TokenLike } from './token.ts';
-import type { AnyWorkflow } from './workflow.ts';
+import { type AnyWorkflow, type Workflow } from './workflow.ts';
 type TemporalValue = Temporal.Instant | Temporal.ZonedDateTime | Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime | Temporal.PlainYearMonth | Temporal.PlainMonthDay | Temporal.Duration;
 /**
  * What a step may return: plain data (JSON values and Temporal values), or nothing. A model instance, a Date, a Map or
@@ -55,6 +55,8 @@ export interface Inbox<T> {
     next(): Promise<T>;
     next(options: WaitOptions): Promise<T | null>;
 }
+/** The arguments of `run.child()` after the workflow: the input, which may be left out when it takes none, then the name. */
+export type ChildArgs<Input> = undefined extends Input ? [input?: Input, name?: string] : null extends Input ? [input?: Input, name?: string] : [input: Input, name?: string];
 /** What a workflow's handler receives: its run. Every `run.*` call is recorded, so a replay gives the same answers. */
 export interface Run {
     readonly id: string;
@@ -86,6 +88,13 @@ export interface Run {
     waitFor<T = unknown>(token: TokenLike<T>, options: WaitOptions): Promise<T | null>;
     /** A token that takes many values, such as votes or replies: `const vote = await votes.next({ timeout: '5 days' })`. */
     inbox<T = unknown>(token: TokenLike<T>): Inbox<T>;
+    /**
+     * Starts a run of another workflow, on that workflow's queue, and suspends this run until the child ends; gives what
+     * the child returned. A child that fails or is cancelled throws ChildWorkflowError, now and on every replay. The child
+     * starts once: a replay finds it in the journal. A child is named by its workflow; name the call when a run starts
+     * one workflow more than once: `run.child(ShipParcel, { parcelId }, \`ship parcel ${parcelId}\`)`.
+     */
+    child<I, O>(workflow: Workflow<I, O>, ...args: ChildArgs<I>): Promise<O>;
     /** The time, read once and recorded. */
     now(): Promise<Temporal.Instant>;
     /** A random number from 0 up to 1, made once and recorded. */
@@ -133,6 +142,36 @@ export type Driven = {
     readonly kind: 'store';
     readonly error: unknown;
 };
+/** The run that started a child, and the token the child resumes when it ends. */
+export interface ParentLink {
+    readonly run: string;
+    readonly token: string;
+}
+/** How a child run ended: the value it resumes its parent's token with. */
+export type ChildEnded = {
+    readonly status: 'completed';
+    readonly output: unknown;
+} | {
+    readonly status: 'failed';
+    readonly error: string;
+} | {
+    readonly status: 'cancelled';
+    readonly reason: string | null;
+};
+/** The token a parent run waits on for its child's end. */
+export declare function childToken(run: string): string;
+/** What a drive needs from the manager to start child runs. */
+export interface ChildRuns {
+    /** Throws when the application does not register the workflow. */
+    check(workflow: AnyWorkflow): void;
+    /** Saves the child run with this id and queues its first advance. */
+    start(child: {
+        readonly workflow: AnyWorkflow;
+        readonly input: unknown;
+        readonly id: string;
+        readonly parent: ParentLink;
+    }): Promise<void>;
+}
 export interface DriveOptions {
     readonly workflow: AnyWorkflow;
     readonly record: RunRecord;
@@ -148,6 +187,10 @@ export interface DriveOptions {
     readonly check: boolean;
     /** Aborted when the worker stops: given to step functions. */
     readonly signal: AbortSignal;
+    /** Starts child runs. */
+    readonly children: ChildRuns;
+    /** Results a test gave for steps, by name: such a step is recorded as completed after no tries, and never runs. */
+    readonly stubs?: ReadonlyMap<string, unknown> | undefined;
 }
 export interface DriveResult {
     readonly driven: Driven;

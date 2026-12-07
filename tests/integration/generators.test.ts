@@ -10,6 +10,7 @@ import { after, describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Application } from 'mimarjs'
 import { createTestApp, type TestApplication } from 'mimarjs/testing'
+import type { Workflow } from 'mimarjs/workflow'
 
 const framework = join(import.meta.dirname, '..', '..')
 const roots: string[] = []
@@ -173,6 +174,12 @@ describe('make:*', () => {
         ;(await instance.command('make:job posts/Publish --name=posts!'))
             .assertExitCode(1)
             .assertErrorOutputContains('"posts!" cannot name a job.')
+        ;(await instance.command('make:workflow OnboardUser'))
+            .assertOutputContains('Created app/workflows/onboard-user.ts')
+            .assertOutputContains('Start it: await OnboardUser.start({ id: 1 })')
+        ;(await instance.command('make:workflow users/onboard --name=users!'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('"users!" cannot name a workflow.')
         ;(await instance.command('make:mail OrderShipped'))
             .assertOutputContains('Created app/mail/order-shipped.ts')
             .assertOutputContains('Send it: await mail.to(user).send(OrderShipped.with({ name: user.name, url }))')
@@ -328,6 +335,8 @@ describe('make:*', () => {
         await run('make:listener send-receipt --event=order-placed --queued')
         await run('make:listener notify/warehouse --event=orders/shipped')
         await run('make:job publish-post --name=posts.publish')
+        await run('make:workflow onboard-user')
+        await run('make:workflow users/verify --name=users.verify')
         await run('make:mail order-shipped')
         await run('make:mail invoices/paid --name=invoices.paid')
         await run('make:notification invoice-paid --queued')
@@ -391,6 +400,7 @@ describe('make:*', () => {
             'app/notifications',
             'app/policies',
             'app/providers/billing-service-provider.ts',
+            'app/workflows',
             'tests/feature',
             'tests/unit',
         ].map((path) => join(root, path))
@@ -425,6 +435,14 @@ describe('make:*', () => {
         assert.ok(app.providers.some((provider) => provider.name === 'billing'))
         ;(await served.command('migrate')).assertSuccessful().assertOutputContains('create_blog_posts_table')
         ;(await served.command('model:show BlogPost')).assertSuccessful().assertOutputContains('Table        blog_posts')
+        const { OnboardUser } = (await import(pathToFileURL(join(root, 'app', 'workflows', 'onboard-user.ts')).href)) as {
+            OnboardUser: Workflow<{ id: number }, void>
+        }
+        served.freezeTime()
+        const onboarding = await served.runWorkflow(OnboardUser, { id: 1 })
+        onboarding.assertSleeping().assertStepRan('first step')
+        served.travel('1 day')
+        ;(await onboarding.advance()).assertCompleted().assertStepRan('second step')
         await served.app.close()
     })
 })

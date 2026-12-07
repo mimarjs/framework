@@ -22,6 +22,21 @@ export declare class StepFailedError extends MimarError {
     readonly reason: string;
     constructor(step: string, tries: number, reason: string);
 }
+/**
+ * What `run.child()` throws when the child run failed or was cancelled. On every later advance it throws it again, with
+ * the same message, without starting the child again. Catch it to compensate.
+ */
+export declare class ChildWorkflowError extends MimarError {
+    /** The child run's id. */
+    readonly run: string;
+    /** The child's workflow. */
+    readonly workflow: string;
+    /** How the child ended. */
+    readonly ended: 'failed' | 'cancelled';
+    /** The child's error, or the reason it was cancelled (null when none was given). */
+    readonly reason: string | null;
+    constructor(workflow: string, run: string, status: 'failed' | 'cancelled', reason: string | null);
+}
 /** The error of a step attempt that ran past its timeout. */
 export declare class StepTimeoutError extends MimarError {
     constructor(step: string, timeout: number);

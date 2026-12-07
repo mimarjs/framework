@@ -9,6 +9,10 @@
 //
 // A run whose workflow the application does not register (a deploy renamed or removed it, or has not reached this
 // worker yet) waits while its advance is tried again, and fails at the advance's last try, naming the workflow.
+//
+// A child run (`run.child()`) keeps its parent's run and token in its context. When it ends, it resumes the parent's
+// token with how it ended, before its end is saved: a worker that stops between the two leaves the child to an advance
+// that ends it again, and the parent reads the first value.
 import diagnostics from 'node:diagnostics_channel'
 import type { WorkflowConfig } from '../config/index.ts'
 import type { Encrypter } from '../crypt/index.ts'
@@ -47,7 +51,18 @@ import {
     WorkflowReplayError,
 } from './errors.ts'
 import { RunCancelled, RunCompleted, RunFailed } from './events.ts'
-import { checkAttributes, type DriveResult, type Driven, drive, entryKey, errorText } from './run.ts'
+import { WorkflowFake } from './fake.ts'
+import {
+    type ChildEnded,
+    type ChildRuns,
+    checkAttributes,
+    type DriveResult,
+    type Driven,
+    drive,
+    entryKey,
+    errorText,
+    type ParentLink,
+} from './run.ts'
 import {
     type Entry,
     type EntryKind,
@@ -131,11 +146,14 @@ export interface ResumeUrlOptions {
     readonly expires?: DurationInput | Temporal.Instant
 }
 
-/** A step, sleep or wait of a run, as `workflow.find()` gives it. */
+/** A step, sleep, wait or child of a run, as `workflow.find()` gives it. */
 export interface StepRecord {
-    /** `step`, `sleep`, `wait` (a `run.waitFor()`) or `inbox` (one read of an inbox). */
-    readonly kind: Extract<EntryKind, 'step' | 'sleep' | 'wait' | 'inbox'>
-    /** The step's or sleep's name, the wait's token, or the inbox's token and the read's number: `votes.7 #2`. */
+    /** `step`, `sleep`, `wait` (a `run.waitFor()`), `inbox` (one read of an inbox) or `child` (a `run.child()`). */
+    readonly kind: Extract<EntryKind, 'step' | 'sleep' | 'wait' | 'inbox' | 'child'>
+    /**
+     * The step's or sleep's name, the wait's token, the inbox's token and the read's number (`votes.7 #2`), or the
+     * child's name. A child's output is `{ run, workflow }`, with the child's `output` once it has completed.
+     */
     readonly name: string
     readonly status: EntryStatus
     readonly tries: number
@@ -198,6 +216,14 @@ export class WorkflowManager extends WorkflowStarter {
     readonly #drivers: ReadonlyMap<string, WorkflowStoreFactory>
     readonly #stores = new Map<string, WorkflowStore>()
     readonly #workflows = new Map<string, AnyWorkflow>()
+    /** Step results tests gave, by run. */
+    readonly #stubs = new Map<string, ReadonlyMap<string, unknown>>()
+    #fake: { readonly fake: WorkflowFake; readonly only: ReadonlySet<AnyWorkflow> | null } | null = null
+    /** How an advance starts child runs. */
+    readonly #children: ChildRuns = {
+        check: (workflow) => this.#registered(workflow),
+        start: (child) => this.#startChild(child),
+    }
 
     constructor(options: WorkflowManagerOptions) {
         super()
@@ -251,12 +277,16 @@ export class WorkflowManager extends WorkflowStarter {
 
     // ── starting ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-    async start(workflow: AnyWorkflow, input: unknown, options: StartOptions): Promise<Started> {
-        refuseOutsideStep(`started the workflow "${workflow.name}"`)
+    /** Throws unless the application registers this workflow under its name. */
+    #registered(workflow: AnyWorkflow): void {
         if (this.#workflows.get(workflow.name) !== workflow) throw new UnregisteredWorkflowError(workflow.name)
+    }
+
+    /** The run `start` saves, checked: its input, attributes, tokens, unique key, delay, queue and context. */
+    #newRun(workflow: AnyWorkflow, input: unknown, options: StartOptions, child: { id: string; parent: ParentLink } | null = null): NewRun {
         let encoded: string
         try {
-            encoded = encodePlainData(input)
+            encoded = encodePlainData(input ?? null)
         } catch (error) {
             if (error instanceof NotPlainDataError) throw new WorkflowInputError(workflow.name, error)
             throw error
@@ -280,11 +310,13 @@ export class WorkflowManager extends WorkflowStarter {
         const queue = this.#options.queue()
         const connection = options.connection ?? workflow.connection ?? queue.config.default
         const now = this.#options.clock.now()
-        const run: NewRun = {
-            id: ulid(now.epochMilliseconds),
+        // A connection that is not configured fails the start, not the first advance.
+        queue.isSync(connection)
+        return {
+            id: child?.id ?? ulid(now.epochMilliseconds),
             name: workflow.name,
             input: encoded,
-            context: this.#captureContext(workflow.name),
+            context: this.#captureContext(workflow.name, child?.parent ?? null),
             connection,
             queue: options.queue ?? workflow.queue ?? queue.defaultQueue(connection),
             createdAt: now,
@@ -293,8 +325,31 @@ export class WorkflowManager extends WorkflowStarter {
             unique,
             tokens,
         }
-        // A connection that is not configured fails the start, not the first advance.
-        queue.isSync(connection)
+    }
+
+    async start(workflow: AnyWorkflow, input: unknown, options: StartOptions): Promise<Started> {
+        refuseOutsideStep(`started the workflow "${workflow.name}"`)
+        this.#registered(workflow)
+        const run = this.#newRun(workflow, input, options)
+        const now = run.createdAt
+        const transaction = this.#transaction()
+        const fake = this.#faked(workflow)
+        if (fake !== null) {
+            const started = {
+                workflow,
+                input: decodePlainData(run.input),
+                id: run.id,
+                connection: run.connection,
+                queue: run.queue,
+                delay: run.wakeAt.epochMilliseconds - now.epochMilliseconds,
+                unique: run.unique,
+                attributes: run.attributes,
+                claim: run.tokens,
+            }
+            if (transaction === null) fake.record(started)
+            else await transaction.afterCommit(() => fake.record(started))
+            return { id: run.id, existing: false, pending: transaction !== null }
+        }
         const begin = async (): Promise<Started> => {
             const created = await this.store().create(run)
             if (created.kind === 'existing') return { id: created.id, existing: true, pending: false }
@@ -302,7 +357,6 @@ export class WorkflowManager extends WorkflowStarter {
             await this.#schedule(run, run.wakeAt, now)
             return { id: run.id, existing: false, pending: false }
         }
-        const transaction = this.#transaction()
         if (transaction === null) return begin()
         await transaction.afterCommit(() =>
             begin().then(
@@ -311,6 +365,71 @@ export class WorkflowManager extends WorkflowStarter {
             ),
         )
         return { id: run.id, existing: false, pending: true }
+    }
+
+    /**
+     * Saves a run as `start` does, without queueing its first advance and without waiting for a transaction: the caller
+     * advances it, as `app.runWorkflow()` does in a test.
+     */
+    async create(workflow: AnyWorkflow, input: unknown, options: StartOptions = {}): Promise<Started> {
+        this.#registered(workflow)
+        const run = this.#newRun(workflow, input, options)
+        const created = await this.store().create(run)
+        if (created.kind === 'existing') return { id: created.id, existing: true, pending: false }
+        if (created.kind === 'taken') throw new TokenTakenError(workflow.name, 'claims', created.token, created.owner)
+        return { id: run.id, existing: false, pending: false }
+    }
+
+    /** Saves a child run that a run's advance starts, and queues its first advance. */
+    async #startChild(child: {
+        readonly workflow: AnyWorkflow
+        readonly input: unknown
+        readonly id: string
+        readonly parent: ParentLink
+    }): Promise<void> {
+        const run = this.#newRun(child.workflow, child.input, {}, { id: child.id, parent: child.parent })
+        const created = await this.store().create(run)
+        if (created.kind === 'saved') await this.#schedule(run, run.wakeAt, run.createdAt)
+    }
+
+    /**
+     * Resumes the parent of a child run that ended, with how it ended, so the parent's `run.child()` goes on. Nothing
+     * for a run that no run started.
+     */
+    async #notifyParent(run: RunRecord, ended: ChildEnded): Promise<void> {
+        const parent = parentOf(run.context)
+        if (parent === null) return
+        const store = this.store()
+        const now = this.#options.clock.now()
+        const delivery = await store.resume(parent.token, encodePlainData(ended), now)
+        if (delivery.kind !== 'due') return
+        const owner = await store.find(delivery.run)
+        if (owner !== null && owner.status === 'waiting') await this.#schedule(owner, now, now)
+    }
+
+    // ── testing ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+    /**
+     * Records the runs `start` would start instead of starting them (only those of `only`, when given), for the rest of
+     * the test: `const started = workflow.fake()`.
+     */
+    fake(only?: readonly AnyWorkflow[]): WorkflowFake {
+        const fake = new WorkflowFake()
+        this.#fake = { fake, only: only === undefined ? null : new Set(only) }
+        return fake
+    }
+
+    #faked(workflow: AnyWorkflow): WorkflowFake | null {
+        const current = this.#fake
+        return current !== null && (current.only === null || current.only.has(workflow)) ? current.fake : null
+    }
+
+    /**
+     * Gives results for steps of one run, by name: each such step is recorded as completed after no tries, and never runs.
+     * For tests: `app.runWorkflow(Checkout, input, { steps: { 'charge card': receipt } })`.
+     */
+    stubSteps(id: string, steps: Readonly<Record<string, unknown>>): void {
+        this.#stubs.set(id, new Map(Object.entries(steps)))
     }
 
     /** The database connection with an open transaction in this unit of work, or null. */
@@ -325,9 +444,10 @@ export class WorkflowManager extends WorkflowStarter {
         return connection.inTransaction() ? connection : null
     }
 
-    #captureContext(workflow: string): string {
+    #captureContext(workflow: string, parent: ParentLink | null): string {
+        const link = parent === null ? {} : { parent }
         const scope = currentScope()
-        if (scope === undefined) return encodePlainData({ values: {}, hidden: null })
+        if (scope === undefined) return encodePlainData({ values: {}, hidden: null, ...link })
         const values = Object.fromEntries([...scope.values].map(([key, value]) => [key.name, value]))
         const hidden =
             scope.hidden.size === 0
@@ -336,7 +456,7 @@ export class WorkflowManager extends WorkflowStarter {
                       .encrypter()
                       .encrypt(Object.fromEntries([...scope.hidden].map(([key, value]) => [key.name, value])) as JsonValue)
         try {
-            return encodePlainData({ values, hidden })
+            return encodePlainData({ values, hidden, ...link })
         } catch (error) {
             if (!(error instanceof NotPlainDataError)) throw error
             throw new MimarError(
@@ -436,6 +556,7 @@ export class WorkflowManager extends WorkflowStarter {
         const store = this.store()
         const run = await store.find(id)
         if (run === null || !(await store.cancel(id, reason, this.#options.clock.now()))) return false
+        await this.#notifyParent(run, { status: 'cancelled', reason })
         await RunCancelled.dispatch({ runId: id, workflow: run.name, reason })
         return true
     }
@@ -534,6 +655,7 @@ export class WorkflowManager extends WorkflowStarter {
                 await store.release(id, lease, { kind: 'waiting', wakeAt: run.wakeAt }, now)
                 throw error
             }
+            await this.#notifyParent(run, { status: 'failed', error: error.message })
             const released = await store.release(id, lease, { kind: 'failed', error: error.message }, now)
             if (released.kind === 'lost') return
             this.#options.app.report(error, { workflow: run.name, run: run.id })
@@ -573,7 +695,19 @@ export class WorkflowManager extends WorkflowStarter {
         } catch (error) {
             return this.#release(claimed, { kind: 'failed', error: `The run's input could not be read: ${errorText(error)}` }, error)
         }
-        const options = { workflow, record: run, journal, input, store, lease, clock, scope, signal }
+        const options = {
+            workflow,
+            record: run,
+            journal,
+            input,
+            store,
+            lease,
+            clock,
+            scope,
+            signal,
+            children: this.#children,
+            stubs: this.#stubs.get(run.id),
+        }
         const renewal = setInterval(() => {
             store
                 .renew(run.id, lease, leaseMilliseconds)
@@ -647,6 +781,8 @@ export class WorkflowManager extends WorkflowStarter {
     /** Saves how the advance ended and gives up the lease, then queues the next advance of a waiting run. */
     async #release(claimed: Claimed, outcome: Outcome, error: unknown): Promise<Advanced> {
         const { run, lease, store, wokeFor } = claimed
+        if (outcome.kind === 'completed') await this.#notifyParent(run, { status: 'completed', output: decodePlainData(outcome.output) })
+        if (outcome.kind === 'failed') await this.#notifyParent(run, { status: 'failed', error: outcome.error })
         const now = this.#options.clock.now()
         const released = await store.release(run.id, lease, outcome, now)
         if (released.kind === 'lost') return { outcome: 'lost', error: null }
@@ -746,7 +882,13 @@ export class WorkflowManager extends WorkflowStarter {
 }
 
 /** The journal entries `workflow.find()` lists as steps. */
-const stepKinds: readonly EntryKind[] = ['step', 'sleep', 'wait', 'inbox']
+const stepKinds: readonly EntryKind[] = ['step', 'sleep', 'wait', 'inbox', 'child']
+
+/** The run that started a child run, from the child's context, or null. */
+function parentOf(context: string): ParentLink | null {
+    const stored = decodePlainData(context) as { parent?: ParentLink | null }
+    return stored.parent ?? null
+}
 
 /** A run as `workflow.list()` gives it. */
 function summary(run: RunRecord): RunSummary {
