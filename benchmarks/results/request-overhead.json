@@ -1,6 +1,6 @@
 {
     "benchmark": "request overhead",
-    "measured": "2026-12-04",
+    "measured": "2026-12-07",
     "machine": {
         "node": "v26.14.0",
         "cpu": "Apple M4",
@@ -12,28 +12,42 @@
         "warmupSeconds": 3,
         "durationSeconds": 10,
         "connections": 50,
-        "pipelining": 1,
-        "loadGenerator": "autocannon 9, same machine, separate process",
-        "notes": "APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors"
+        "rounds": 3,
+        "loadGenerator": "benchmarks/load.ts: closed-loop keep-alive connections from two worker threads of the harness process, on the same machine as the server; latencies in nanoseconds",
+        "notes": "APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors, maintenance, spoofMethod"
     },
-    "latencyRatio": 32,
-    "throughputShare": 28.5,
+    "latencyRatioP50": 2.46,
+    "throughputShare": 41.7,
     "results": [
         {
             "scenario": "bare node:http, JSON",
-            "requestsPerSecond": 171980,
-            "latencyAverage": 0.01,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
+            "requestsPerSecond": 201526,
+            "latencyMean": 0.248,
+            "latencyP50": 0.232,
+            "latencyP90": 0.274,
+            "latencyP99": 0.505,
+            "latencyMax": 6.541,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                203840,
+                201526,
+                201136
+            ]
         },
         {
             "scenario": "http/app.ts GET /api/greetings through the full stack",
-            "requestsPerSecond": 49037,
-            "latencyAverage": 0.32,
-            "latencyP50": 0,
-            "latencyP99": 1,
-            "errors": 0
+            "requestsPerSecond": 83955,
+            "latencyMean": 0.595,
+            "latencyP50": 0.571,
+            "latencyP90": 0.608,
+            "latencyP99": 1.154,
+            "latencyMax": 4.76,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                84564,
+                83758,
+                83955
+            ]
         }
     ]
 }

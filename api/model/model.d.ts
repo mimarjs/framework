@@ -34,6 +34,8 @@ export declare function isModel(value: unknown): value is RuntimeModel;
 export declare function relationsOf(model: RuntimeModel): Readonly<Record<string, Relation>>;
 /** The key `toWire()` (in `mimarjs/http`) looks for: a row's wire form is its JSON. */
 declare const toWireKey: unique symbol;
+/** The key `toWire()` asks first: the properties it sends of a row, which it converts itself, walking each value once. */
+declare const wireKeysKey: unique symbol;
 /** The key validation's database rules (`unique`, `exists`) ask a model under, so validation never imports the database. */
 declare const presenceKey: unique symbol;
 /** The base of every model. Its statics act on the model's table; its methods on one row. */
@@ -93,6 +95,8 @@ export declare class ModelBase {
     related(name: unknown): ModelQuery;
     /** The row as `toWire()` sends it: the same as its JSON. */
     [toWireKey](): Record<string, unknown>;
+    /** The properties `toWire()` sends: the columns but the hidden ones, and the relationships loaded. */
+    [wireKeysKey](): readonly string[];
     /** What a row is called when it is passed where plain data belongs: a cached value, a job's payload. */
     [plainDataKey](): PlainDataDescription;
     /** The columns, minus hidden ones, and the relationships loaded, recursively. */

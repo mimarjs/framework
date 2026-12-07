@@ -1,0 +1,28 @@
+{
+    "benchmark": "cold boot",
+    "measured": "2026-12-07",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "runs": 10,
+        "warmups": 2,
+        "notes": "database/app.ts on the built package (dist), as an application loads it; the time from spawning `node app.ts serve` to the line it prints when it listens; APP_ENV=production. The application has no files to discover, so the manifest saves little here."
+    },
+    "discovery": {
+        "median": 111.9,
+        "min": 106.5,
+        "max": 115.8,
+        "runs": 10
+    },
+    "manifest": {
+        "median": 110.5,
+        "min": 107.2,
+        "max": 115.8,
+        "runs": 10
+    }
+}

@@ -1,73 +1,69 @@
 {
-    "measured": "2026-12-04",
+    "measured": "2026-12-07",
     "node": "v26.14.0",
     "typescript": "Version 7.0.2",
     "machine": "Apple M4, 10 cores, 16 GB, darwin/arm64",
-    "source": "API design spikes 01 (models), 02 (routes and pages), 03 (validation)",
+    "source": "the built package (dist/*.d.ts): mimarjs/model, mimarjs/routing, mimarjs/validation, mimarjs/inertia, mimarjs/client",
     "method": "Median of three full `tsc --noEmit --extendedDiagnostics` runs after one warm-up; then an `--incremental` run after one handler file changed.",
-    "budget": {
-        "models": 100,
-        "seconds": 15
-    },
     "results": [
         {
             "models": 20,
-            "files": 65,
+            "files": 61,
             "handlers": 60,
             "routes": 60,
             "inputs": 20,
             "pages": 40,
             "full": {
-                "seconds": 0.1,
-                "memoryMegabytes": 69,
-                "instantiations": 203744,
-                "types": 31828
+                "seconds": 0.37,
+                "memoryMegabytes": 150,
+                "instantiations": 509955,
+                "types": 64131
             },
             "oneFileChanged": {
-                "seconds": 0.09,
-                "memoryMegabytes": 49,
-                "instantiations": 50912,
-                "types": 10500
+                "seconds": 0.22,
+                "memoryMegabytes": 110,
+                "instantiations": 84810,
+                "types": 16222
             }
         },
         {
             "models": 100,
-            "files": 305,
+            "files": 301,
             "handlers": 300,
             "routes": 300,
             "inputs": 100,
             "pages": 200,
             "full": {
-                "seconds": 0.27,
-                "memoryMegabytes": 183,
-                "instantiations": 940274,
-                "types": 123252
+                "seconds": 0.56,
+                "memoryMegabytes": 365,
+                "instantiations": 2367450,
+                "types": 253483
             },
             "oneFileChanged": {
-                "seconds": 0.18,
-                "memoryMegabytes": 91,
-                "instantiations": 207726,
-                "types": 36839
+                "seconds": 0.48,
+                "memoryMegabytes": 168,
+                "instantiations": 284798,
+                "types": 48876
             }
         },
         {
             "models": 300,
-            "files": 905,
+            "files": 901,
             "handlers": 900,
             "routes": 900,
             "inputs": 300,
             "pages": 600,
             "full": {
-                "seconds": 0.72,
-                "memoryMegabytes": 463,
-                "instantiations": 2782275,
-                "types": 349353
+                "seconds": 1.7,
+                "memoryMegabytes": 885,
+                "instantiations": 7034068,
+                "types": 726564
             },
             "oneFileChanged": {
-                "seconds": 0.47,
-                "memoryMegabytes": 196,
-                "instantiations": 599726,
-                "types": 102637
+                "seconds": 1.09,
+                "memoryMegabytes": 304,
+                "instantiations": 783798,
+                "types": 130074
             }
         }
     ]

@@ -71,6 +71,10 @@ test('duration accepts the literal grammar and says what is wrong', () => {
         message: `"soon" is not a duration. Write it like '500ms', '30s', '5m', '2h', '1d', '1w', or '5 minutes', or pass a Temporal.Duration.`,
     })
     assert.equal(milliseconds('2s'), 2000)
+    for (const text of ['500ms', '1.5s', '0.0004s', '1.0005ms', '5m', '2 hours', '1d', '1w', '3 milliseconds'] as const) {
+        assert.equal(milliseconds(text), duration(text).total('milliseconds'), text)
+    }
+    assert.throws(() => milliseconds('soon' as never), { code: 'E_INVALID_DURATION' })
     assert.throws(() => milliseconds(Temporal.Duration.from({ months: 1 })), { code: 'E_CALENDAR_DURATION' })
 })
 

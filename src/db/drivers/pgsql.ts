@@ -2,7 +2,7 @@
 // connection; the session runs in UTC; result values are parsed by column type (timestamps to `Temporal.Instant`,
 // `bigint` to an exact number or bigint, `numeric` kept as a string). A canceled request cancels its running query on
 // the server, and the connection goes back to the pool.
-import { type BindStyle, bindValue, parseInstant, safeInteger } from '../codec.ts'
+import { type BindStyle, bindValue, readInstant, safeInteger } from '../codec.ts'
 import type {
     AcquireOptions,
     Connection,
@@ -56,7 +56,7 @@ function lenient(parse: (text: string) => unknown): (text: string) => unknown {
 
 /** Parsers by type OID; others are `pg`'s own (JSON parsed, `bytea` as a Buffer, booleans, small integers). */
 function typeParsers(pg: PgModule): { getTypeParser(oid: number, format?: string): (text: string) => unknown } {
-    const instant = lenient(parseInstant)
+    const instant = lenient(readInstant)
     const own: Record<number, (text: string) => unknown> = {
         20: (text) => safeInteger(BigInt(text)), // int8
         1082: lenient((text) => Temporal.PlainDate.from(text)), // date

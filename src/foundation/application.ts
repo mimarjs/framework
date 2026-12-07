@@ -26,6 +26,7 @@ import {
     HttpServer,
     html,
     MiddlewareConfig,
+    MaintenanceMode,
     maintenance,
     RateLimiter,
     CacheRateLimitStore,
@@ -677,6 +678,7 @@ export class Application implements ScopeApplication, Services {
             }
         }
         container.singleton(Translator, () => new Translator(catalogues), { internal: true })
+        container.singleton(MaintenanceMode, () => new MaintenanceMode(this.path('storage', 'framework', 'down')), { internal: true })
         container.singleton(
             SessionManager,
             (app) =>
@@ -895,7 +897,7 @@ export class Application implements ScopeApplication, Services {
                 securityHeaders(),
                 ...(config.app.environment === 'production' ? [trustHosts([new URL(config.app.url).hostname])] : []),
                 cors(),
-                maintenance({ file: this.path('storage', 'framework', 'down') }),
+                maintenance({ mode: this.resolve(MaintenanceMode) }),
                 spoofMethod(),
             ],
             web: [encryptCookies(), startSession(), csrf(), ...(authRegistry.guard === null ? [] : [startAuth()])],

@@ -88,10 +88,14 @@ export async function writeToNode(
     signal: AbortSignal,
     secure = false,
 ): Promise<void> {
-    const bytes = bodyBytes(response)
+    const body = response.body
+    // Text is written as it is: Node sends a string body in one write with the headers.
+    const bytes = body.kind === 'text' ? body.text : bodyBytes(response)
     const headers: Record<string, string | string[]> = { ...response.headers }
     if (response.cookies.length > 0) headers['set-cookie'] = response.cookies.map((cookie) => serializeCookie(cookie, secure))
-    if (bytes !== null && response.statusCode !== 204 && response.statusCode !== 304) headers['content-length'] = String(bytes.byteLength)
+    if (bytes !== null && response.statusCode !== 204 && response.statusCode !== 304) {
+        headers['content-length'] = String(typeof bytes === 'string' ? Buffer.byteLength(bytes) : bytes.byteLength)
+    }
     target.writeHead(response.statusCode, headers)
     if (head || response.statusCode === 204 || response.statusCode === 304) {
         target.end()
@@ -101,7 +105,6 @@ export async function writeToNode(
         target.end(bytes)
         return
     }
-    const body = response.body
     if (body.kind === 'file') {
         await pipeline(createReadStream(body.path), target)
         return

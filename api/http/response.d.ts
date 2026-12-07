@@ -81,6 +81,11 @@ export declare class HttpResponse<Page = unknown> {
     /** For a redirect: a copy with a fragment on the target. */
     withFragment(fragment: string): HttpResponse<Page>;
 }
+/**
+ * A copy of `response` with headers the framework itself sets: lower-case names, values without line breaks, so they
+ * are not checked again. For the module's own middleware; not exported from it.
+ */
+export declare function withFrameworkHeaders<Page>(response: HttpResponse<Page>, headers: Readonly<Record<string, string>>): HttpResponse<Page>;
 /** A JSON response. The data goes through the wire rules (`toWire`) when it is sent. */
 export declare function json(data: unknown, status?: number): HttpResponse<null>;
 /** 201 Created, with an optional Location. */

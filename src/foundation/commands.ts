@@ -10,6 +10,7 @@ import { inspect } from 'node:util'
 import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { generateKey } from '../crypt/index.ts'
+import { MaintenanceMode } from '../http/index.ts'
 import { processEnvironment } from '../env/index.ts'
 import { log } from '../log/index.ts'
 import { compareModels, describeModel, displayName } from '../model/index.ts'
@@ -339,14 +340,12 @@ const down = defineCommand({
     },
     run({ flags, io }) {
         const application = app()
-        const file = application.path('storage', 'framework', 'down')
         const secret = flags['with-secret'] ? randomBytes(18).toString('base64url') : (flags.secret ?? null)
         if (secret !== null && !/^[\w-]+$/.test(secret)) {
             io.error('The secret may contain only letters, digits, - and _: it becomes a path, /<secret>.')
             return 1
         }
-        mkdirSync(application.path('storage', 'framework'), { recursive: true })
-        writeFileSync(file, `${JSON.stringify({ time: now().epochMilliseconds, secret, retry: flags.retry ?? null })}\n`)
+        application.resolve(MaintenanceMode).activate({ time: now().epochMilliseconds, secret, retry: flags.retry ?? null })
         io.success('The application is now in maintenance mode.')
         if (secret !== null) io.line(`Visit ${new URL(`/${secret}`, application.config.app.url).href} to use it anyway.`)
     },
@@ -356,12 +355,12 @@ const up = defineCommand({
     name: 'up',
     description: 'Bring the application out of maintenance mode.',
     run({ io }) {
-        const file = app().path('storage', 'framework', 'down')
-        if (!existsSync(file)) {
+        const mode = app().resolve(MaintenanceMode)
+        if (!existsSync(mode.file)) {
             io.line('The application is not in maintenance mode.')
             return
         }
-        rmSync(file, { force: true })
+        mode.deactivate()
         io.success('The application is now live.')
     },
 })

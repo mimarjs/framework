@@ -1,9 +1,44 @@
 {
+    "$comment": "The performance budgets. pnpm bench:check fails when a result is past its limit by more than its tolerance, the room left for the noise of a shared machine; past the limit within the tolerance, it warns. A change that needs a looser budget changes it here, with a line in history saying why.",
+    "requestOverhead": {
+        "$comment": "The framework's p50 latency over bare node:http's, through the full stack without a database (results/request-overhead.json).",
+        "maxLatencyRatioP50": 3,
+        "tolerancePercent": 10
+    },
     "scope": {
-        "maxOverheadOfDatabaseRequestPercent": 10
+        "$comment": "The time the request scope adds to a request (opening it, and reading it up to 50 times), measured in one process, as a share of the time the framework adds over bare node:http (results/scope.json and results/request-overhead.json, from the same machine).",
+        "maxShareOfFrameworkOverheadPercent": 10,
+        "tolerancePercent": 10
     },
     "databaseRequest": {
-        "targetThroughputSharePercent": 85,
-        "enforced": false
-    }
+        "$comment": "A post list from PostgreSQL through the full stack, as a share of a hand-written pg handler's throughput (results/database-request.json).",
+        "minThroughputSharePercent": 85,
+        "tolerancePercent": 5
+    },
+    "coldBoot": {
+        "$comment": "From starting `node app.ts serve` to listening, with the optimize manifest (results/cold-boot.json).",
+        "maxManifestMilliseconds": 400,
+        "tolerancePercent": 10
+    },
+    "memory": {
+        "$comment": "Resident memory idle after boot, and heap growth over 100,000 requests after a warm-up (results/memory.json).",
+        "maxIdleMegabytes": 120,
+        "maxHeapGrowthPercent": 10,
+        "tolerancePercent": 5
+    },
+    "typeCheck": {
+        "$comment": "tsc on the generated application, against benchmarks/typecheck.json: instantiations and types on any machine, seconds on the machine that recorded them.",
+        "tolerancePercent": 20
+    },
+    "starterTests": {
+        "$comment": "The starter's own test suite on SQLite, timed by benchmarks/starter-tests.ts in the starter CI job.",
+        "maxSeconds": 10,
+        "tolerancePercent": 10
+    },
+    "history": [
+        {
+            "date": "2026-12-08",
+            "change": "Every budget has a limit and a CI check. The database-request floor of 85% is enforced, the request overhead is measured at p50 with benchmarks/load.ts instead of by throughput with autocannon, and the scope's cost is measured in one process, against the time the framework adds to a request."
+        }
+    ]
 }

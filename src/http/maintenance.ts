@@ -1,5 +1,6 @@
 // Maintenance mode (`mimar down` / `mimar up`) and form method spoofing: global middleware that runs before routing.
-import { readFileSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { Encrypter } from '../crypt/index.ts'
 import { HttpError } from '../errors/index.ts'
 import { currentApplication } from '../scope/index.ts'
@@ -41,16 +42,66 @@ export function readMaintenance(file: string): MaintenanceState | null {
     }
 }
 
+/** How long a server trusts what it last read of the maintenance file. */
+const recheckMilliseconds = 1000
+
+/**
+ * An application's maintenance mode, kept in the file `mimar down` writes (Laravel's `FileBasedMaintenanceMode`).
+ * Requests ask it whether the application is down, and it reads the file at most once a second: a server notices
+ * `mimar down` run in another process within a second, and `activate()` or `deactivate()` in its own process at once.
+ */
+export class MaintenanceMode {
+    readonly file: string
+    #state: MaintenanceState | null = null
+    #readAt = Number.NEGATIVE_INFINITY
+
+    constructor(file: string) {
+        this.file = file
+    }
+
+    /** Whether the application is down. */
+    active(): boolean {
+        return this.data() !== null
+    }
+
+    /** What `mimar down` wrote, or null when the application is up. */
+    data(): MaintenanceState | null {
+        const now = performance.now()
+        if (now - this.#readAt >= recheckMilliseconds) {
+            this.#state = readMaintenance(this.file)
+            this.#readAt = now
+        }
+        return this.#state
+    }
+
+    /** Takes the application down. */
+    activate(state: MaintenanceState): void {
+        mkdirSync(dirname(this.file), { recursive: true })
+        writeFileSync(this.file, `${JSON.stringify(state)}\n`)
+        this.#state = state
+        this.#readAt = performance.now()
+    }
+
+    /** Brings the application back up. */
+    deactivate(): void {
+        rmSync(this.file, { force: true })
+        this.#state = null
+        this.#readAt = performance.now()
+    }
+}
+
 const bypassCookie = 'mimar_maintenance'
 
 /**
  * Answers 503 while the application is down (the file `mimar down` writes exists), except for paths in `except` and for
- * browsers that visited /<secret>. The health route is answered before this runs.
+ * browsers that visited /<secret>. The health route is answered before this runs. Given the application's
+ * `MaintenanceMode`, `down` and `up` in the same process take effect at once; given a file, within a second.
  */
 export const maintenance = defineMiddleware(
-    (options: { file: string; except?: readonly string[] }): Middleware =>
-        async (request, next) => {
-            const state = readMaintenance(options.file)
+    (options: ({ mode: MaintenanceMode } | { file: string }) & { except?: readonly string[] }): Middleware => {
+        const mode = 'mode' in options ? options.mode : new MaintenanceMode(options.file)
+        return async (request, next) => {
+            const state = mode.data()
             if (state === null || matches(options.except ?? [], request.path)) return next(request)
             if (state.secret !== null) {
                 const encrypter = currentApplication('maintenance()').resolve(Encrypter).forPurpose('maintenance')
@@ -61,7 +112,8 @@ export const maintenance = defineMiddleware(
                 if (cookie !== null && encrypter.verify(state.secret, cookie)) return next(request)
             }
             throw new HttpError(503, 'Service Unavailable', state.retry === null ? {} : { 'retry-after': String(state.retry) })
-        },
+        }
+    },
     'maintenance',
 )
 

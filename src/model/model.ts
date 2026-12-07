@@ -411,6 +411,8 @@ async function step(row: ModelBase, helper: string, column: unknown, by: unknown
 
 /** The key `toWire()` (in `mimarjs/http`) looks for: a row's wire form is its JSON. */
 const toWireKey = Symbol.for('mimar.toWire')
+/** The key `toWire()` asks first: the properties it sends of a row, which it converts itself, walking each value once. */
+const wireKeysKey = Symbol.for('mimar.wireKeys')
 /** The key validation's database rules (`unique`, `exists`) ask a model under, so validation never imports the database. */
 const presenceKey = Symbol.for('mimar.presence')
 
@@ -687,6 +689,13 @@ export class ModelBase {
         return this.toJSON()
     }
 
+    /** The properties `toWire()` sends: the columns but the hidden ones, and the relationships loaded. */
+    [wireKeysKey](): readonly string[] {
+        const hidden = infoOf(this.constructor as unknown as RuntimeModel).meta.hidden
+        const keys = Object.keys(this)
+        return hidden.size === 0 ? keys : keys.filter((key) => !hidden.has(key))
+    }
+
     /** What a row is called when it is passed where plain data belongs: a cached value, a job's payload. */
     [plainDataKey](): PlainDataDescription {
         return { kind: 'model', name: displayName(this.constructor as unknown as RuntimeModel) }
@@ -696,8 +705,9 @@ export class ModelBase {
     toJSON(): Record<string, unknown> {
         const hidden = infoOf(this.constructor as unknown as RuntimeModel).meta.hidden
         const json: Record<string, unknown> = {}
-        for (const [key, value] of Object.entries(this)) {
+        for (const key of Object.keys(this)) {
             if (hidden.has(key)) continue
+            const value = (this as unknown as Record<string, unknown>)[key]
             json[key] = typeof value === 'bigint' ? value.toString() : value instanceof Float32Array ? Array.from(value) : value
         }
         return json

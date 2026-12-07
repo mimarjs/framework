@@ -30,6 +30,23 @@ interface Extras {
 
 declare const pageType: unique symbol
 
+const noCookies: readonly ResponseCookie[] = Object.freeze([])
+const noIntents: readonly SessionIntent[] = Object.freeze([])
+
+/** Headers with lower-case names, frozen. Headers another response already holds are kept as they are. */
+function normalizedHeaders(headers: Readonly<Record<string, string>>): Readonly<Record<string, string>> {
+    const names = Object.keys(headers)
+    if (Object.isFrozen(headers) && names.every((name) => name === name.toLowerCase())) return headers
+    const normalized: Record<string, string> = {}
+    for (const name of names) normalized[name.toLowerCase()] = headers[name]!
+    return Object.freeze(normalized)
+}
+
+function frozenList<T>(list: readonly T[] | undefined, empty: readonly T[]): readonly T[] {
+    if (list === undefined || list.length === 0) return empty
+    return Object.isFrozen(list) ? list : Object.freeze([...list])
+}
+
 /**
  * A response. Every modifier returns a new one. `Page` is type only: what an Inertia page response renders, and `null`
  * for every other response. It keeps a handler's `inertia.render()` apart from its redirects in the handler's return
@@ -54,9 +71,9 @@ export class HttpResponse<Page = unknown> {
         }
         this.statusCode = statusCode
         this.body = body
-        this.headers = Object.freeze(Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value])))
-        this.cookies = Object.freeze([...(extras.cookies ?? [])])
-        this.session = Object.freeze([...(extras.session ?? [])])
+        this.headers = normalizedHeaders(headers)
+        this.cookies = frozenList(extras.cookies, noCookies)
+        this.session = frozenList(extras.session, noIntents)
     }
 
     #copy(change: {
@@ -123,8 +140,10 @@ export class HttpResponse<Page = unknown> {
 
     /** A copy with several headers set, in one step. */
     withHeaders(headers: Readonly<Record<string, string>>): HttpResponse<Page> {
+        const entries = Object.entries(headers)
+        if (entries.length === 0) return this
         const merged: Record<string, string> = { ...this.headers }
-        for (const [name, value] of Object.entries(headers)) {
+        for (const [name, value] of entries) {
             if (/[\r\n]/.test(name) || /[\r\n]/.test(value)) {
                 throw new MimarError(
                     'E_INVALID_HEADER',
@@ -133,7 +152,7 @@ export class HttpResponse<Page = unknown> {
             }
             merged[name.toLowerCase()] = value
         }
-        return this.#copy({ headers: merged })
+        return this.#copy({ headers: Object.freeze(merged) })
     }
 
     /** A copy without a header. */
@@ -159,9 +178,24 @@ export class HttpResponse<Page = unknown> {
     }
 }
 
+/**
+ * A copy of `response` with headers the framework itself sets: lower-case names, values without line breaks, so they
+ * are not checked again. For the module's own middleware; not exported from it.
+ */
+export function withFrameworkHeaders<Page>(response: HttpResponse<Page>, headers: Readonly<Record<string, string>>): HttpResponse<Page> {
+    return new HttpResponse<Page>(response.statusCode, response.body, Object.freeze({ ...response.headers, ...headers }), {
+        cookies: response.cookies,
+        session: response.session,
+    })
+}
+
+const jsonHeaders = Object.freeze({ 'content-type': 'application/json; charset=utf-8' })
+const textHeaders = Object.freeze({ 'content-type': 'text/plain; charset=utf-8' })
+const htmlHeaders = Object.freeze({ 'content-type': 'text/html; charset=utf-8' })
+
 /** A JSON response. The data goes through the wire rules (`toWire`) when it is sent. */
 export function json(data: unknown, status = 200): HttpResponse<null> {
-    return new HttpResponse(status, { kind: 'json', value: data }, { 'content-type': 'application/json; charset=utf-8' })
+    return new HttpResponse(status, { kind: 'json', value: data }, jsonHeaders)
 }
 
 /** 201 Created, with an optional Location. */
@@ -175,7 +209,7 @@ export function noContent(): HttpResponse<null> {
 }
 
 export function text(body: string, status = 200): HttpResponse<null> {
-    return new HttpResponse(status, { kind: 'text', text: body }, { 'content-type': 'text/plain; charset=utf-8' })
+    return new HttpResponse(status, { kind: 'text', text: body }, textHeaders)
 }
 
 /** Renders a view (a function returning markup) as an HTML response: `view(posts.index, posts)`. */
@@ -185,7 +219,7 @@ export function view<A extends unknown[]>(render: (...args: A) => { toString(): 
 
 /** An HTML response. Build the markup with the `html` view helper, which escapes values. */
 export function html(body: string | { toString(): string }, status = 200): HttpResponse<null> {
-    return new HttpResponse(status, { kind: 'text', text: String(body) }, { 'content-type': 'text/html; charset=utf-8' })
+    return new HttpResponse(status, { kind: 'text', text: String(body) }, htmlHeaders)
 }
 
 function sameOriginTarget(to: string): void {

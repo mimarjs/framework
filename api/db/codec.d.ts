@@ -15,6 +15,17 @@ export declare function readColumn(column: string, value: unknown, family: Value
 export declare function formatInstant(instant: Temporal.Instant): string;
 /** Reads a timestamp written by any of the three databases: with or without `T`, a zone, or fractional seconds. */
 export declare function parseInstant(text: string): Temporal.Instant;
+/**
+ * The ISO form `Temporal.Instant#toString()` gives for a timestamp the databases write in UTC
+ * (`2026-12-04 10:00:00.1234+00`: a space or `T`, up to nine fractional digits, no zone or `Z`, `+00`, `+00:00`), or
+ * null for any other text. Trailing zeros of the fraction are dropped, as Temporal drops them.
+ */
+export declare function isoInstantText(text: string): string | null;
+/**
+ * Reads a timestamp the database wrote. The usual UTC text becomes an instant that is parsed when it is first used;
+ * any other text is parsed now (and throws when it is not a time).
+ */
+export declare function readInstant(text: string): Temporal.Instant;
 export type BindStyle = {
     /** How a boolean is sent: as itself, or as 1 and 0. */
     readonly booleans: 'native' | 'integer';
