@@ -267,8 +267,14 @@ describe('startup', () => {
         const app = Application.configure({ basePath }).create().fresh({ env })
         await app.boot()
         try {
-            assert.ok(app.discovered.includes('mail OrderShipped (app/mail/order-shipped.ts OrderShipped)'))
-            assert.ok(app.discovered.includes('mail welcome (app/mail/welcome.ts Welcome)'))
+            assert.deepEqual(
+                app.discovered.find((item) => item.kind === 'mail' && item.name === 'OrderShipped'),
+                { kind: 'mail', name: 'OrderShipped', source: 'app/mail/order-shipped.ts OrderShipped' },
+            )
+            assert.deepEqual(
+                app.discovered.find((item) => item.kind === 'mail' && item.source === 'app/mail/welcome.ts Welcome'),
+                { kind: 'mail', name: 'welcome', source: 'app/mail/welcome.ts Welcome' },
+            )
             assert.equal(app.resolve(MailManager).nameOf(OrderShipped), 'OrderShipped')
         } finally {
             await app.close()

@@ -15,6 +15,8 @@ interface Binding {
     readonly lifetime: 'singleton' | 'bind' | 'instance'
     readonly factory?: Factory<unknown, never>
     readonly internal: boolean
+    /** The provider whose register() made it, or null. */
+    readonly provider: string | null
     built: boolean
     value?: unknown
 }
@@ -45,6 +47,7 @@ export class Container<View extends Resolver = Resolver> implements Resolver {
     readonly #building: Key<unknown>[] = []
     readonly #constructed: unknown[] = []
     #registering = false
+    #provider: string | null = null
     #view: () => View
 
     constructor(view?: () => View) {
@@ -57,6 +60,7 @@ export class Container<View extends Resolver = Resolver> implements Resolver {
             lifetime: 'singleton',
             factory: factory as Factory<unknown, never>,
             internal: options.internal ?? false,
+            provider: this.#provider,
             built: false,
         })
     }
@@ -67,13 +71,14 @@ export class Container<View extends Resolver = Resolver> implements Resolver {
             lifetime: 'bind',
             factory: factory as Factory<unknown, never>,
             internal: options.internal ?? false,
+            provider: this.#provider,
             built: false,
         })
     }
 
     /** A value that already exists. */
     instance<T>(key: Key<T>, value: NoInfer<T>, options: BindingOptions = {}): void {
-        this.#register(key, { lifetime: 'instance', value, internal: options.internal ?? false, built: true })
+        this.#register(key, { lifetime: 'instance', value, internal: options.internal ?? false, provider: this.#provider, built: true })
         this.#constructed.push(value)
     }
 
@@ -130,14 +135,20 @@ export class Container<View extends Resolver = Resolver> implements Resolver {
         return [...this.#bindings].filter(([, binding]) => !binding.internal).map(([key]) => keyName(key))
     }
 
-    /** Every binding with its lifetime, for `mimar about`. */
-    describe(): { name: string; lifetime: string; built: boolean; internal: boolean }[] {
+    /** Every binding with its lifetime and the provider that made it, for `mimar about`. */
+    describe(): { name: string; lifetime: string; built: boolean; internal: boolean; provider: string | null }[] {
         return [...this.#bindings].map(([key, binding]) => ({
             name: keyName(key),
             lifetime: binding.lifetime,
             built: binding.built,
             internal: binding.internal,
+            provider: binding.provider,
         }))
+    }
+
+    /** The provider whose register() runs: the bindings made meanwhile are recorded as its. The foundation sets it. */
+    set provider(name: string | null) {
+        this.#provider = name
     }
 
     /** While registering, nothing may be resolved. The foundation brackets the providers' register phase with this. */

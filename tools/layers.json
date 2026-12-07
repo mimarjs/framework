@@ -166,6 +166,10 @@
             "layer": 5,
             "subpath": "./workflow"
         },
+        "health": {
+            "layer": 5,
+            "subpath": "./health"
+        },
         "reverb": {
             "layer": 5
         },

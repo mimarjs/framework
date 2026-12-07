@@ -67,6 +67,7 @@ import { isSchedule, type ScheduleDefinition, Scheduler } from '../schedule/inde
 import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
+import { camel } from '../str/index.ts'
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
 import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
@@ -89,9 +90,17 @@ import { builtInCommands } from './commands.ts'
 import { CommandResult } from './command-result.ts'
 import { debugPage } from './debug-page.ts'
 import { type ErrorPageView, loadErrorPages, pageFor } from './error-pages.ts'
-import { type DiscoveryOptions, defaultDiscovery, discover, discoverModules } from './discovery.ts'
+import { type Discovery, type DiscoveryOptions, defaultDiscovery, discover, discoverModules } from './discovery.ts'
 import { Exceptions } from './exceptions.ts'
-import { isProvider, type Provider, type Registrar, type Services, type TracingRegistrar } from './provider.ts'
+import {
+    type AboutValues,
+    aboutReservedKeys,
+    isProvider,
+    type Provider,
+    type Registrar,
+    type Services,
+    type TracingRegistrar,
+} from './provider.ts'
 
 export type Host =
     | { kind: 'server' }
@@ -207,7 +216,9 @@ export class Application implements ScopeApplication, Services {
     #ticker: TickRunner | null = null
     #routes: RouteTable | null = null
     #problems: StartupProblem[] = []
-    #discovered: string[] = []
+    #discovered: Discovery[] = []
+    #configFiles: string[] = []
+    readonly #about: { section: string; values: AboutValues | (() => AboutValues | Promise<AboutValues>) }[] = []
     readonly #reported = new WeakSet<object>()
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
@@ -333,9 +344,19 @@ export class Application implements ScopeApplication, Services {
         return this.#setup.providers
     }
 
-    /** What discovery found, by source, for `mimar about`. */
-    get discovered(): readonly string[] {
+    /** What discovery found, and where, for `mimar about`. */
+    get discovered(): readonly Discovery[] {
         return this.#discovered
+    }
+
+    /** The files of the config folder that define or change configuration, for `mimar about`. */
+    get configFiles(): readonly string[] {
+        return this.#configFiles
+    }
+
+    /** The sections providers added to `mimar about`, in the order they were added. */
+    get aboutSections(): readonly { section: string; values: AboutValues | (() => AboutValues | Promise<AboutValues>) }[] {
+        return this.#about
     }
 
     /** The seeders found at boot (database/seeders/), in the order of their files. */
@@ -497,6 +518,8 @@ export class Application implements ScopeApplication, Services {
         delete (draft as unknown as Record<string, unknown>).add
         if (this.#setup.discovery.config !== false) {
             for (const { value, source } of await this.#discover(this.#setup.discovery.config)) {
+                const file = source.slice(0, source.lastIndexOf(' '))
+                if ((isConfigSection(value) || isConfigChange(value)) && !this.#configFiles.includes(file)) this.#configFiles.push(file)
                 if (isConfigSection(value)) add(value)
                 else if (isConfigChange(value)) {
                     if (!(value.section in draft)) {
@@ -827,6 +850,7 @@ export class Application implements ScopeApplication, Services {
         for (const provider of this.#setup.providers) {
             names.set(provider.name, (names.get(provider.name) ?? 0) + 1)
             if (!provider.register) continue
+            container.provider = provider.name
             try {
                 const result = provider.register(registrar) as unknown
                 if (result instanceof Promise) {
@@ -840,6 +864,7 @@ export class Application implements ScopeApplication, Services {
                 problem('E_PROVIDER_FAILED', `The "${provider.name}" provider failed in register(): ${(error as Error).message}`)
             }
         }
+        container.provider = null
         try {
             this.#overrides.register?.(registrar)
         } catch (error) {
@@ -916,7 +941,7 @@ export class Application implements ScopeApplication, Services {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isMail(value)) continue
                         addMail(value, `${file} ${name}`, name, file)
-                        this.#discovered.push(`mail ${value.name ?? name} (${file} ${name})`)
+                        this.#discovered.push({ kind: 'mail', name: value.name ?? name, source: `${file} ${name}` })
                     }
                 }
             } catch (error) {
@@ -951,7 +976,7 @@ export class Application implements ScopeApplication, Services {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isNotification(value)) continue
                         addNotification(value, `${file} ${name}`, name, file)
-                        this.#discovered.push(`notification ${value.name ?? name} (${file} ${name})`)
+                        this.#discovered.push({ kind: 'notification', name: value.name ?? name, source: `${file} ${name}` })
                     }
                 }
             } catch (error) {
@@ -977,7 +1002,7 @@ export class Application implements ScopeApplication, Services {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isFeature(value)) continue
                         addFeature(value, `${file} ${name}`)
-                        this.#discovered.push(`feature ${value.name} (${file} ${name})`)
+                        this.#discovered.push({ kind: 'feature', name: value.name, source: `${file} ${name}` })
                     }
                 }
             } catch (error) {
@@ -989,7 +1014,7 @@ export class Application implements ScopeApplication, Services {
         const addModel = (model: RuntimeModel, source: string) => {
             if (models.some((entry) => entry.model === model)) return
             models.push({ model, source })
-            this.#discovered.push(`model ${displayName(model)} (${source})`)
+            this.#discovered.push({ kind: 'model', name: displayName(model), source })
         }
         for (const value of definitions) if (isModel(value)) addModel(value, 'app.add()')
         if (this.#setup.discovery.models !== false) {
@@ -1044,7 +1069,7 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DUPLICATE_JOB', `Two jobs are named "${value.name}":\n  ${jobSources.get(value.name)}\n  ${source}`)
             } else if (!jobSources.has(value.name)) {
                 jobSources.set(value.name, source)
-                this.#discovered.push(`job ${value.name} (${source})`)
+                this.#discovered.push({ kind: 'job', name: value.name, source })
             }
         }
         for (const { mail, identity, source } of queueableMail) {
@@ -1084,24 +1109,24 @@ export class Application implements ScopeApplication, Services {
                 }
                 commandSources.set(value.name, source)
                 commands.push(value)
-                this.#discovered.push(`command ${value.name} (${source})`)
+                this.#discovered.push({ kind: 'command', name: value.name, source })
             } else if (isSeeder(value)) {
                 const earlier = seeders.find((seeder) => seeder.value.name === value.name)
                 if (earlier !== undefined && earlier.value !== value) {
                     problem('E_DUPLICATE_SEEDER', `Two seeders are named "${value.name}":\n  ${earlier.source}\n  ${source}`)
                 } else if (earlier === undefined) {
                     seeders.push({ value, source })
-                    this.#discovered.push(`seeder ${value.name} (${source})`)
+                    this.#discovered.push({ kind: 'seeder', name: value.name, source })
                 }
             } else if (isRootFactory(value)) {
                 const duplicate = factories.add(value, source)
                 if (duplicate !== null) problem('E_DUPLICATE_FACTORY', duplicate)
-                else this.#discovered.push(`factory ${displayName(value.model)} (${source})`)
+                else this.#discovered.push({ kind: 'factory', name: displayName(value.model), source })
             } else if (isTick(value)) {
                 if (this.#ticks.some((tick) => tick.name === value.name))
                     problem('E_DUPLICATE_TICK', `Two ticks are named "${value.name}".`)
                 this.#ticks.push(value)
-                this.#discovered.push(`tick ${value.name} (${source})`)
+                this.#discovered.push({ kind: 'tick', name: value.name, source })
             } else if (isJob(value)) {
                 registerJob(value, source)
             } else if (isWorkflow(value)) {
@@ -1112,12 +1137,12 @@ export class Application implements ScopeApplication, Services {
                     )
                 } else if (!workflowSources.has(value.name)) {
                     workflowSources.set(value.name, source)
-                    this.#discovered.push(`workflow ${value.name} (${source})`)
+                    this.#discovered.push({ kind: 'workflow', name: value.name, source })
                 }
             } else if (isEvent(value) && value.model === null) {
                 const duplicate = this.resolve(EventManager).registerEvent(value, source)
                 if (duplicate !== null) problem('E_DUPLICATE_EVENT', duplicate)
-                else this.#discovered.push(`event ${value.name} (${source})`)
+                else this.#discovered.push({ kind: 'event', name: value.name, source })
             } else if (isListener(value)) {
                 listeners.push({ value, source })
             } else if (isSchedule(value)) {
@@ -1131,7 +1156,7 @@ export class Application implements ScopeApplication, Services {
                 problem(result.code, result.problem)
                 continue
             }
-            this.#discovered.push(`listener of ${value.event.name} (${source})`)
+            this.#discovered.push({ kind: 'listener', name: value.event.name, source })
             if (result.job !== null) registerJob(result.job, source)
         }
         this.#seeders = Object.freeze(seeders.map((seeder) => seeder.value))
@@ -1140,7 +1165,7 @@ export class Application implements ScopeApplication, Services {
         if (schedules.length > 0) {
             const scheduler = this.resolve(Scheduler)
             for (const found of this.scope(() => scheduler.load(schedules), 'boot')) problem(found.code, found.problem)
-            for (const task of scheduler.tasks()) this.#discovered.push(`scheduled task ${task.name} (${task.source})`)
+            for (const task of scheduler.tasks()) this.#discovered.push({ kind: 'schedule', name: task.name, source: task.source })
         }
 
         // 5. The application's setup callbacks: they run after every provider, so they have the last word
@@ -1425,6 +1450,15 @@ export class Application implements ScopeApplication, Services {
                     this.#migrationDirectories.push(isAbsolute(path) ? path : this.path(path))
                 },
             }),
+            about: (section, values) => {
+                if (typeof section !== 'string' || section.trim() === '' || aboutReservedKeys.includes(camel(section))) {
+                    throw new MimarError(
+                        'E_INVALID_ABOUT_SECTION',
+                        `app.about() needs a section name of its own, not one of ${formatList(aboutReservedKeys.map((key) => `"${key}"`))}: app.about('Billing', { gateway: 'stripe' }).`,
+                    )
+                }
+                this.#about.push({ section, values })
+            },
             tracing: () => {
                 const tracing: TracingRegistrar = {
                     processor: (processor) => {

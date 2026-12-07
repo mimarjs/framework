@@ -119,7 +119,10 @@ describe('models in an application', () => {
             instance.app.models.map((model) => model.name),
             ['Post', 'User'],
         )
-        assert.ok(instance.app.discovered.includes('model Post (app/models/post.ts)'))
+        assert.deepEqual(
+            instance.app.discovered.find((item) => item.kind === 'model' && item.name === 'Post'),
+            { kind: 'model', name: 'Post', source: 'app/models/post.ts' },
+        )
         const migrated = await instance.command('migrate')
         migrated.assertSuccessful()
         assert.equal(migrated.errorOutput, '', 'no warning: the models match their tables')

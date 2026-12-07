@@ -32,13 +32,16 @@ export declare class Container<View extends Resolver = Resolver> implements Reso
     resolve<T>(key: Key<T>): T;
     /** The application's registered keys, by name, for messages and `mimar about`. */
     registered(): string[];
-    /** Every binding with its lifetime, for `mimar about`. */
+    /** Every binding with its lifetime and the provider that made it, for `mimar about`. */
     describe(): {
         name: string;
         lifetime: string;
         built: boolean;
         internal: boolean;
+        provider: string | null;
     }[];
+    /** The provider whose register() runs: the bindings made meanwhile are recorded as its. The foundation sets it. */
+    set provider(name: string | null);
     /** While registering, nothing may be resolved. The foundation brackets the providers' register phase with this. */
     set registering(value: boolean);
     /** Closes every built singleton and instance that has a `close()` method, newest first. */

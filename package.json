@@ -192,6 +192,11 @@
             "types": "./dist/notification/index.d.ts",
             "default": "./dist/notification/index.js"
         },
+        "./health": {
+            "mimar-source": "./src/health/index.ts",
+            "types": "./dist/health/index.d.ts",
+            "default": "./dist/health/index.js"
+        },
         "./workflow": {
             "mimar-source": "./src/workflow/index.ts",
             "types": "./dist/workflow/index.d.ts",

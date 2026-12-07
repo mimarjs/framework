@@ -21,9 +21,14 @@ export interface IncomingRequest {
     /** Values for the request's scope, set before any middleware runs: a test's signed-in user. */
     slots?: readonly [symbol, unknown][];
 }
+/** A check the health route runs: `check.database()`, or your own with `check('billing', …)` from mimarjs/health. */
 export interface HealthCheck {
+    /** The name the health route lists when the check fails. */
     readonly name: string;
-    run(): Promise<void>;
+    /** How long the check may take, in milliseconds: 2,000 when omitted. */
+    readonly timeout?: number;
+    /** Throws when what it checks is unwell. `signal` is aborted when the check runs out of time. */
+    run(signal: AbortSignal): Promise<void>;
 }
 export interface ErrorHandling {
     /** The application's renderers (`exceptions.render`); null when none applies. */

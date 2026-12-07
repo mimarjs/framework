@@ -15,7 +15,8 @@ import { currentApplication } from '../scope/index.ts'
 import { studly } from '../str/index.ts'
 import { now } from '../time/index.ts'
 import { workflowCommands } from '../workflow/index.ts'
-import { type Application, frameworkVersion } from './application.ts'
+import { aboutCommand } from './about.ts'
+import type { Application } from './application.ts'
 import { cacheCommands } from './cache-commands.ts'
 import { featureCommands } from './feature-commands.ts'
 import { databaseCommands } from './database-commands.ts'
@@ -72,71 +73,6 @@ const serve = defineCommand({
             ...(flags.port !== undefined ? { port: flags.port } : {}),
             onListening: (url) => io.line(`Mimar is serving ${application.config.app.name} at ${url} (Ctrl+C to stop)`),
         })
-    },
-})
-
-const about = defineCommand({
-    name: 'about',
-    description: 'Describe the application: versions, environment, drivers, providers, services, routes.',
-    flags: { json: flag.boolean('Write JSON, for tools and agents.') },
-    run({ flags, io }) {
-        const application = app()
-        const settings = application.config
-        const bindings = application.container.describe().filter((binding) => !binding.internal)
-        const report = {
-            framework: { name: 'mimarjs', version: frameworkVersion() },
-            node: process.version,
-            environment: {
-                name: settings.app.environment,
-                debug: settings.app.debug,
-                url: settings.app.url,
-                timeZone: settings.app.timeZone,
-            },
-            drivers: { log: settings.log.channels },
-            providers: application.providers.map((provider) => provider.name),
-            services: bindings.map((binding) => ({ name: binding.name, lifetime: binding.lifetime, built: binding.built })),
-            discovered: application.discovered,
-            routes: application.routes.list().length,
-            commands: application.console.all().length,
-            problems: application.startupProblems.map((problem) => problem.message),
-        }
-        if (flags.json) {
-            io.json(report)
-            return
-        }
-        io.table(
-            ['Application', ''],
-            [
-                ['Mimar', report.framework.version],
-                ['Node', report.node],
-                ['Environment', report.environment.name],
-                ['Debug', String(report.environment.debug)],
-                ['URL', report.environment.url],
-                ['Time zone', report.environment.timeZone],
-                ['Log channels', report.drivers.log.join(', ')],
-                ['Routes', String(report.routes)],
-                ['Commands', String(report.commands)],
-            ],
-        )
-        io.newLine()
-        io.table(['Provider'], report.providers.length > 0 ? report.providers.map((name) => [name]) : [['(none)']])
-        io.newLine()
-        io.table(
-            ['Service', 'Lifetime', 'Built'],
-            report.services.length > 0
-                ? report.services.map((service) => [service.name, service.lifetime, service.built ? 'yes' : 'no'])
-                : [['(none)', '', '']],
-        )
-        if (report.discovered.length > 0) {
-            io.newLine()
-            io.line('Discovered:')
-            io.list(report.discovered)
-        }
-        if (report.problems.length > 0) {
-            io.newLine()
-            io.line('Problems that would stop the application from starting:')
-            io.list(report.problems)
-        }
     },
 })
 
@@ -417,7 +353,7 @@ export const builtInCommands = Object.freeze([
     serve,
     devCommand,
     testCommand,
-    about,
+    aboutCommand,
     routeList,
     types,
     modelShow,

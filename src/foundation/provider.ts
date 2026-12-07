@@ -78,7 +78,18 @@ export interface Registrar {
     migrations(): { add(directory: string | URL): void }
     /** The application's tracing: span processors that receive its spans, beside or instead of the OTLP exporter. */
     tracing(): TracingRegistrar
+    /**
+     * Adds a section to `mimar about`: `app.about('Billing', () => ({ gateway: 'stripe', version: '1.2.0' }))`. A
+     * function runs when the command does.
+     */
+    about(section: string, values: AboutValues | (() => AboutValues | Promise<AboutValues>)): void
 }
+
+/** What a section a provider adds to `mimar about` lists: labels and their values. */
+export type AboutValues = Readonly<Record<string, string | number | boolean | null>>
+
+/** The sections of `mimar about` that are not labelled values: their keys, which a provider's section may not take. */
+export const aboutReservedKeys: readonly string[] = ['providers', 'services', 'config', 'discovered', 'routes', 'commands', 'problems']
 
 /** What `app.tracing()` gives a provider. */
 export interface TracingRegistrar {

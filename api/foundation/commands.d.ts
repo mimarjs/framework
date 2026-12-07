@@ -146,6 +146,9 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly hours: import("../console/command.ts").Flag<number>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly json: import("../console/command.ts").Flag<boolean>;
+    readonly only: import("../console/command.ts").Flag<string | undefined>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly connection: import("../console/command.ts").Flag<string | undefined>;
     readonly json: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {

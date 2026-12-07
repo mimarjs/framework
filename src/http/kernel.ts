@@ -15,7 +15,7 @@ import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
-import { milliseconds } from '../time/index.ts'
+import { milliseconds, now } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, parseJsonBody, requestSlot } from './request.ts'
 import { renderError, renderOwn } from './render.ts'
@@ -40,9 +40,31 @@ export interface IncomingRequest {
     slots?: readonly [symbol, unknown][]
 }
 
+/** A check the health route runs: `check.database()`, or your own with `check('billing', …)` from mimarjs/health. */
 export interface HealthCheck {
+    /** The name the health route lists when the check fails. */
     readonly name: string
-    run(): Promise<void>
+    /** How long the check may take, in milliseconds: 2,000 when omitted. */
+    readonly timeout?: number
+    /** Throws when what it checks is unwell. `signal` is aborted when the check runs out of time. */
+    run(signal: AbortSignal): Promise<void>
+}
+
+/** How long a health check may take when it does not say. */
+const healthCheckTimeout = 2000
+/** How long a health result is reused, so a storm of probes runs the checks once a second at most. */
+const healthReuse = 1000
+
+/** One run of the health checks: the names that failed, and when it settled (null while it runs). */
+interface HealthRun {
+    failed: Promise<string[]>
+    settled: number | null
+}
+
+class HealthCheckTimeoutError extends MimarError {
+    constructor(name: string, timeout: number) {
+        super('E_HEALTH_CHECK_TIMEOUT', `The health check "${name}" did not finish within ${timeout} ms.`)
+    }
 }
 
 export interface ErrorHandling {
@@ -103,6 +125,7 @@ export class HttpKernel {
     readonly #pipelines = new WeakMap<ResolvedRoute, (request: HttpRequest) => Promise<HttpResponse>>()
     readonly #global: (request: HttpRequest) => Promise<HttpResponse>
     readonly #inFlight = new Set<Promise<unknown>>()
+    #healthRun: HealthRun | null = null
     /** Each request's own abort controller: aborted when the client leaves, the route times out or the request ends. */
     readonly #aborts = new WeakMap<HttpRequest, AbortController>()
 
@@ -481,24 +504,57 @@ export class HttpKernel {
         })
     }
 
+    /**
+     * The health route's answer. The checks run concurrently, each within its timeout; their result is shared by the
+     * probes that arrive while they run and for a second after, on the application clock.
+     */
     async #health(checks: readonly HealthCheck[]): Promise<HttpResponse> {
-        const failed: string[] = []
-        await Promise.all(
-            checks.map(async (check) => {
-                try {
-                    await check.run()
-                } catch (error) {
-                    failed.push(check.name)
-                    this.#options.errors.report(error, { healthCheck: check.name })
-                }
-            }),
-        )
-        const body = failed.length === 0 ? { status: 'up' } : { status: 'down', failed: failed.sort() }
+        const at = now().epochMilliseconds
+        const last = this.#healthRun
+        const reuse = last !== null && (last.settled === null || (at >= last.settled && at - last.settled < healthReuse))
+        const run = reuse ? last : this.#startHealthRun(checks)
+        const failed = await run.failed
+        const body = failed.length === 0 ? { status: 'up' } : { status: 'down', failed }
         return new HttpResponse(
             failed.length === 0 ? 200 : 503,
             { kind: 'json', value: body },
             { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
         )
+    }
+
+    #startHealthRun(checks: readonly HealthCheck[]): HealthRun {
+        const run: HealthRun = { failed: Promise.resolve([]), settled: null }
+        run.failed = Promise.all(checks.map(async (check) => ((await this.#runCheck(check)) ? null : check.name))).then((names) => {
+            run.settled = now().epochMilliseconds
+            return names.filter((name) => name !== null).sort()
+        })
+        this.#healthRun = run
+        return run
+    }
+
+    /** Runs one check within its timeout; whether it passed. A failure is reported with the check's name. */
+    async #runCheck(check: HealthCheck): Promise<boolean> {
+        const timeout = check.timeout ?? healthCheckTimeout
+        const controller = new AbortController()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+            await Promise.race([
+                Promise.resolve().then(() => check.run(controller.signal)),
+                new Promise<never>((_resolve, reject) => {
+                    timer = setTimeout(() => {
+                        const error = new HealthCheckTimeoutError(check.name, timeout)
+                        controller.abort(error)
+                        reject(error)
+                    }, timeout)
+                }),
+            ])
+            return true
+        } catch (error) {
+            this.#options.errors.report(error, { healthCheck: check.name })
+            return false
+        } finally {
+            clearTimeout(timer)
+        }
     }
 
     #logRequest(request: HttpRequest, response: HttpResponse, durationMs: number): void {
