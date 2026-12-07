@@ -2,7 +2,7 @@
 import { HttpError, MimarError } from '../errors/index.ts'
 import { matches } from '../str/index.ts'
 import type { HttpRequest } from './request.ts'
-import { HttpResponse } from './response.ts'
+import { HttpResponse, withFrameworkHeaders } from './response.ts'
 import { InvalidSignatureError, verifySignedUrl } from './signature.ts'
 import type { Middleware } from './types.ts'
 
@@ -151,19 +151,33 @@ export function compose(
 
 /** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */
 export const securityHeaders = defineMiddleware(
-    (options: { hsts?: boolean; frameOptions?: 'DENY' | 'SAMEORIGIN' | false } = {}): Middleware =>
-        async (request, next) => {
+    (options: { hsts?: boolean; frameOptions?: 'DENY' | 'SAMEORIGIN' | false } = {}): Middleware => {
+        const frameOptions = options.frameOptions === false ? false : (options.frameOptions ?? 'SAMEORIGIN')
+        const hsts = options.hsts ?? true
+        return async (request, next) => {
             const response = await next(request)
+            const headers = response.headers
             const missing: Record<string, string> = {}
-            const set = (name: string, value: string) => {
-                if (response.headers[name] === undefined) missing[name] = value
+            let count = 0
+            if (headers['x-content-type-options'] === undefined) {
+                missing['x-content-type-options'] = 'nosniff'
+                count++
             }
-            set('x-content-type-options', 'nosniff')
-            set('referrer-policy', 'strict-origin-when-cross-origin')
-            if (options.frameOptions !== false) set('x-frame-options', options.frameOptions ?? 'SAMEORIGIN')
-            if ((options.hsts ?? true) && request.isSecure()) set('strict-transport-security', 'max-age=31536000; includeSubDomains')
-            return response.withHeaders(missing)
-        },
+            if (headers['referrer-policy'] === undefined) {
+                missing['referrer-policy'] = 'strict-origin-when-cross-origin'
+                count++
+            }
+            if (frameOptions !== false && headers['x-frame-options'] === undefined) {
+                missing['x-frame-options'] = frameOptions
+                count++
+            }
+            if (hsts && headers['strict-transport-security'] === undefined && request.isSecure()) {
+                missing['strict-transport-security'] = 'max-age=31536000; includeSubDomains'
+                count++
+            }
+            return count === 0 ? response : withFrameworkHeaders(response, missing)
+        }
+    },
     'securityHeaders',
 )
 

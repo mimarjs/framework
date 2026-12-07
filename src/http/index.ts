@@ -73,7 +73,7 @@ export { contentTypeOf, prepare, toWebResponse } from './write.ts'
 export { type CookieOptions, decryptCookie, encryptCookie, encryptCookies, type ResponseCookie, serializeCookie } from './cookies.ts'
 export { type CsrfOptions, csrf, TokenMismatchError } from './csrf.ts'
 export { buildForm, parseForm } from './form.ts'
-export { type MaintenanceState, maintenance, readMaintenance, spoofMethod } from './maintenance.ts'
+export { MaintenanceMode, type MaintenanceState, maintenance, readMaintenance, spoofMethod } from './maintenance.ts'
 export {
     type Attempt,
     type BucketState,

@@ -1,4 +1,4 @@
-export { type BindStyle, bindValue, familyOf, formatInstant, parseInstant, readColumn, readValue, safeInteger, UnbindableValueError, UnreadableValueError, type ValueFamily, } from './codec.ts';
+export { type BindStyle, bindValue, familyOf, formatInstant, parseInstant, readInstant, readColumn, readValue, safeInteger, UnbindableValueError, UnreadableValueError, type ValueFamily, } from './codec.ts';
 export type { AcquireOptions, Connection, DatabaseFailure, DatabaseFailureKind, Driver, DriverFactory, Grammar, IsolationLevel, Pool, QueryOptions, QueryResult, ResolvedConnection, Row, SslMode, } from './contract.ts';
 export { type DatabaseTransactionOptions, db } from './db.ts';
 export { betterSqliteDriver } from './drivers/better-sqlite3.ts';

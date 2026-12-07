@@ -63,6 +63,43 @@ jobs:
                   MIMAR_DOCS_PATH: .docs
             - run: pnpm test
 
+    # The performance budgets in benchmarks/budgets.json, measured on the runner. Servers compared with each other run in
+    # turn on the same runner, so the ratios hold on a shared machine; the absolute figures have room for its noise.
+    benchmarks:
+        name: Benchmarks
+        runs-on: ubuntu-latest
+        services:
+            postgres:
+                image: postgres:17
+                env:
+                    POSTGRES_USER: mimar
+                    POSTGRES_PASSWORD: mimar
+                    POSTGRES_DB: mimar_test
+                ports: ["55432:5432"]
+                options: --health-cmd "pg_isready -U mimar" --health-interval 2s --health-retries 30
+        env:
+            BENCH_POSTGRES_URL: postgres://mimar:mimar@127.0.0.1:55432/mimar_test
+            BENCH_WARMUP_SECONDS: 2
+            BENCH_DURATION_SECONDS: 5
+        steps:
+            - uses: actions/checkout@v5
+            - uses: pnpm/action-setup@v4
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  # The newest Node 26: without this a runner may use an older 26 it has cached.
+                  check-latest: true
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm build
+            - run: pnpm bench overhead
+            - run: pnpm bench scope
+            - run: pnpm bench database
+            - run: pnpm bench boot
+            - run: pnpm bench memory
+            - run: pnpm bench:check
+            - run: pnpm bench:typecheck --check
+
     databases:
         name: Database tests (PostgreSQL, MySQL, Redis)
         runs-on: ubuntu-latest
@@ -272,7 +309,8 @@ jobs:
             - run: npm run check
             - name: The generated routes are up to date
               run: npx mimar types --check
-            - run: npm test
+            - name: Test, within the time budget
+              run: node ../framework/benchmarks/starter-tests.ts
             - run: npm run build
             - run: npm audit --audit-level=moderate
             - name: Add the API with install:api, then check and test again

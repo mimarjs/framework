@@ -1,6 +1,7 @@
 // Values crossing the boundary between JavaScript and the database. Bound values are converted on the way in
 // (Temporal values to text, booleans for databases without them, objects to JSON); result values are converted on the
 // way out by the column's declared type (timestamps to `Temporal.Instant`, dates to `PlainDate`, JSON to values).
+import { type InspectOptions, inspect } from 'node:util'
 import { MimarError } from '../errors/index.ts'
 
 /** The column type families the codecs know. */
@@ -45,6 +46,134 @@ export function parseInstant(text: string): Temporal.Instant {
     if (!/(Z|[+-]\d\d(:?\d\d)?)$/i.test(value)) value += 'Z'
     else value = value.replace(/([+-]\d\d)$/, '$1:00')
     return Temporal.Instant.from(value)
+}
+
+const zero = 48
+
+/** The number written by the two digits of `text` at `at`, or -1 when they are not digits. */
+function twoDigits(text: string, at: number): number {
+    const tens = text.charCodeAt(at) - zero
+    const ones = text.charCodeAt(at + 1) - zero
+    return tens >= 0 && tens <= 9 && ones >= 0 && ones <= 9 ? tens * 10 + ones : -1
+}
+
+function daysIn(year: number, month: number): number {
+    if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28
+    return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31
+}
+
+/**
+ * The ISO form `Temporal.Instant#toString()` gives for a timestamp the databases write in UTC
+ * (`2026-12-04 10:00:00.1234+00`: a space or `T`, up to nine fractional digits, no zone or `Z`, `+00`, `+00:00`), or
+ * null for any other text. Trailing zeros of the fraction are dropped, as Temporal drops them.
+ */
+export function isoInstantText(text: string): string | null {
+    const length = text.length
+    if (length < 19 || (text.charCodeAt(10) !== 32 && text.charCodeAt(10) !== 84)) return null
+    const year = twoDigits(text, 0) * 100 + twoDigits(text, 2)
+    const month = twoDigits(text, 5)
+    const day = twoDigits(text, 8)
+    if (twoDigits(text, 0) < 0 || twoDigits(text, 2) < 0 || text[4] !== '-' || text[7] !== '-') return null
+    if (month < 1 || month > 12 || day < 1 || day > daysIn(year, month)) return null
+    const hour = twoDigits(text, 11)
+    const minute = twoDigits(text, 14)
+    const second = twoDigits(text, 17)
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || text[13] !== ':' || text[16] !== ':') return null
+    let end = length
+    if (text.endsWith('+00')) end -= 3
+    else if (text.endsWith('+00:00')) end -= 6
+    else if (text.endsWith('Z')) end -= 1
+    let fraction = ''
+    if (end > 19) {
+        if (text[19] !== '.' || end === 20 || end - 20 > 9) return null
+        let last = 19
+        for (let index = 20; index < end; index++) {
+            const digit = text.charCodeAt(index) - zero
+            if (digit < 0 || digit > 9) return null
+            if (digit !== 0) last = index
+        }
+        if (last > 19) fraction = text.slice(19, last + 1)
+    }
+    return `${text.slice(0, 10)}T${text.slice(11, 19)}${fraction}Z`
+}
+
+/**
+ * A timestamp read from the database: a `Temporal.Instant` that keeps its text and parses it the first time a value is
+ * asked of it. Writing it (`toString()`, `toJSON()`, a JSON response) uses the text as it is, so a row sent to a client
+ * never makes an instant. It is an instance of `Temporal.Instant`, and every method and property of one works on it;
+ * Temporal's own functions that take an instant take it as text.
+ */
+class StoredInstant {
+    readonly #iso: string
+    #instant: Temporal.Instant | undefined
+
+    constructor(iso: string) {
+        this.#iso = iso
+    }
+
+    toString(options?: Temporal.InstantToStringOptions): string {
+        return options === undefined ? this.#iso : StoredInstant.#value(this).toString(options)
+    }
+
+    toJSON(): string {
+        return this.#iso
+    }
+
+    /** Throws, as every instant's does; this one also says how to format it, since `Intl.DateTimeFormat#format` cannot. */
+    valueOf(): never {
+        throw new TypeError(
+            `${this.#iso} is a Temporal.Instant read from the database. Compare instants with Temporal.Instant.compare() or equals(), and format one with toLocaleString(locales, options); Intl.DateTimeFormat#format takes it as Temporal.Instant.from(value).`,
+        )
+    }
+
+    static #value(stored: StoredInstant): Temporal.Instant {
+        stored.#instant ??= Temporal.Instant.from(stored.#iso)
+        return stored.#instant
+    }
+
+    static {
+        const instant = Temporal.Instant.prototype
+        Object.setPrototypeOf(StoredInstant.prototype, instant)
+        const value = StoredInstant.#value
+        for (const key of Reflect.ownKeys(instant)) {
+            if (key === 'constructor' || key === Symbol.toStringTag || key === 'toString' || key === 'toJSON' || key === 'valueOf') continue
+            const own = Object.getOwnPropertyDescriptor(instant, key)!
+            if (typeof own.value === 'function') {
+                const method = own.value as (...args: unknown[]) => unknown
+                Object.defineProperty(StoredInstant.prototype, key, {
+                    ...own,
+                    value: {
+                        [key](this: StoredInstant, ...args: unknown[]) {
+                            return method.apply(value(this), args)
+                        },
+                    }[key as string],
+                })
+            } else if (own.get !== undefined) {
+                const get = own.get
+                Object.defineProperty(StoredInstant.prototype, key, {
+                    ...own,
+                    get(this: StoredInstant) {
+                        return get.call(value(this))
+                    },
+                })
+            }
+        }
+        Object.defineProperty(StoredInstant.prototype, 'constructor', { value: Temporal.Instant, writable: true, configurable: true })
+        Object.defineProperty(StoredInstant.prototype, inspect.custom, {
+            value(this: StoredInstant, depth: number, options: InspectOptions) {
+                return inspect(value(this), { ...options, depth })
+            },
+        })
+    }
+}
+
+/**
+ * Reads a timestamp the database wrote. The usual UTC text becomes an instant that is parsed when it is first used;
+ * any other text is parsed now (and throws when it is not a time).
+ */
+export function readInstant(text: string): Temporal.Instant {
+    const iso = isoInstantText(text)
+    return iso === null ? parseInstant(text) : (new StoredInstant(iso) as unknown as Temporal.Instant)
 }
 
 export type BindStyle = {
@@ -117,7 +246,7 @@ export function readValue(value: unknown, family: ValueFamily): unknown {
     if (value === null || value === undefined) return null
     switch (family) {
         case 'instant':
-            return typeof value === 'string' ? parseInstant(value) : value
+            return typeof value === 'string' ? readInstant(value) : value
         case 'date':
             return typeof value === 'string' ? Temporal.PlainDate.from(value.slice(0, 10)) : value
         case 'time':

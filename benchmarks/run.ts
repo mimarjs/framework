@@ -1,7 +1,7 @@
 // The benchmark harness. One fixed methodology for every HTTP benchmark:
 //
-//   - the server runs in its own process; the load generator (autocannon) in this one;
-//   - a warm-up run, then a measured run, with fixed connection count and duration;
+//   - the server runs in its own process; the load generator (./load.ts) in worker threads of this one;
+//   - a warm-up, then a measured run, with fixed connection count and duration;
 //   - every result records the Node version, the machine and the methodology next to the numbers;
 //   - results are compared only with results from the same machine.
 //
@@ -10,21 +10,36 @@
 //   pnpm bench database         a post list from PostgreSQL (database/app.ts) against a hand-written pg handler;
 //                               BENCH_POSTGRES_URL (or TEST_POSTGRES_URL) names the database, whose bench_* tables it
 //                               makes and drops
+//   pnpm bench boot             the cold boot of database/app.ts (the built package, so run `pnpm build` first), with
+//                               discovery and with the optimize manifest
+//   pnpm bench memory           database/app.ts's memory idle, and its growth over 100,000 requests (the built package)
+//   pnpm bench laravel          Laravel's public benchmark application (laravel/app.ts) on MySQL; BENCH_MYSQL_URL (or
+//                               TEST_MYSQL_URL) names the database, whose bench_* tables it makes and drops
 //   pnpm bench websockets       the WebSocket server (websockets/server.ts): memory with 10,000 idle connections, and
 //                               the latency of events fanned out to 1,000 of them, from one process and from two
 //                               scaled through Redis; BENCH_REDIS_URL (or TEST_REDIS_URL) names the Redis server
-//   pnpm bench:check            check the recorded results against budgets.json
-import { spawn } from 'node:child_process'
+//   pnpm bench:check            check the results against budgets.json
+//
+// BENCH_WARMUP_SECONDS, BENCH_DURATION_SECONDS and BENCH_ROUNDS shorten a run (CI), and are recorded with its results.
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, totalmem } from 'node:os'
 import { join } from 'node:path'
-import autocannon from 'autocannon'
 import { createClient } from 'redis'
 import WebSocket from 'ws'
 import { seed, unseed } from './database/seed.ts'
+import { seedChirps, unseedChirps } from './laravel/seed.ts'
+import { load } from './load.ts'
 
-const method = { warmupSeconds: 3, durationSeconds: 10, connections: 50, pipelining: 1 }
+const setting = (name: string, fallback: number) => (process.env[name] === undefined ? fallback : Number(process.env[name]))
+const method = {
+    warmupSeconds: setting('BENCH_WARMUP_SECONDS', 3),
+    durationSeconds: setting('BENCH_DURATION_SECONDS', 10),
+    connections: 50,
+    /** Servers compared with each other are loaded in turn this many times; each figure is the median. */
+    rounds: setting('BENCH_ROUNDS', 3),
+}
 const directory = import.meta.dirname
 
 /** The environment of a framework application started for a benchmark. */
@@ -45,11 +60,18 @@ interface Scenario {
 interface Measurement {
     scenario: string
     requestsPerSecond: number
-    latencyAverage: number
+    /** Milliseconds, to the microsecond. */
+    latencyMean: number
     latencyP50: number
+    latencyP90: number
     latencyP99: number
+    latencyMax: number
     errors: number
 }
+
+/** How the HTTP benchmarks load a server, as their results record it. */
+const loadGenerator =
+    'benchmarks/load.ts: closed-loop keep-alive connections from two worker threads of the harness process, on the same machine as the server; latencies in nanoseconds'
 
 function machine() {
     return {
@@ -63,20 +85,45 @@ function machine() {
 
 interface Started {
     port: number
+    /** The server's memory after a garbage collection; for a server started with the memory probe. */
+    memory: () => Promise<NodeJS.MemoryUsage>
     stop: () => Promise<void>
 }
+
+/** The line `serve` prints when it listens. */
+const serving = /at http:\/\/[^:]+:(\d+) /
 
 async function start(scenario: Scenario): Promise<Started> {
     return startProcess([join(directory, 'http', 'server.ts'), ...scenario.args], /listening (\d+)/)
 }
 
-async function startProcess(args: string[], ready: RegExp, env: Record<string, string> = {}): Promise<Started> {
-    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'inherit'], env: { PATH: process.env.PATH ?? '', ...env } })
+/** Starts a framework application of this folder with `serve`: from its source, or from the built package. */
+function serve(app: string, env: Record<string, string>, options: { built?: boolean; probe?: boolean } = {}): Promise<Started> {
+    return startProcess(
+        [
+            ...(options.probe ? ['--expose-gc', '--import', join(directory, 'memory-probe.ts')] : []),
+            ...(options.built ? [] : ['--conditions=mimar-source']),
+            join(directory, app),
+            'serve',
+            '--port=0',
+        ],
+        serving,
+        env,
+        options.probe ?? false,
+    )
+}
+
+/** Starts a server process; with `ipc`, a channel that the memory probe answers on. */
+async function startProcess(args: string[], ready: RegExp, env: Record<string, string> = {}, ipc = false): Promise<Started> {
+    const child = spawn(process.execPath, args, {
+        stdio: ipc ? ['ignore', 'pipe', 'inherit', 'ipc'] : ['ignore', 'pipe', 'inherit'],
+        env: { PATH: process.env.PATH ?? '', ...env },
+    })
     let output = ''
     const port = await new Promise<number>((resolve, reject) => {
         child.once('error', reject)
         child.once('exit', () => reject(new Error(`The server exited before it was ready: ${output}`)))
-        child.stdout.on('data', (chunk: Buffer) => {
+        child.stdout!.on('data', (chunk: Buffer) => {
             output += chunk.toString()
             const match = ready.exec(output)
             if (match) resolve(Number(match[1]))
@@ -84,174 +131,409 @@ async function startProcess(args: string[], ready: RegExp, env: Record<string, s
     })
     return {
         port,
+        memory: () =>
+            new Promise((resolve) => {
+                child.once('message', (message) => resolve(message as NodeJS.MemoryUsage))
+                child.send('memory')
+            }),
         stop: () =>
             new Promise<void>((resolve) => {
+                if (child.exitCode !== null) return resolve()
                 child.once('exit', () => resolve())
                 child.kill('SIGTERM')
             }),
     }
 }
 
-async function load(port: number, seconds: number, path = '/') {
-    return autocannon({
-        url: `http://127.0.0.1:${port}${path}`,
-        connections: method.connections,
-        pipelining: method.pipelining,
-        duration: seconds,
+/** One measured run against a server that is already running. */
+async function measureOnce(name: string, port: number, paths: readonly string[], connections = method.connections): Promise<Measurement> {
+    const result = await load({
+        port,
+        paths,
+        connections,
+        warmupSeconds: method.warmupSeconds,
+        durationSeconds: method.durationSeconds,
     })
+    return {
+        scenario: name,
+        requestsPerSecond: result.requestsPerSecond,
+        latencyMean: result.latency.mean,
+        latencyP50: result.latency.p50,
+        latencyP90: result.latency.p90,
+        latencyP99: result.latency.p99,
+        latencyMax: result.latency.max,
+        errors: result.errors,
+    }
 }
 
-async function measure(scenario: Scenario, server?: Started): Promise<Measurement> {
-    server ??= await start(scenario)
-    try {
-        await load(server.port, method.warmupSeconds, scenario.path)
-        const result = await load(server.port, method.durationSeconds, scenario.path)
-        return {
-            scenario: scenario.name,
-            requestsPerSecond: Math.round(result.requests.average),
-            latencyAverage: Math.round(result.latency.average * 1000) / 1000,
-            latencyP50: result.latency.p50,
-            latencyP99: result.latency.p99,
-            errors: result.errors + result.non2xx,
-        }
-    } finally {
-        await server.stop()
+/** The median of each figure of several runs of one server, and each run's throughput. */
+function median(runs: readonly Measurement[]): Measurement & { roundsRequestsPerSecond: number[] } {
+    const middle = (pick: (run: Measurement) => number) => {
+        const sorted = runs.map(pick).sort((a, b) => a - b)
+        return sorted[Math.floor(sorted.length / 2)]!
     }
+    return {
+        scenario: runs[0]!.scenario,
+        requestsPerSecond: middle((run) => run.requestsPerSecond),
+        latencyMean: middle((run) => run.latencyMean),
+        latencyP50: middle((run) => run.latencyP50),
+        latencyP90: middle((run) => run.latencyP90),
+        latencyP99: middle((run) => run.latencyP99),
+        latencyMax: middle((run) => run.latencyMax),
+        errors: runs.reduce((sum, run) => sum + run.errors, 0),
+        roundsRequestsPerSecond: runs.map((run) => run.requestsPerSecond),
+    }
+}
+
+interface Compared {
+    readonly name: string
+    readonly paths: readonly string[]
+    start(): Promise<Started>
+}
+
+/**
+ * Measures servers that are compared with each other. All are started, then loaded in turn, round after round, so
+ * that a change in the machine's load during the run falls on each of them alike; each figure is the median of the
+ * rounds.
+ */
+async function compare(servers: readonly Compared[]): Promise<ReturnType<typeof median>[]> {
+    const started: Started[] = []
+    try {
+        for (const server of servers) started.push(await server.start())
+        const runs: Measurement[][] = servers.map(() => [])
+        for (let round = 0; round < method.rounds; round++) {
+            for (const [index, server] of servers.entries()) {
+                runs[index]!.push(await measureOnce(server.name, started[index]!.port, server.paths))
+            }
+        }
+        return runs.map(median)
+    } finally {
+        await Promise.all(started.map((server) => server.stop()))
+    }
+}
+
+function report(result: Measurement): void {
+    console.log(
+        `${result.scenario}: ${result.requestsPerSecond.toLocaleString('en')} req/s, p50 ${result.latencyP50} ms, p99 ${result.latencyP99} ms, ${result.errors} errors`,
+    )
+}
+
+/** Writes a benchmark's result to results/<name>.json. */
+function writeResult(name: string, result: object): void {
+    writeFileSync(join(directory, 'results', `${name}.json`), `${JSON.stringify(result, null, 4)}\n`)
 }
 
 async function scopeBenchmark() {
-    const scenarios: Scenario[] = []
-    for (const database of [0, 1]) {
-        const suffix = database ? ', 1 ms database call' : ''
-        scenarios.push({ name: `bare node:http${suffix}`, args: ['--db', String(database)] })
-        scenarios.push({ name: `one AsyncLocalStorage.run per request${suffix}`, args: ['--scope', 'run', '--db', String(database)] })
-        for (const reads of [5, 20, 50]) {
-            scenarios.push({
-                name: `${reads} awaited helper calls, no scope${suffix}`,
-                args: ['--reads', String(reads), '--db', String(database)],
-            })
-            scenarios.push({
-                name: `${reads} awaited helper calls reading the scope${suffix}`,
-                args: ['--scope', 'run', '--reads', String(reads), '--db', String(database)],
-            })
-        }
+    // The cost bench:check gates: measured in one process, where a busy machine slows both halves of a pair alike.
+    const child = spawnSync(process.execPath, [join(directory, 'http', 'scope-cost.ts')], { encoding: 'utf8' })
+    if (child.status !== 0) throw new Error(`http/scope-cost.ts failed: ${child.stderr}`)
+    const inProcess = JSON.parse(child.stdout) as {
+        reads: Record<number, { withoutMicroseconds: number; withinMicroseconds: number; microsecondsPerRequest: number }>
     }
-
-    const results: Measurement[] = []
-    for (const scenario of scenarios) {
-        const measurement = await measure(scenario)
-        results.push(measurement)
+    for (const [reads, cost] of Object.entries(inProcess.reads)) {
         console.log(
-            `${measurement.scenario}: ${measurement.requestsPerSecond.toLocaleString('en')} req/s, p50 ${measurement.latencyP50} ms, p99 ${measurement.latencyP99} ms`,
+            `in one process, ${reads} reads: ${cost.withoutMicroseconds} µs a request without the scope, ${cost.withinMicroseconds} µs within it; it adds ${cost.microsecondsPerRequest} µs`,
         )
     }
-
-    const rate = (name: string) => results.find((result) => result.scenario === name)!.requestsPerSecond
-    const cost = (baseline: string, scoped: string) => Math.round((1 - rate(scoped) / rate(baseline)) * 1000) / 10
-    const overhead = {
-        runOnlyPercent: cost('bare node:http', 'one AsyncLocalStorage.run per request'),
-        runOnlyWithDatabasePercent: cost('bare node:http, 1 ms database call', 'one AsyncLocalStorage.run per request, 1 ms database call'),
-        reads: Object.fromEntries(
-            [5, 20, 50].map((reads) => [
-                reads,
-                {
-                    withoutDatabasePercent: cost(
-                        `${reads} awaited helper calls, no scope`,
-                        `${reads} awaited helper calls reading the scope`,
-                    ),
-                    withDatabasePercent: cost(
-                        `${reads} awaited helper calls, no scope, 1 ms database call`,
-                        `${reads} awaited helper calls reading the scope, 1 ms database call`,
-                    ),
-                },
-            ]),
-        ),
+    const results: Measurement[] = []
+    /**
+     * What the scope costs: the throughput the scoped server loses against the same server without it, in percent, and
+     * the time it adds to each request, in microseconds (one over the throughput is a request's share of the server).
+     */
+    const cost = async (baseline: Scenario, scoped: Scenario) => {
+        const measured = await compare(
+            [baseline, scoped].map((scenario) => ({ name: scenario.name, paths: ['/'], start: () => start(scenario) })),
+        )
+        for (const measurement of measured) {
+            results.push(measurement)
+            report(measurement)
+        }
+        const [without, within] = [measured[0]!.requestsPerSecond, measured[1]!.requestsPerSecond]
+        return {
+            throughputLostPercent: Math.round((1 - within / without) * 1000) / 10,
+            microsecondsPerRequest: Math.round((1 / within - 1 / without) * 1e9) / 1000,
+        }
     }
-    const report = {
+    const db = (database: number) => ['--db', String(database)]
+    const suffix = (database: number) => (database ? ', 1 ms database call' : '')
+    const runOnly = async (database: number) =>
+        cost(
+            { name: `bare node:http${suffix(database)}`, args: db(database) },
+            { name: `one AsyncLocalStorage.run per request${suffix(database)}`, args: ['--scope', 'run', ...db(database)] },
+        )
+    const reading = async (reads: number, database: number) =>
+        cost(
+            { name: `${reads} awaited helper calls, no scope${suffix(database)}`, args: ['--reads', String(reads), ...db(database)] },
+            {
+                name: `${reads} awaited helper calls reading the scope${suffix(database)}`,
+                args: ['--scope', 'run', '--reads', String(reads), ...db(database)],
+            },
+        )
+    type Cost = Awaited<ReturnType<typeof cost>>
+    const overhead = {
+        runOnly: await runOnly(0),
+        runOnlyWithDatabase: await runOnly(1),
+        reads: {} as Record<number, { withoutDatabase: Cost; withDatabase: Cost }>,
+    }
+    for (const reads of [5, 20, 50]) {
+        overhead.reads[reads] = { withoutDatabase: await reading(reads, 0), withDatabase: await reading(reads, 1) }
+    }
+    const result = {
         benchmark: 'scope',
         measured: new Date().toISOString().slice(0, 10),
         machine: machine(),
-        method: { ...method, loadGenerator: 'autocannon 9, same machine, separate process' },
-        note: 'Throughput lost to the scope, in percent, compared with the same server without it. Negative numbers are noise.',
+        method: { ...method, loadGenerator },
+        note: 'inProcess is what the scope adds to a request, in microseconds, measured in one process (http/scope-cost.ts): the median difference between batches of requests run within the scope and without it, in alternating order; bench:check gates it. overhead is the same over HTTP, against the same server without the scope, loaded in turn with it: the throughput lost, in percent, and the time added to each request, in microseconds. Those pairs are for reading, not gating: two servers loaded one after the other see different machine load, and the 1 ms database call is a timer whose batching adds its own noise. Negative numbers are noise.',
+        inProcess,
         overhead,
         results,
     }
-    writeFileSync(join(directory, 'results', 'scope.json'), `${JSON.stringify(report, null, 4)}\n`)
-    console.log(`\nScope overhead (throughput lost): ${JSON.stringify(overhead)}`)
+    writeResult('scope', result)
+    console.log(`\nScope cost over HTTP: ${JSON.stringify(overhead)}`)
 }
 
 async function overheadBenchmark() {
-    const bare = await measure({ name: 'bare node:http, JSON', args: [] })
-    const hello = await measure(
-        { name: 'http/app.ts GET /api/greetings through the full stack', args: [], path: '/api/greetings' },
-        await startProcess(
-            ['--conditions=mimar-source', join(directory, 'http', 'app.ts'), 'serve', '--port=0'],
-            /at http:\/\/[^:]+:(\d+) /,
-            productionEnv,
-        ),
-    )
-    for (const result of [bare, hello]) {
-        console.log(
-            `${result.scenario}: ${result.requestsPerSecond.toLocaleString('en')} req/s, average ${result.latencyAverage} ms, p99 ${result.latencyP99} ms`,
-        )
-    }
-    const ratio = Math.round((hello.latencyAverage / bare.latencyAverage) * 100) / 100
-    const report = {
+    const [bare, framework] = await compare([
+        { name: 'bare node:http, JSON', paths: ['/'], start: () => start({ name: 'bare', args: [] }) },
+        {
+            name: 'http/app.ts GET /api/greetings through the full stack',
+            paths: ['/api/greetings'],
+            start: () => serve('http/app.ts', productionEnv),
+        },
+    ])
+    for (const result of [bare!, framework!]) report(result)
+    const ratio = Math.round((framework!.latencyP50 / bare!.latencyP50) * 100) / 100
+    const result = {
         benchmark: 'request overhead',
         measured: new Date().toISOString().slice(0, 10),
         machine: machine(),
         method: {
             ...method,
-            loadGenerator: 'autocannon 9, same machine, separate process',
-            notes: 'APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors',
+            loadGenerator,
+            notes: 'APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors, maintenance, spoofMethod',
         },
-        latencyRatio: ratio,
-        throughputShare: Math.round((hello.requestsPerSecond / bare.requestsPerSecond) * 1000) / 10,
-        results: [bare, hello],
+        latencyRatioP50: ratio,
+        throughputShare: Math.round((framework!.requestsPerSecond / bare!.requestsPerSecond) * 1000) / 10,
+        results: [bare, framework],
     }
-    writeFileSync(join(directory, 'results', 'request-overhead.json'), `${JSON.stringify(report, null, 4)}\n`)
-    console.log(`\nThe framework's average latency is ${ratio}x bare node:http; its throughput is ${report.throughputShare}% of bare.`)
+    writeResult('request-overhead', result)
+    console.log(`\nThe framework's p50 latency is ${ratio}x bare node:http's; its throughput is ${result.throughputShare}% of bare.`)
+}
+
+function postgresUrl(): string {
+    return process.env.BENCH_POSTGRES_URL ?? process.env.TEST_POSTGRES_URL ?? 'postgres://mimar:mimar@127.0.0.1:55432/mimar_test'
 }
 
 async function databaseBenchmark() {
-    const url = process.env.BENCH_POSTGRES_URL ?? process.env.TEST_POSTGRES_URL ?? 'postgres://mimar:mimar@127.0.0.1:55432/mimar_test'
+    const url = postgresUrl()
     await seed(url)
     try {
-        const path = '/api/posts'
-        const bare = await measure(
-            { name: 'hand-written pg handler, GET /api/posts', args: [], path },
-            await startProcess([join(directory, 'database', 'bare.ts')], /listening (\d+)/, { DATABASE_URL: url }),
-        )
-        const framework = await measure(
-            { name: 'database/app.ts GET /api/posts through the full stack', args: [], path },
-            await startProcess(
-                ['--conditions=mimar-source', join(directory, 'database', 'app.ts'), 'serve', '--port=0'],
-                /at http:\/\/[^:]+:(\d+) /,
-                { ...productionEnv, DATABASE_URL: url },
-            ),
-        )
-        for (const result of [bare, framework]) {
-            console.log(
-                `${result.scenario}: ${result.requestsPerSecond.toLocaleString('en')} req/s, average ${result.latencyAverage} ms, p99 ${result.latencyP99} ms, ${result.errors} errors`,
-            )
-        }
-        const report = {
+        const paths = ['/api/posts']
+        const [bare, framework] = await compare([
+            {
+                name: 'hand-written pg handler, GET /api/posts',
+                paths,
+                start: () => startProcess([join(directory, 'database', 'bare.ts')], /listening (\d+)/, { DATABASE_URL: url }),
+            },
+            {
+                name: 'database/app.ts GET /api/posts through the full stack',
+                paths,
+                start: () => serve('database/app.ts', { ...productionEnv, DATABASE_URL: url }),
+            },
+        ])
+        for (const result of [bare!, framework!]) report(result)
+        const result = {
             benchmark: 'database request',
             measured: new Date().toISOString().slice(0, 10),
             machine: machine(),
             method: {
                 ...method,
-                loadGenerator: 'autocannon 9, same machine, separate process',
+                loadGenerator,
                 notes: 'PostgreSQL on the same machine; 10 authors, 200 posts; GET /api/posts returns the latest 20 with their author (two queries); pools of 10 connections; APP_ENV=production, LOG_CHANNEL=null',
             },
-            latencyRatio: Math.round((framework.latencyAverage / bare.latencyAverage) * 100) / 100,
-            throughputShare: Math.round((framework.requestsPerSecond / bare.requestsPerSecond) * 1000) / 10,
+            latencyRatioP50: Math.round((framework!.latencyP50 / bare!.latencyP50) * 100) / 100,
+            throughputShare: Math.round((framework!.requestsPerSecond / bare!.requestsPerSecond) * 1000) / 10,
             results: [bare, framework],
         }
-        writeFileSync(join(directory, 'results', 'database-request.json'), `${JSON.stringify(report, null, 4)}\n`)
-        console.log(`\nThe framework's throughput is ${report.throughputShare}% of the hand-written handler's.`)
+        writeResult('database-request', result)
+        console.log(`\nThe framework's throughput is ${result.throughputShare}% of the hand-written handler's.`)
     } finally {
         await unseed(url)
+    }
+}
+
+/** The built package must exist for the benchmarks that measure what an application loads. */
+function built(command: string): boolean {
+    if (existsSync(join(directory, '..', 'dist', 'index.js'))) return true
+    console.error(`pnpm bench ${command} measures the built package: run pnpm build first.`)
+    process.exitCode = 1
+    return false
+}
+
+const megabytes = (bytes: number) => Math.round((bytes / 1024 ** 2) * 10) / 10
+
+function summary(values: readonly number[]) {
+    const sorted = [...values].sort((a, b) => a - b)
+    const round = (value: number) => Math.round(value * 10) / 10
+    return {
+        median: round(sorted[Math.floor(sorted.length / 2)]!),
+        min: round(sorted[0]!),
+        max: round(sorted.at(-1)!),
+        runs: sorted.length,
+    }
+}
+
+async function bootBenchmark() {
+    if (!built('boot')) return
+    const app = join(directory, 'database', 'app.ts')
+    // The application connects to its database on the first query, which a boot never makes.
+    const env = { ...productionEnv, DATABASE_URL: 'postgres://mimar:mimar@127.0.0.1:5432/unused' }
+    const command = (name: string) => {
+        const done = spawnSync(process.execPath, [app, name], { env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8' })
+        if (done.status !== 0) throw new Error(`${name} failed: ${done.stdout}${done.stderr}`)
+    }
+    const runs = 10
+    const sample = async () => {
+        const times: number[] = []
+        for (let run = -2; run < runs; run++) {
+            const from = performance.now()
+            const server = await serve('database/app.ts', env, { built: true })
+            const elapsed = performance.now() - from
+            await server.stop()
+            if (run >= 0) times.push(elapsed)
+        }
+        return summary(times)
+    }
+    command('optimize:clear')
+    const discovery = await sample()
+    command('optimize')
+    let manifest: ReturnType<typeof summary>
+    try {
+        manifest = await sample()
+    } finally {
+        command('optimize:clear')
+        rmSync(join(directory, 'database', 'bootstrap'), { recursive: true, force: true })
+    }
+    console.log(`Cold boot with discovery: median ${discovery.median} ms; with the optimize manifest: median ${manifest.median} ms`)
+    writeResult('cold-boot', {
+        benchmark: 'cold boot',
+        measured: new Date().toISOString().slice(0, 10),
+        machine: machine(),
+        method: {
+            runs,
+            warmups: 2,
+            notes: 'database/app.ts on the built package (dist), as an application loads it; the time from spawning `node app.ts serve` to the line it prints when it listens; APP_ENV=production. The application has no files to discover, so the manifest saves little here.',
+        },
+        discovery,
+        manifest,
+    })
+}
+
+async function memoryBenchmark() {
+    if (!built('memory')) return
+    const url = postgresUrl()
+    await seed(url)
+    const server = await serve('database/app.ts', { ...productionEnv, DATABASE_URL: url }, { built: true, probe: true })
+    try {
+        const paths = ['/api/posts']
+        const idle = await server.memory()
+        const requests = (count: number) =>
+            load({ port: server.port, paths, connections: method.connections, warmupSeconds: 0, durationSeconds: 0, requests: count })
+        const warmup = await requests(1_000)
+        const warmed = await server.memory()
+        const loaded = await requests(100_000)
+        const after = await server.memory()
+        const growth = (from: number, to: number) => Math.round(((to - from) / from) * 1000) / 10
+        const figures = (usage: NodeJS.MemoryUsage) => ({
+            rssMegabytes: megabytes(usage.rss),
+            heapUsedMegabytes: megabytes(usage.heapUsed),
+            externalMegabytes: megabytes(usage.external),
+        })
+        const result = {
+            benchmark: 'memory',
+            measured: new Date().toISOString().slice(0, 10),
+            machine: machine(),
+            method: {
+                connections: method.connections,
+                loadGenerator,
+                notes: 'database/app.ts on the built package with PostgreSQL; memory after a full garbage collection: idle after boot, after 1,000 requests that warm it (route pipelines, pooled connections), and after 100,000 more. Growth compares the last two.',
+            },
+            idle: figures(idle),
+            warmed: figures(warmed),
+            after100kRequests: figures(after),
+            heapGrowthPercent: growth(warmed.heapUsed, after.heapUsed),
+            rssGrowthPercent: growth(warmed.rss, after.rss),
+            errors: warmup.errors + loaded.errors,
+        }
+        console.log(
+            `Memory: idle ${result.idle.rssMegabytes} MB RSS (${result.idle.heapUsedMegabytes} MB heap); over 100,000 requests the heap grew ${result.heapGrowthPercent}% and RSS ${result.rssGrowthPercent}%`,
+        )
+        writeResult('memory', result)
+    } finally {
+        await server.stop()
+        await unseed(url)
+    }
+}
+
+/**
+ * The requests of Laravel's k6 script, in its proportions: half the latest page of the feed, a fifth the next page, a
+ * tenth the previous one, and a fifth single chirps (four in five of them among the newest 20 ids, the rest among the
+ * 100 on the first two pages).
+ */
+function laravelRequests(): string[] {
+    const paths: string[] = []
+    let detail = 0
+    for (let index = 0; index < 100; index++) {
+        const slot = index % 10
+        if (slot < 5) paths.push('/api/v1/chirps')
+        else if (slot < 7) paths.push('/api/v1/chirps?page=2')
+        else if (slot < 8) paths.push('/api/v1/chirps?page=1')
+        else {
+            paths.push(`/api/v1/chirps/${200 - (detail % 5 < 4 ? detail % 20 : detail % 100)}`)
+            detail++
+        }
+    }
+    return paths
+}
+
+async function laravelBenchmark() {
+    const url = process.env.BENCH_MYSQL_URL ?? process.env.TEST_MYSQL_URL ?? 'mysql://mimar:mimar@127.0.0.1:53306/mimar_test'
+    await seedChirps(url)
+    const server = await serve('laravel/app.ts', { ...productionEnv, DATABASE_URL: url }, { probe: true })
+    try {
+        // As the k6 script's preflight: both pages of the feed hold 50 chirps, each with its author.
+        for (const page of [1, 2]) {
+            const response = await fetch(`http://127.0.0.1:${server.port}/api/v1/chirps?page=${page}`)
+            const body = (await response.json()) as { data: { author: { id: number } | null }[] }
+            if (body.data.length !== 50 || body.data.some((chirp) => chirp.author === null)) {
+                throw new Error(`Page ${page} of the feed is not 50 chirps with their authors.`)
+            }
+        }
+        const paths = laravelRequests()
+        const runs: Measurement[] = []
+        for (let round = 0; round < method.rounds; round++)
+            runs.push(await measureOnce('laravel/app.ts, 50 connections', server.port, paths))
+        const loaded = median(runs)
+        const single = await measureOnce('laravel/app.ts, 1 connection', server.port, paths, 1)
+        const memory = await server.memory()
+        for (const result of [loaded, single]) report(result)
+        writeResult('laravel', {
+            benchmark: "Laravel's public benchmark application",
+            measured: new Date().toISOString().slice(0, 10),
+            machine: machine(),
+            method: {
+                ...method,
+                loadGenerator,
+                requests: '50% GET /api/v1/chirps, 20% ?page=2, 10% ?page=1, 20% GET /api/v1/chirps/{id}, as in the k6 script',
+                notes: "MySQL on the same machine; 10 authors, 200 chirps; the feed is paginate(50) by id, newest first, with each author; one process; responses not compressed. Closed loop at most 50 requests in flight, not k6's rising arrival rate.",
+            },
+            loaded,
+            oneConnection: single,
+            rssMegabytesAfter: megabytes(memory.rss),
+        })
+    } finally {
+        await server.stop()
+        await unseedChirps(url)
     }
 }
 
@@ -532,7 +814,7 @@ async function websocketsBenchmark() {
         }
     }
 
-    const report = {
+    const result = {
         benchmark: 'websockets',
         measured: new Date().toISOString().slice(0, 10),
         machine: machine(),
@@ -550,60 +832,121 @@ async function websocketsBenchmark() {
             { scenario: 'two processes through Redis, published to the first', ...scaled! },
         ],
     }
-    writeFileSync(join(directory, 'results', 'websockets.json'), `${JSON.stringify(report, null, 4)}\n`)
+    writeResult('websockets', result)
 }
 
+interface Budgets {
+    requestOverhead: { maxLatencyRatioP50: number; tolerancePercent: number }
+    scope: { maxShareOfFrameworkOverheadPercent: number; tolerancePercent: number }
+    databaseRequest: { minThroughputSharePercent: number; tolerancePercent: number }
+    coldBoot: { maxManifestMilliseconds: number; tolerancePercent: number }
+    memory: { maxIdleMegabytes: number; maxHeapGrowthPercent: number; tolerancePercent: number }
+}
+
+/** Checks the results in results/ against budgets.json: the recorded ones, or those a CI run has just written. */
 function check() {
-    const budgets = JSON.parse(readFileSync(join(directory, 'budgets.json'), 'utf8')) as {
-        scope: { maxOverheadOfDatabaseRequestPercent: number }
-        databaseRequest: { targetThroughputSharePercent: number; enforced: boolean }
+    const budgets = JSON.parse(readFileSync(join(directory, 'budgets.json'), 'utf8')) as Budgets
+    let failed = false
+    const fail = (message: string) => {
+        console.error(`bench:check: ${message}`)
+        failed = true
     }
-    const scope = JSON.parse(readFileSync(join(directory, 'results', 'scope.json'), 'utf8')) as {
-        overhead: { reads: Record<string, { withDatabasePercent: number }> }
+    const read = <T>(name: string, command: string): T | null => {
+        const file = join(directory, 'results', `${name}.json`)
+        if (existsSync(file)) return JSON.parse(readFileSync(file, 'utf8')) as T
+        fail(`results/${name}.json is missing; run pnpm bench ${command}.`)
+        return null
     }
-    const worst = Math.max(...Object.values(scope.overhead.reads).map((entry) => entry.withDatabasePercent))
-    const limit = budgets.scope.maxOverheadOfDatabaseRequestPercent
-    if (worst > limit) {
-        console.error(`bench:check: the scope costs ${worst}% of a database-backed request; the budget is ${limit}%.`)
-        process.exitCode = 1
-        return
+    /** A figure against its limit: at most (`max`) or at least (`min`) the limit, with room for noise past it. */
+    const gate = (label: string, value: number, limit: number, direction: 'max' | 'min', tolerancePercent: number, unit = '') => {
+        const room = (limit * tolerancePercent) / 100
+        const shown = `${label} is ${value}${unit}; the budget is ${direction === 'max' ? 'at most' : 'at least'} ${limit}${unit}`
+        if (direction === 'max' ? value <= limit : value >= limit) console.log(`bench:check: ${shown}.`)
+        else if (direction === 'max' ? value <= limit + room : value >= limit - room) {
+            console.warn(`bench:check: ${shown}, which it misses within its ${tolerancePercent}% tolerance.`)
+        } else fail(`${shown}, beyond its ${tolerancePercent}% tolerance.`)
     }
-    console.log(`bench:check: the scope costs at most ${worst}% of a database-backed request (budget ${limit}%).`)
-    const database = JSON.parse(readFileSync(join(directory, 'results', 'database-request.json'), 'utf8')) as {
-        throughputShare: number
-        results: { errors: number }[]
+    const clean = (name: string, errors: number) => {
+        if (errors > 0) fail(`the ${name} run had ${errors} failed requests; run it again.`)
     }
-    const { targetThroughputSharePercent: floor, enforced } = budgets.databaseRequest
-    if (database.results.some((result) => result.errors > 0)) {
-        console.error('bench:check: the recorded database-request run had failed requests; run it again.')
-        process.exitCode = 1
-    } else if (database.throughputShare < floor) {
-        const message = `a database-backed request runs at ${database.throughputShare}% of a hand-written pg handler's throughput; the target is ${floor}%`
-        if (enforced) {
-            console.error(`bench:check: ${message}.`)
-            process.exitCode = 1
-        } else console.warn(`bench:check: ${message} (recorded, not yet enforced).`)
-    } else {
-        console.log(
-            `bench:check: a database-backed request runs at ${database.throughputShare}% of a hand-written pg handler's throughput (budget ${floor}%).`,
+
+    const overhead = read<{ latencyRatioP50: number; results: { requestsPerSecond: number; errors: number }[] }>(
+        'request-overhead',
+        'overhead',
+    )
+    if (overhead !== null) {
+        clean(
+            'request-overhead',
+            overhead.results.reduce((sum, result) => sum + result.errors, 0),
         )
+        const { maxLatencyRatioP50, tolerancePercent } = budgets.requestOverhead
+        gate(
+            "the framework's p50 latency over bare node:http's",
+            overhead.latencyRatioP50,
+            maxLatencyRatioP50,
+            'max',
+            tolerancePercent,
+            'x',
+        )
+    }
+    const scope = read<{ inProcess: { reads: Record<string, { microsecondsPerRequest: number }> } }>('scope', 'scope')
+    if (scope !== null && overhead !== null) {
+        // The framework's share of a request: the time it adds to each one over bare node:http, from the same machine.
+        const [bare, framework] = overhead.results.map((result) => result.requestsPerSecond)
+        const frameworkMicroseconds = (1 / framework! - 1 / bare!) * 1e6
+        const worst = Math.max(...Object.values(scope.inProcess.reads).map((cost) => cost.microsecondsPerRequest))
+        const { maxShareOfFrameworkOverheadPercent, tolerancePercent } = budgets.scope
+        gate(
+            `the time the scope adds to a request (${worst} µs, read up to 50 times), as a share of the time the framework adds (${Math.round(frameworkMicroseconds * 100) / 100} µs),`,
+            Math.round((worst / frameworkMicroseconds) * 1000) / 10,
+            maxShareOfFrameworkOverheadPercent,
+            'max',
+            tolerancePercent,
+            '%',
+        )
+    }
+    const database = read<{ throughputShare: number; results: { errors: number }[] }>('database-request', 'database')
+    if (database !== null) {
+        clean(
+            'database-request',
+            database.results.reduce((sum, result) => sum + result.errors, 0),
+        )
+        const { minThroughputSharePercent, tolerancePercent } = budgets.databaseRequest
+        gate(
+            "a database-backed request's throughput, as a share of a hand-written pg handler's",
+            database.throughputShare,
+            minThroughputSharePercent,
+            'min',
+            tolerancePercent,
+            '%',
+        )
+    }
+    const boot = read<{ manifest: { median: number } }>('cold-boot', 'boot')
+    if (boot !== null) {
+        const { maxManifestMilliseconds, tolerancePercent } = budgets.coldBoot
+        gate('the cold boot with the optimize manifest', boot.manifest.median, maxManifestMilliseconds, 'max', tolerancePercent, ' ms')
+    }
+    const memory = read<{ idle: { rssMegabytes: number }; heapGrowthPercent: number; errors: number }>('memory', 'memory')
+    if (memory !== null) {
+        clean('memory', memory.errors)
+        const { maxIdleMegabytes, maxHeapGrowthPercent, tolerancePercent } = budgets.memory
+        gate('the resident memory idle after boot', memory.idle.rssMegabytes, maxIdleMegabytes, 'max', tolerancePercent, ' MB')
+        gate('the heap growth over 100,000 requests', memory.heapGrowthPercent, maxHeapGrowthPercent, 'max', tolerancePercent, '%')
     }
     const websocketsFile = join(directory, 'results', 'websockets.json')
-    if (!existsSync(websocketsFile)) return
-    const websockets = JSON.parse(readFileSync(websocketsFile, 'utf8')) as {
-        fanOut: { scenario: string; lost?: number; latencyP99?: number; burst?: { lost: number } }[]
+    if (existsSync(websocketsFile)) {
+        const websockets = JSON.parse(readFileSync(websocketsFile, 'utf8')) as {
+            fanOut: { scenario: string; lost?: number; latencyP99?: number; burst?: { lost: number } }[]
+        }
+        const lossy = websockets.fanOut.filter((result) => (result.lost ?? 0) + (result.burst?.lost ?? 0) > 0)
+        if (lossy.length > 0)
+            fail(`the recorded websockets run lost events (${lossy.map((result) => result.scenario).join('; ')}); run it again.`)
+        else
+            console.log(
+                `bench:check: the WebSocket server delivered every event (p99 ${websockets.fanOut[0]?.latencyP99} ms from one process).`,
+            )
     }
-    const lossy = websockets.fanOut.filter((result) => (result.lost ?? 0) + (result.burst?.lost ?? 0) > 0)
-    if (lossy.length > 0) {
-        console.error(
-            `bench:check: the recorded websockets run lost events (${lossy.map((result) => result.scenario).join('; ')}); run it again.`,
-        )
-        process.exitCode = 1
-    } else {
-        console.log(
-            `bench:check: the WebSocket server delivered every event (p99 ${websockets.fanOut[0]?.latencyP99} ms from one process).`,
-        )
-    }
+    if (failed) process.exitCode = 1
 }
 
 const name = process.argv[2]
@@ -611,8 +954,11 @@ if (name === '--check') check()
 else if (name === 'scope') await scopeBenchmark()
 else if (name === 'overhead') await overheadBenchmark()
 else if (name === 'database') await databaseBenchmark()
+else if (name === 'boot') await bootBenchmark()
+else if (name === 'memory') await memoryBenchmark()
+else if (name === 'laravel') await laravelBenchmark()
 else if (name === 'websockets') await websocketsBenchmark()
 else {
-    console.error('Usage: pnpm bench scope | pnpm bench overhead | pnpm bench database | pnpm bench websockets | pnpm bench:check')
+    console.error('Usage: pnpm bench scope | overhead | database | boot | memory | laravel | websockets, or pnpm bench:check')
     process.exitCode = 2
 }

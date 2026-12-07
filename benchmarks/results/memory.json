@@ -1,0 +1,34 @@
+{
+    "benchmark": "memory",
+    "measured": "2026-12-07",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "connections": 50,
+        "loadGenerator": "benchmarks/load.ts: closed-loop keep-alive connections from two worker threads of the harness process, on the same machine as the server; latencies in nanoseconds",
+        "notes": "database/app.ts on the built package with PostgreSQL; memory after a full garbage collection: idle after boot, after 1,000 requests that warm it (route pipelines, pooled connections), and after 100,000 more. Growth compares the last two."
+    },
+    "idle": {
+        "rssMegabytes": 109.9,
+        "heapUsedMegabytes": 18.3,
+        "externalMegabytes": 7.5
+    },
+    "warmed": {
+        "rssMegabytes": 190.7,
+        "heapUsedMegabytes": 21.8,
+        "externalMegabytes": 8.6
+    },
+    "after100kRequests": {
+        "rssMegabytes": 233.6,
+        "heapUsedMegabytes": 18,
+        "externalMegabytes": 8.5
+    },
+    "heapGrowthPercent": -17.3,
+    "rssGrowthPercent": 22.5,
+    "errors": 0
+}

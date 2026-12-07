@@ -4,6 +4,7 @@ export {
     familyOf,
     formatInstant,
     parseInstant,
+    readInstant,
     readColumn,
     readValue,
     safeInteger,

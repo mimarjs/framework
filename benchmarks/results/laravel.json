@@ -1,0 +1,46 @@
+{
+    "benchmark": "Laravel's public benchmark application",
+    "measured": "2026-12-07",
+    "machine": {
+        "node": "v26.14.0",
+        "cpu": "Apple M4",
+        "cores": 10,
+        "memoryGigabytes": 16,
+        "platform": "darwin/arm64"
+    },
+    "method": {
+        "warmupSeconds": 3,
+        "durationSeconds": 10,
+        "connections": 50,
+        "rounds": 3,
+        "loadGenerator": "benchmarks/load.ts: closed-loop keep-alive connections from two worker threads of the harness process, on the same machine as the server; latencies in nanoseconds",
+        "requests": "50% GET /api/v1/chirps, 20% ?page=2, 10% ?page=1, 20% GET /api/v1/chirps/{id}, as in the k6 script",
+        "notes": "MySQL on the same machine; 10 authors, 200 chirps; the feed is paginate(50) by id, newest first, with each author; one process; responses not compressed. Closed loop at most 50 requests in flight, not k6's rising arrival rate."
+    },
+    "loaded": {
+        "scenario": "laravel/app.ts, 50 connections",
+        "requestsPerSecond": 6234,
+        "latencyMean": 8.015,
+        "latencyP50": 7.152,
+        "latencyP90": 9.863,
+        "latencyP99": 28.049,
+        "latencyMax": 95.158,
+        "errors": 0,
+        "roundsRequestsPerSecond": [
+            6554,
+            6234,
+            6070
+        ]
+    },
+    "oneConnection": {
+        "scenario": "laravel/app.ts, 1 connection",
+        "requestsPerSecond": 2723,
+        "latencyMean": 0.367,
+        "latencyP50": 0.268,
+        "latencyP90": 0.671,
+        "latencyP99": 1.67,
+        "latencyMax": 16.925,
+        "errors": 0
+    },
+    "rssMegabytesAfter": 153.5
+}

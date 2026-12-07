@@ -36,6 +36,11 @@ export function duration(input: DurationInput): Temporal.Duration {
 
 /** The length of a duration in milliseconds. Calendar units (months, years) are not allowed. */
 export function milliseconds(input: DurationInput): number {
+    if (typeof input === 'string') {
+        const parsed = parseDurationMilliseconds(input)
+        // The same microsecond precision as the Temporal.Duration that duration() makes.
+        if (parsed !== null) return Math.round(parsed * 1000) / 1000
+    }
     const value = duration(input)
     if (value.years !== 0 || value.months !== 0) {
         throw new MimarError(

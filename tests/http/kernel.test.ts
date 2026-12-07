@@ -12,7 +12,7 @@ import { systemClock } from '../../src/support/index.ts'
 import { HttpKernel, type KernelOptions } from '../../src/http/kernel.ts'
 import { cors, defineMiddleware, securityHeaders } from '../../src/http/middleware.ts'
 import type { HttpRequest } from '../../src/http/request.ts'
-import { events, json, redirect, stream, text } from '../../src/http/response.ts'
+import { events, HttpResponse, json, redirect, stream, text } from '../../src/http/response.ts'
 import { HttpServer } from '../../src/http/server.ts'
 import type { Middleware } from '../../src/http/types.ts'
 
@@ -174,6 +174,61 @@ describe('safety limits', () => {
         assert.match((reported[0] as Error).message, /The request took longer than 20ms/)
         await wait(10)
         assert.equal(aborted, true)
+    })
+
+    test('handlers that answer at once, throw at once or answer in time are handled as any other', async () => {
+        const { call, reported } = kernel((route) => {
+            route.get('/now', () => text('now'))
+            route.get('/throws', () => {
+                throw new HttpError(403, 'No.')
+            })
+            route.get(
+                '/thenable',
+                () =>
+                    // biome-ignore lint/suspicious/noThenProperty: a handler may return any thenable, not only a promise
+                    ({ then: (resolve: (value: unknown) => void) => resolve(text('thenable')) }) as unknown as Promise<HttpResponse>,
+            )
+            route
+                .get('/in-time', async () => {
+                    await wait(5)
+                    return text('in time')
+                })
+                .timeout('1s')
+            route
+                .get('/fails-in-time', async () => {
+                    await wait(5)
+                    throw new Error('broken')
+                })
+                .timeout('1s')
+        })
+        assert.equal(await (await call('/now')).text(), 'now')
+        assert.equal((await call('/throws')).status, 403)
+        assert.equal(await (await call('/thenable')).text(), 'thenable')
+        assert.equal(await (await call('/in-time')).text(), 'in time')
+        assert.equal((await call('/fails-in-time')).status, 500)
+        assert.equal(reported.length, 1)
+        assert.equal((reported[0] as Error).message, 'broken')
+    })
+})
+
+describe('responses', () => {
+    test('keep their headers with lower-case names, frozen, however they are given', () => {
+        const frozen = new HttpResponse(200, { kind: 'text', text: '' }, Object.freeze({ 'X-Trace': 'a' }))
+        assert.deepEqual(frozen.headers, { 'x-trace': 'a' })
+        assert.ok(Object.isFrozen(frozen.headers))
+        const given: Record<string, string> = { 'content-type': 'text/plain' }
+        const copied = new HttpResponse(200, { kind: 'text', text: '' }, given)
+        given['content-type'] = 'changed'
+        assert.equal(copied.headers['content-type'], 'text/plain')
+        const response = text('a')
+        assert.equal(response.withHeaders({}), response)
+        const added = response.withHeaders({ 'X-A': '1' })
+        assert.equal(added.headers['x-a'], '1')
+        assert.equal(added.headers['content-type'], 'text/plain; charset=utf-8')
+        assert.ok(Object.isFrozen(added.headers))
+        assert.equal(response.headers['x-a'], undefined)
+        assert.throws(() => response.withHeaders({ 'x-a': 'a\r\nb' }), { code: 'E_INVALID_HEADER' })
+        assert.ok(Object.isFrozen(response.cookies) && Object.isFrozen(response.session))
     })
 })
 
@@ -450,6 +505,26 @@ describe('the server', () => {
         await server.stop()
         assert.ok(performance.now() - started < 1000)
         assert.notEqual((await pending).status, 200)
+    })
+
+    test('a text body is sent with the length of its bytes', async () => {
+        const { server, port } = await serve((route) => route.get('/', () => text('مرحبا ✓')))
+        try {
+            const reply = await new Promise<{ length: string | undefined; body: string }>((resolve, reject) => {
+                httpRequest({ host: '127.0.0.1', port, path: '/', agent: false }, (response) => {
+                    let body = ''
+                    response.setEncoding('utf8')
+                    response.on('data', (chunk) => (body += chunk))
+                    response.on('end', () => resolve({ length: response.headers['content-length'], body }))
+                })
+                    .on('error', reject)
+                    .end()
+            })
+            assert.equal(reply.body, 'مرحبا ✓')
+            assert.equal(reply.length, String(Buffer.byteLength('مرحبا ✓')))
+        } finally {
+            await server.stop()
+        }
     })
 
     test('a client that never finishes its headers is disconnected, and oversized headers are refused', async () => {

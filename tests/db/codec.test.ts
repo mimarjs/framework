@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { inspect } from 'node:util'
 import {
     type BindStyle,
     bindValue,
     familyOf,
     formatInstant,
+    isoInstantText,
     parseInstant,
     readColumn,
+    readInstant,
     readValue,
     safeInteger,
     UnbindableValueError,
@@ -123,5 +126,80 @@ describe('value codecs', () => {
         assert.equal(safeInteger(BigInt(Number.MAX_SAFE_INTEGER) + 1n), BigInt(Number.MAX_SAFE_INTEGER) + 1n)
         assert.equal(safeInteger(BigInt(Number.MIN_SAFE_INTEGER) - 1n), BigInt(Number.MIN_SAFE_INTEGER) - 1n)
         assert.equal(safeInteger('7'), '7')
+    })
+})
+
+describe('timestamps read from the database', () => {
+    test('give the text Temporal writes for the UTC forms the databases return', () => {
+        for (const form of [
+            '2026-12-04 10:00:00',
+            '2026-12-04T10:00:00Z',
+            '2026-12-04 10:00:00.000000',
+            '2026-12-04 10:00:00.500000',
+            '2026-12-04 10:00:00.123456789+00',
+            '2024-02-29 23:59:59.1+00:00',
+            '0000-01-01 00:00:00',
+        ]) {
+            assert.equal(isoInstantText(form), parseInstant(form).toString(), form)
+        }
+    })
+
+    test('leave any other text to Temporal', () => {
+        for (const form of [
+            '2026-12-04 12:00:00+02:00',
+            '+002026-12-04T10:00:00Z',
+            '2026-12-04 10:00:00.',
+            '2026-12-04 10:00:00.1234567891',
+            '2025-02-29 10:00:00',
+            '2026-12-04 24:00:00',
+            '2026-12-04',
+            'yesterday',
+        ]) {
+            assert.equal(isoInstantText(form), null, form)
+        }
+        assert.ok(readInstant('2026-12-04 12:00:00+02:00').equals(Temporal.Instant.from('2026-12-04T10:00:00Z')))
+        assert.throws(() => readInstant('2025-02-29 10:00:00'), RangeError)
+        assert.throws(() => readInstant('yesterday'), RangeError)
+    })
+
+    test('are instants that work as the ones Temporal makes', () => {
+        const stored = readInstant('2026-12-04 10:00:00.500000')
+        const instant = Temporal.Instant.from('2026-12-04T10:00:00.5Z')
+        assert.ok(stored instanceof Temporal.Instant)
+        assert.equal(stored.constructor, Temporal.Instant)
+        assert.equal(Object.prototype.toString.call(stored), '[object Temporal.Instant]')
+        assert.ok(stored.equals(instant))
+        assert.ok(instant.equals(stored))
+        assert.equal(Temporal.Instant.compare(stored, instant), 0)
+        assert.equal(stored.epochMilliseconds, 1796378400500)
+        assert.equal(stored.epochNanoseconds, 1796378400500000000n)
+        assert.equal(stored.add({ hours: 1 }).toString(), '2026-12-04T11:00:00.5Z')
+        assert.equal(stored.round('second').toString(), '2026-12-04T10:00:01Z')
+        assert.equal(stored.since(instant).toString(), 'PT0S')
+        assert.equal(stored.toZonedDateTimeISO('Asia/Riyadh').toString(), '2026-12-04T13:00:00.5+03:00[Asia/Riyadh]')
+        assert.equal(stored.toLocaleString('en-GB', { timeZone: 'UTC' }), instant.toLocaleString('en-GB', { timeZone: 'UTC' }))
+        assert.ok(Temporal.Instant.from(stored).equals(instant))
+        assert.equal(inspect(stored), inspect(instant))
+    })
+
+    test('are written as the text they were read from', () => {
+        const stored = readInstant('2026-12-04 10:00:00.500000')
+        assert.equal(stored.toString(), '2026-12-04T10:00:00.5Z')
+        assert.equal(String(stored), '2026-12-04T10:00:00.5Z')
+        assert.equal(JSON.stringify({ at: stored }), '{"at":"2026-12-04T10:00:00.5Z"}')
+        assert.equal(stored.toString({ smallestUnit: 'second' }), '2026-12-04T10:00:00Z')
+        assert.equal(stored.toString({ timeZone: 'Asia/Riyadh' }), '2026-12-04T13:00:00.5+03:00')
+    })
+
+    test('say how to compare and format them when used as numbers', () => {
+        const stored = readInstant('2026-12-04 10:00:00')
+        assert.throws(() => stored.valueOf(), /Temporal\.Instant\.compare\(\).*toLocaleString/)
+        assert.throws(() => +stored, TypeError)
+    })
+
+    test('are what the instant codec reads', () => {
+        const value = readValue('2026-12-04 10:00:00.250000', 'instant') as Temporal.Instant
+        assert.ok(value instanceof Temporal.Instant)
+        assert.equal(value.toString(), '2026-12-04T10:00:00.25Z')
     })
 })

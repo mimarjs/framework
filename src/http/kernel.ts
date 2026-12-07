@@ -226,7 +226,7 @@ export class HttpKernel {
         const { app } = this.#options
         let request: HttpRequest | null = null
         let handle: ScopeHandle | null = null
-        let response: HttpResponse
+        let response: HttpResponse | undefined
         try {
             const abort = new AbortController()
             if (incoming.signal?.aborted) abort.abort(incoming.signal.reason)
@@ -243,28 +243,30 @@ export class HttpKernel {
                 ],
             })
             const current = request
+            const signal = handle.scope.signal
             // The health route answers a load balancer every few seconds: it is not traced.
             const health = this.#options.health
             const traced = httpRequestChannel.hasSubscribers && !(health && current.path === health.path)
-            response = await handle.run(() =>
-                traced ? httpRequestChannel.tracePromise(() => this.#respond(current), { request: current }) : this.#respond(current),
-            )
-            if (response.session.length > 0) {
-                app.report(
-                    new MimarError(
-                        'E_SESSION_NOT_STARTED',
-                        `The response to ${current.method} ${current.path} flashes to the session (with(), withErrors() or withInput()), but the route has no session. Move the route to routes/web.ts, or add startSession() to its middleware.`,
-                    ),
-                )
-            }
-            response = await handle.run(async () => {
-                try {
-                    return prepare(response)
-                } catch (error) {
-                    return this.#error(error, current)
+            await handle.run(async () => {
+                let answered = await (traced
+                    ? httpRequestChannel.tracePromise(() => this.#respond(current), { request: current })
+                    : this.#respond(current))
+                if (answered.session.length > 0) {
+                    app.report(
+                        new MimarError(
+                            'E_SESSION_NOT_STARTED',
+                            `The response to ${current.method} ${current.path} flashes to the session (with(), withErrors() or withInput()), but the route has no session. Move the route to routes/web.ts, or add startSession() to its middleware.`,
+                        ),
+                    )
                 }
+                try {
+                    answered = prepare(answered)
+                } catch (error) {
+                    answered = await this.#error(error, current)
+                }
+                response = answered
+                await send(answered, current.method === 'HEAD', signal, current.isSecure())
             })
-            await handle.run(() => send(response, current.method === 'HEAD', handle!.scope.signal, current.isSecure()))
         } catch (error) {
             // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
             if (request === null) {
@@ -408,11 +410,12 @@ export class HttpKernel {
         const group = route.group === 'web' ? middleware.web : route.group === 'api' ? middleware.api : []
         const stack = [...group, ...route.middleware].filter((item) => !route.without.some((target) => isMiddleware(item, target)))
         const rescue = (error: unknown, request: HttpRequest) => this.#error(error, request)
+        const limit = route.timeout === false ? false : milliseconds(route.timeout)
         pipeline = compose(
             stack,
             async (request) => {
                 try {
-                    return await this.#handler(route, request)
+                    return await this.#handler(route, request, limit)
                 } catch (error) {
                     return rescue(error, request)
                 }
@@ -423,7 +426,7 @@ export class HttpKernel {
         return pipeline
     }
 
-    async #handler(route: ResolvedRoute, request: HttpRequest): Promise<HttpResponse> {
+    async #handler(route: ResolvedRoute, request: HttpRequest, limit: number | false): Promise<HttpResponse> {
         if (route.kind === 'mount') {
             const headers = new Headers(request.headers)
             const body = request.method === 'GET' || request.method === 'HEAD' ? null : request.stream()
@@ -442,28 +445,30 @@ export class HttpKernel {
             if (/json/i.test(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
             else if (/application\/x-www-form-urlencoded/i.test(type)) await request.bytes()
         }
-        const run = Promise.resolve().then(() => route.handler(request))
-        if (route.timeout === false) return this.#checked(await run, route)
-        const limit = milliseconds(route.timeout)
-        let timer: NodeJS.Timeout | undefined
-        const expired = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
+        const returned: unknown = route.handler(request)
+        // A handler that answered at once has nothing to time out.
+        if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function') return this.#checked(returned, route)
+        const result = Promise.resolve(returned)
+        if (limit === false) return this.#checked(await result, route)
+        const answered = await new Promise<unknown>((resolve, reject) => {
+            const timer = setTimeout(() => {
                 const error = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
                 this.#aborts.get(request)?.abort(error)
+                this.#options.errors.report(error, { route: route.path })
                 reject(error)
             }, limit)
+            result.then(
+                (value) => {
+                    clearTimeout(timer)
+                    resolve(value)
+                },
+                (error: unknown) => {
+                    clearTimeout(timer)
+                    reject(error)
+                },
+            )
         })
-        try {
-            return this.#checked(await Promise.race([run, expired]), route)
-        } catch (error) {
-            if (error instanceof HttpError && error.status === 503 && error.message.startsWith('The request took longer')) {
-                this.#options.errors.report(error, { route: route.path })
-                run.catch(() => {})
-            }
-            throw error
-        } finally {
-            clearTimeout(timer)
-        }
+        return this.#checked(answered, route)
     }
 
     #checked(response: unknown, route: ResolvedRoute): HttpResponse {

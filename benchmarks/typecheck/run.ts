@@ -2,14 +2,14 @@
 //
 // The generator writes a synthetic application with N models (each with four relationships, two of them circular
 // across files), a handler file per model (an index page with eager loading and a count, a show page, a store action
-// with a validated input), a page-props type per model, and one routes file linking every handler. Until the model,
-// routing and validation modules exist, the type machinery comes from the API design spikes, which are kept with the
-// maintainer's plan outside this repository: pass their folder with --spikes (default: `reference/spikes` in the folder
-// that holds the framework checkout).
+// with a validated input), a page-props type per model, and one routes file linking every handler. It imports the
+// framework as an application does, from its built type declarations: run `pnpm build` first.
 //
-//   node benchmarks/typecheck/run.ts [--spikes <dir>] [--sizes 20,100,300]
+//   node benchmarks/typecheck/run.ts [--sizes 20,100,300]     measure, and record the results in benchmarks/typecheck.json
+//   node benchmarks/typecheck/run.ts --check                  measure the recorded sizes again and compare (CI)
 //
-// Results are written to benchmarks/typecheck.json.
+// The check fails when a size needs more than the tolerance in budgets.json beyond the recorded instantiations or
+// types, which tsc counts the same on every machine; and beyond the recorded seconds, on the machine that recorded them.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, totalmem } from 'node:os'
@@ -21,69 +21,23 @@ const flag = (name: string) => {
     const index = process.argv.indexOf(name)
     return index === -1 ? undefined : process.argv[index + 1]
 }
-const spikes = flag('--spikes') ?? join(root, '..', 'reference', 'spikes')
-const sizes = (flag('--sizes') ?? '20,100,300').split(',').map(Number)
+const checking = process.argv.includes('--check')
+const recordFile = join(root, 'benchmarks', 'typecheck.json')
 const output = join(import.meta.dirname, 'generated')
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc')
+const machineName = `${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, ${Math.round(totalmem() / 1024 ** 3)} GB, ${process.platform}/${process.arch}`
 
-if (!existsSync(join(spikes, '01-models.ts'))) {
-    console.error(`typecheck: the API spikes were not found in ${spikes}. Pass their folder with --spikes <dir>.`)
+if (!existsSync(join(root, 'dist', 'index.d.ts'))) {
+    console.error('typecheck: the generated application imports the built package. Run pnpm build first.')
     process.exit(1)
-}
-
-/** The library part of a spike: everything above the marker that starts its example application. */
-function library(file: string, marker: string, exports: string[], replacements: [string, string][] = []): string {
-    let text = readFileSync(join(spikes, file), 'utf8')
-    const end = text.indexOf(marker)
-    if (end === -1) throw new Error(`${file}: marker "${marker}" not found`)
-    text = text.slice(0, end)
-    for (const [from, to] of replacements) {
-        if (!text.includes(from)) throw new Error(`${file}: "${from}" not found`)
-        text = text.replace(from, to)
-    }
-    return `// Generated from the API spike ${file}. Do not edit.\n${text}\nexport { ${exports.join(', ')} }\n`
 }
 
 function generate(size: number, directory: string): number {
     rmSync(directory, { recursive: true, force: true })
-    for (const folder of ['lib', 'models', 'handlers', 'pages']) mkdirSync(join(directory, folder), { recursive: true })
-
-    writeFileSync(
-        join(directory, 'lib', 'models.ts'),
-        library(
-            '01-models.ts',
-            '// ───────────────────────── application models',
-            ['Model', 'column', 'belongsTo', 'hasMany', 'belongsToMany', 'type Loaded'],
-            [["type ForeignKeyOf<I> = I extends Post ? 'postId' : I extends User ? 'userId' : never", 'type ForeignKeyOf<I> = never']],
-        ),
-    )
-    writeFileSync(
-        join(directory, 'lib', 'routes.ts'),
-        library('02-routes-and-pages.ts', '// ───────────────────────── application code', [
-            'inertia',
-            'route',
-            'redirectRoute',
-            'type HttpRequest',
-            'type Router',
-            'type PageProps',
-        ]),
-    )
-    writeFileSync(
-        join(directory, 'lib', 'validation.ts'),
-        library('03-validation.ts', '// ───────────────────────── application code', [
-            'input',
-            'v',
-            'authenticated',
-            'type AuthorizedInput',
-        ]),
-    )
-    writeFileSync(
-        join(directory, 'lib', 'validate.ts'),
-        "import type { AuthorizedInput } from './validation.ts'\nexport declare function validate<T>(input: AuthorizedInput<T>): Promise<T>\n",
-    )
+    for (const folder of ['models', 'handlers', 'pages']) mkdirSync(join(directory, folder), { recursive: true })
 
     const name = (index: number) => `M${((index % size) + size) % size}`
-    let files = 4
+    let files = 0
     for (let index = 0; index < size; index++) {
         const parent = name(index + 1)
         const owner = name(index + 7)
@@ -92,7 +46,7 @@ function generate(size: number, directory: string): number {
         const imports = [...new Set([parent, owner, child, tag].filter((model) => model !== name(index)))]
         writeFileSync(
             join(directory, 'models', `m${index}.ts`),
-            `import { Model, column, belongsTo, hasMany, belongsToMany } from '../lib/models.ts'
+            `import { belongsTo, belongsToMany, column, hasMany, Model } from 'mimarjs/model'
 ${imports.map((model) => `import { ${model} } from './${model.toLowerCase()}.ts'`).join('\n')}
 
 export class ${name(index)} extends Model('table_${index}', {
@@ -104,15 +58,15 @@ export class ${name(index)} extends Model('table_${index}', {
     status: column.enum(['draft', 'published', 'archived']).default(),
     meta: column.json<{ canonical?: string; tags: string[] }>().nullable(),
     publishedAt: column.timestamp().nullable(),
-    parentId: column.bigint(),
-    ownerId: column.bigint().nullable(),
+    parentId: column.foreignId(),
+    ownerId: column.foreignId().nullable(),
     ...column.timestamps(),
 }) {
     override relations() {
         return {
             parent: belongsTo(() => ${parent}),
             owner: belongsTo(() => ${owner}),
-            children: hasMany(() => ${child}),
+            children: hasMany(() => ${child}, { foreignKey: 'parentId' }),
             tags: belongsToMany(() => ${tag}),
         }
     }
@@ -125,9 +79,10 @@ export class ${name(index)} extends Model('table_${index}', {
         )
         writeFileSync(
             join(directory, 'handlers', `h${index}.ts`),
-            `import { inertia, redirectRoute, type HttpRequest } from '../lib/routes.ts'
-import { authenticated, input, v } from '../lib/validation.ts'
-import { validate } from '../lib/validate.ts'
+            `import type { HttpRequest } from 'mimarjs/http'
+import { inertia } from 'mimarjs/inertia'
+import { redirectRoute } from 'mimarjs/routing'
+import { authenticated, input, v } from 'mimarjs/validation'
 import { ${name(index)} } from '../models/m${index}.ts'
 
 const Store = input({
@@ -145,14 +100,14 @@ export async function index(_request: HttpRequest) {
 }
 
 export async function show(request: HttpRequest<{ id: string }>) {
-    const row = await ${name(index)}.query().where('id', Number(request.params.id)).with('children', 'tags').firstOrFail()
+    const row = await ${name(index)}.query().where('id', request.paramInt('id')).with('children', 'tags').firstOrFail()
     const loaded = await row.load('parent')
     return inertia.render('M${index}/Show', { row, parentName: loaded.parent.name, children: row.children })
 }
 
-export async function store(_request: HttpRequest) {
-    const form = await validate(Store)
-    const row = await ${name(index)}.create({ name: form.name, title: form.title, body: form.body, votes: form.votes ?? 0, status: form.status, parentId: 1, ownerId: null, meta: { tags: form.tags ?? [] }, publishedAt: null })
+export async function store(request: HttpRequest) {
+    const form = await request.validate(Store)
+    const row = await ${name(index)}.create({ name: form.name, title: form.title, body: form.body ?? null, votes: form.votes ?? 0, status: form.status, parentId: 1, ownerId: null, meta: { tags: form.tags ?? [] }, publishedAt: null })
     await row.update({ votes: (form.votes ?? 0) + 1 })
     return redirectRoute(show, { id: row.id })
 }
@@ -160,7 +115,7 @@ export async function store(_request: HttpRequest) {
         )
         writeFileSync(
             join(directory, 'pages', `p${index}.ts`),
-            `import type { PageProps } from '../lib/routes.ts'
+            `import type { PageProps } from 'mimarjs/client'
 import type * as handlers from '../handlers/h${index}.ts'
 
 export function show(props: PageProps<typeof handlers.show>): string {
@@ -168,7 +123,7 @@ export function show(props: PageProps<typeof handlers.show>): string {
 }
 
 export function index(props: PageProps<typeof handlers.index>): number {
-    return props.rows.reduce((sum, row) => sum + row.childrenCount + row.owner?.votes!, props.total)
+    return props.rows.reduce((sum, row) => sum + row.childrenCount + (row.owner?.votes ?? 0), props.total)
 }
 `,
         )
@@ -176,7 +131,7 @@ export function index(props: PageProps<typeof handlers.index>): number {
     }
     writeFileSync(
         join(directory, 'routes.ts'),
-        `import { route, type Router } from './lib/routes.ts'
+        `import { route, type Router } from 'mimarjs/routing'
 ${Array.from({ length: size }, (_, index) => `import * as h${index} from './handlers/h${index}.ts'`).join('\n')}
 
 export default (router: Router) => {
@@ -199,6 +154,8 @@ export const links = [${Array.from({ length: size }, (_, index) => `route(h${ind
                 extends: join(root, 'tsconfig.base.json'),
                 compilerOptions: {
                     noEmit: true,
+                    // The built declarations, as an application sees the package.
+                    customConditions: [],
                     typeRoots: [join(root, 'node_modules', '@types')],
                     tsBuildInfoFile: join(directory, '.tsbuildinfo'),
                 },
@@ -241,8 +198,12 @@ function measure(directory: string, extra: string[] = []): Measurement {
     }
 }
 
-const results = []
-for (const size of sizes) {
+interface Recorded {
+    machine: string
+    results: { models: number; full: Measurement }[]
+}
+
+function measureSize(size: number) {
     const directory = join(output, `models-${size}`)
     const files = generate(size, directory)
     measure(directory) // warm the file system cache
@@ -256,30 +217,55 @@ for (const size of sizes) {
         `${readFileSync(join(directory, 'handlers', 'h0.ts'), 'utf8')}\nexport const touched = 1\n`,
     )
     const recheck = measure(directory, ['--incremental'])
-
-    results.push({
-        models: size,
-        files,
-        handlers: size * 3,
-        routes: size * 3,
-        inputs: size,
-        pages: size * 2,
-        full,
-        oneFileChanged: recheck,
-    })
+    rmSync(directory, { recursive: true, force: true })
     console.log(
         `typecheck: ${size} models (${files} files): ${full.seconds} s, ${full.memoryMegabytes} MB, ${full.instantiations?.toLocaleString('en')} instantiations; one file changed: ${recheck.seconds} s`,
     )
+    return { models: size, files, handlers: size * 3, routes: size * 3, inputs: size, pages: size * 2, full, oneFileChanged: recheck }
 }
 
-const report = {
-    measured: new Date().toISOString().slice(0, 10),
-    node: process.version,
-    typescript: execFileSync(process.execPath, [tsc, '--version'], { encoding: 'utf8' }).trim(),
-    machine: `${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, ${Math.round(totalmem() / 1024 ** 3)} GB, ${process.platform}/${process.arch}`,
-    source: 'API design spikes 01 (models), 02 (routes and pages), 03 (validation)',
-    method: 'Median of three full `tsc --noEmit --extendedDiagnostics` runs after one warm-up; then an `--incremental` run after one handler file changed.',
-    budget: { models: 100, seconds: 15 },
-    results,
+if (checking) {
+    const recorded = JSON.parse(readFileSync(recordFile, 'utf8')) as Recorded
+    const budgets = JSON.parse(readFileSync(join(root, 'benchmarks', 'budgets.json'), 'utf8')) as {
+        typeCheck: { tolerancePercent: number }
+    }
+    const allowed = 1 + budgets.typeCheck.tolerancePercent / 100
+    const sameMachine = recorded.machine === machineName
+    let failed = false
+    for (const before of recorded.results) {
+        const now = measureSize(before.models).full
+        const over = (label: string, current: number | null, previous: number | null) => {
+            if (current === null || previous === null || current <= previous * allowed) return
+            console.error(
+                `typecheck: ${before.models} models need ${current.toLocaleString('en')} ${label}, more than ${budgets.typeCheck.tolerancePercent}% over the ${previous.toLocaleString('en')} recorded.`,
+            )
+            failed = true
+        }
+        over('instantiations', now.instantiations, before.full.instantiations)
+        over('types', now.types, before.full.types)
+        if (sameMachine) over('seconds', now.seconds, before.full.seconds)
+    }
+    if (failed) {
+        console.error(
+            'typecheck: if the types need it, record the new figures (node benchmarks/typecheck/run.ts) with the reason in budgets.json.',
+        )
+        process.exitCode = 1
+    } else {
+        console.log(
+            `typecheck: within ${budgets.typeCheck.tolerancePercent}% of the recorded instantiations and types${sameMachine ? ' and seconds' : ' (seconds are compared on the recording machine only)'}.`,
+        )
+    }
+} else {
+    const sizes = (flag('--sizes') ?? '20,100,300').split(',').map(Number)
+    const results = sizes.map(measureSize)
+    const report = {
+        measured: new Date().toISOString().slice(0, 10),
+        node: process.version,
+        typescript: execFileSync(process.execPath, [tsc, '--version'], { encoding: 'utf8' }).trim(),
+        machine: machineName,
+        source: 'the built package (dist/*.d.ts): mimarjs/model, mimarjs/routing, mimarjs/validation, mimarjs/inertia, mimarjs/client',
+        method: 'Median of three full `tsc --noEmit --extendedDiagnostics` runs after one warm-up; then an `--incremental` run after one handler file changed.',
+        results,
+    }
+    writeFileSync(recordFile, `${JSON.stringify(report, null, 4)}\n`)
 }
-writeFileSync(join(root, 'benchmarks', 'typecheck.json'), `${JSON.stringify(report, null, 4)}\n`)

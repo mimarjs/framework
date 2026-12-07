@@ -2,7 +2,7 @@
 // becomes the declared type. Drivers already convert by the database's column types (timestamps, booleans, JSON);
 // this adds what only the declaration knows: decryption, big integers, vectors, and values read through expressions.
 import { crypt } from '../crypt/index.ts'
-import { parseInstant } from '../db/index.ts'
+import { readInstant } from '../db/index.ts'
 import { snake } from '../str/index.ts'
 import type { AnyColumn, ColumnOptions, Columns } from './columns.ts'
 import { InvalidModelValueError } from './errors.ts'
@@ -90,7 +90,7 @@ export function readModelValue(model: string, column: ColumnMeta, value: unknown
     if (value === null || value === undefined) return null
     switch (column.options.kind) {
         case 'timestamp':
-            return typeof value === 'string' ? parseInstant(value) : value
+            return typeof value === 'string' ? readInstant(value) : value
         case 'date':
             return typeof value === 'string' ? Temporal.PlainDate.from(value.slice(0, 10)) : value
         case 'time':

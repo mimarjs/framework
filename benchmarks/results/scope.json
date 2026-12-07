@@ -1,6 +1,6 @@
 {
     "benchmark": "scope",
-    "measured": "2026-12-04",
+    "measured": "2026-12-07",
     "machine": {
         "node": "v26.14.0",
         "cpu": "Apple M4",
@@ -12,140 +12,319 @@
         "warmupSeconds": 3,
         "durationSeconds": 10,
         "connections": 50,
-        "pipelining": 1,
-        "loadGenerator": "autocannon 9, same machine, separate process"
+        "rounds": 3,
+        "loadGenerator": "benchmarks/load.ts: closed-loop keep-alive connections from two worker threads of the harness process, on the same machine as the server; latencies in nanoseconds"
     },
-    "note": "Throughput lost to the scope, in percent, compared with the same server without it. Negative numbers are noise.",
-    "overhead": {
-        "runOnlyPercent": -0.7,
-        "runOnlyWithDatabasePercent": 3.2,
+    "note": "inProcess is what the scope adds to a request, in microseconds, measured in one process (http/scope-cost.ts): the median difference between batches of requests run within the scope and without it, in alternating order; bench:check gates it. overhead is the same over HTTP, against the same server without the scope, loaded in turn with it: the throughput lost, in percent, and the time added to each request, in microseconds. Those pairs are for reading, not gating: two servers loaded one after the other see different machine load, and the 1 ms database call is a timer whose batching adds its own noise. Negative numbers are noise.",
+    "inProcess": {
+        "requestsPerBatch": 2000,
+        "warmUpRounds": 20,
+        "rounds": 101,
         "reads": {
+            "0": {
+                "withoutMicroseconds": 0.029,
+                "withinMicroseconds": 0.171,
+                "microsecondsPerRequest": 0.14
+            },
             "5": {
-                "withoutDatabasePercent": 0,
-                "withDatabasePercent": 3.5
+                "withoutMicroseconds": 0.185,
+                "withinMicroseconds": 0.358,
+                "microsecondsPerRequest": 0.174
             },
             "20": {
-                "withoutDatabasePercent": 3.4,
-                "withDatabasePercent": -1
+                "withoutMicroseconds": 0.584,
+                "withinMicroseconds": 0.802,
+                "microsecondsPerRequest": 0.217
             },
             "50": {
-                "withoutDatabasePercent": 6.3,
-                "withDatabasePercent": -0.9
+                "withoutMicroseconds": 1.356,
+                "withinMicroseconds": 1.657,
+                "microsecondsPerRequest": 0.311
+            }
+        }
+    },
+    "overhead": {
+        "runOnly": {
+            "throughputLostPercent": 0.6,
+            "microsecondsPerRequest": 0.034
+        },
+        "runOnlyWithDatabase": {
+            "throughputLostPercent": 1.5,
+            "microsecondsPerRequest": 0.521
+        },
+        "reads": {
+            "5": {
+                "withoutDatabase": {
+                    "throughputLostPercent": 5.6,
+                    "microsecondsPerRequest": 0.347
+                },
+                "withDatabase": {
+                    "throughputLostPercent": -2,
+                    "microsecondsPerRequest": -0.683
+                }
+            },
+            "20": {
+                "withoutDatabase": {
+                    "throughputLostPercent": -1.3,
+                    "microsecondsPerRequest": -0.134
+                },
+                "withDatabase": {
+                    "throughputLostPercent": -1.3,
+                    "microsecondsPerRequest": -0.457
+                }
+            },
+            "50": {
+                "withoutDatabase": {
+                    "throughputLostPercent": -0.3,
+                    "microsecondsPerRequest": -0.039
+                },
+                "withDatabase": {
+                    "throughputLostPercent": -0.3,
+                    "microsecondsPerRequest": -0.114
+                }
             }
         }
     },
     "results": [
         {
             "scenario": "bare node:http",
-            "requestsPerSecond": 167116,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
+            "requestsPerSecond": 183761,
+            "latencyMean": 0.272,
+            "latencyP50": 0.24,
+            "latencyP90": 0.388,
+            "latencyP99": 0.682,
+            "latencyMax": 21.316,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                183761,
+                167821,
+                194526
+            ]
         },
         {
             "scenario": "one AsyncLocalStorage.run per request",
-            "requestsPerSecond": 168349,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
-        },
-        {
-            "scenario": "5 awaited helper calls, no scope",
-            "requestsPerSecond": 164381,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
-        },
-        {
-            "scenario": "5 awaited helper calls reading the scope",
-            "requestsPerSecond": 164393,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
-        },
-        {
-            "scenario": "20 awaited helper calls, no scope",
-            "requestsPerSecond": 160564,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
-        },
-        {
-            "scenario": "20 awaited helper calls reading the scope",
-            "requestsPerSecond": 155142,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
-        },
-        {
-            "scenario": "50 awaited helper calls, no scope",
-            "requestsPerSecond": 145251,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
-        },
-        {
-            "scenario": "50 awaited helper calls reading the scope",
-            "requestsPerSecond": 136081,
-            "latencyP50": 0,
-            "latencyP99": 0,
-            "errors": 0
+            "requestsPerSecond": 182632,
+            "latencyMean": 0.274,
+            "latencyP50": 0.25,
+            "latencyP90": 0.347,
+            "latencyP99": 0.599,
+            "latencyMax": 12.558,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                143085,
+                182632,
+                186416
+            ]
         },
         {
             "scenario": "bare node:http, 1 ms database call",
-            "requestsPerSecond": 30186,
-            "latencyP50": 1,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 28872,
+            "latencyMean": 1.732,
+            "latencyP50": 1.991,
+            "latencyP90": 2.23,
+            "latencyP99": 2.935,
+            "latencyMax": 9.871,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                28872,
+                29355,
+                28802
+            ]
         },
         {
             "scenario": "one AsyncLocalStorage.run per request, 1 ms database call",
-            "requestsPerSecond": 29226,
-            "latencyP50": 2,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 28444,
+            "latencyMean": 1.757,
+            "latencyP50": 1.982,
+            "latencyP90": 2.37,
+            "latencyP99": 3.363,
+            "latencyMax": 10.772,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                30486,
+                28444,
+                28265
+            ]
+        },
+        {
+            "scenario": "5 awaited helper calls, no scope",
+            "requestsPerSecond": 170442,
+            "latencyMean": 0.293,
+            "latencyP50": 0.25,
+            "latencyP90": 0.442,
+            "latencyP99": 0.785,
+            "latencyMax": 24.347,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                163654,
+                170442,
+                179167
+            ]
+        },
+        {
+            "scenario": "5 awaited helper calls reading the scope",
+            "requestsPerSecond": 160920,
+            "latencyMean": 0.311,
+            "latencyP50": 0.258,
+            "latencyP90": 0.479,
+            "latencyP99": 0.972,
+            "latencyMax": 15.393,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                98740,
+                181417,
+                160920
+            ]
         },
         {
             "scenario": "5 awaited helper calls, no scope, 1 ms database call",
-            "requestsPerSecond": 30077,
-            "latencyP50": 2,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 28441,
+            "latencyMean": 1.758,
+            "latencyP50": 1.995,
+            "latencyP90": 2.298,
+            "latencyP99": 3.092,
+            "latencyMax": 15.049,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                27985,
+                29691,
+                28441
+            ]
         },
         {
             "scenario": "5 awaited helper calls reading the scope, 1 ms database call",
-            "requestsPerSecond": 29022,
-            "latencyP50": 2,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 29004,
+            "latencyMean": 1.724,
+            "latencyP50": 1.958,
+            "latencyP90": 2.222,
+            "latencyP99": 2.945,
+            "latencyMax": 11.69,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                29004,
+                29804,
+                28177
+            ]
+        },
+        {
+            "scenario": "20 awaited helper calls, no scope",
+            "requestsPerSecond": 96662,
+            "latencyMean": 0.517,
+            "latencyP50": 0.406,
+            "latencyP90": 0.951,
+            "latencyP99": 1.623,
+            "latencyMax": 23.626,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                99454,
+                92870,
+                96662
+            ]
+        },
+        {
+            "scenario": "20 awaited helper calls reading the scope",
+            "requestsPerSecond": 97934,
+            "latencyMean": 0.51,
+            "latencyP50": 0.399,
+            "latencyP90": 0.976,
+            "latencyP99": 1.61,
+            "latencyMax": 27.214,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                97934,
+                90699,
+                98826
+            ]
         },
         {
             "scenario": "20 awaited helper calls, no scope, 1 ms database call",
-            "requestsPerSecond": 28133,
-            "latencyP50": 2,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 28537,
+            "latencyMean": 1.752,
+            "latencyP50": 1.794,
+            "latencyP90": 2.419,
+            "latencyP99": 3.592,
+            "latencyMax": 44.04,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                28153,
+                28588,
+                28537
+            ]
         },
         {
             "scenario": "20 awaited helper calls reading the scope, 1 ms database call",
-            "requestsPerSecond": 28427,
-            "latencyP50": 2,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 28914,
+            "latencyMean": 1.729,
+            "latencyP50": 1.764,
+            "latencyP90": 2.386,
+            "latencyP99": 3.115,
+            "latencyMax": 26.116,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                29538,
+                27770,
+                28914
+            ]
+        },
+        {
+            "scenario": "50 awaited helper calls, no scope",
+            "requestsPerSecond": 86027,
+            "latencyMean": 0.581,
+            "latencyP50": 0.444,
+            "latencyP90": 1.05,
+            "latencyP99": 1.745,
+            "latencyMax": 23.527,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                86027,
+                85369,
+                89350
+            ]
+        },
+        {
+            "scenario": "50 awaited helper calls reading the scope",
+            "requestsPerSecond": 86319,
+            "latencyMean": 0.578,
+            "latencyP50": 0.432,
+            "latencyP90": 1.091,
+            "latencyP99": 1.812,
+            "latencyMax": 17.891,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                88025,
+                86178,
+                86319
+            ]
         },
         {
             "scenario": "50 awaited helper calls, no scope, 1 ms database call",
-            "requestsPerSecond": 29350,
-            "latencyP50": 1,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 29651,
+            "latencyMean": 1.686,
+            "latencyP50": 1.746,
+            "latencyP90": 2.38,
+            "latencyP99": 2.957,
+            "latencyMax": 17.318,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                29826,
+                29651,
+                29324
+            ]
         },
         {
             "scenario": "50 awaited helper calls reading the scope, 1 ms database call",
-            "requestsPerSecond": 29618,
-            "latencyP50": 1,
-            "latencyP99": 2,
-            "errors": 0
+            "requestsPerSecond": 29752,
+            "latencyMean": 1.68,
+            "latencyP50": 1.733,
+            "latencyP90": 2.359,
+            "latencyP99": 3.023,
+            "latencyMax": 36.602,
+            "errors": 0,
+            "roundsRequestsPerSecond": [
+                29467,
+                30837,
+                29752
+            ]
         }
     ]
 }

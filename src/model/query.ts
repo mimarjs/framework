@@ -204,10 +204,11 @@ export function guardRow(model: QueryModel, row: object): object {
 /** A result row as a model instance, or as a plain object with the chosen columns. */
 export function hydrateRow(model: QueryModel, row: Row, whole: boolean, connection: string | undefined): object {
     const target: Record<string, unknown> = whole ? Object.create(model.prototype) : {}
-    for (const [key, value] of Object.entries(row)) {
-        const column = model.meta.byName.get(key)
-        if (column === undefined) target[key] = value
-        else setColumn(target, column, readModelValue(model.displayName, column, value))
+    const byName = model.meta.byName
+    for (const key of Object.keys(row)) {
+        const column = byName.get(key)
+        if (column === undefined) target[key] = row[key]
+        else setColumn(target, column, readModelValue(model.displayName, column, row[key]))
     }
     if (!whole) return target
     if (connection !== undefined) Object.defineProperty(target, connectionKey, { value: connection })

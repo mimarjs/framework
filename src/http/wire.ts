@@ -10,6 +10,12 @@ export interface WireSerializable {
     [toWireSymbol](): unknown
 }
 
+/**
+ * Objects whose wire form is some of their own properties, each converted like any other value: model rows, which leave
+ * their hidden columns out. The walk reads those properties directly, so a row's values are walked once.
+ */
+const wireKeysSymbol = Symbol.for('mimar.wireKeys')
+
 function at(path: string): string {
     return path === '' ? 'the response' : `\`${path}\``
 }
@@ -37,14 +43,34 @@ export function toWire(value: unknown, path = ''): unknown {
     }
 }
 
-/** The wire form of a value. Every response goes through it, so it keeps no path: `locate` finds one when needed. */
+/**
+ * The wire form of a value. Every response goes through it, so it keeps no path (`locate` finds one when needed), and
+ * it tests for the common values first: text, numbers, instants, arrays, rows.
+ */
 function walk(value: unknown): unknown {
-    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null
-    if (typeof value === 'bigint') return value.toString()
-    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return undefined
-    if (typeof value !== 'object') return undefined
+    switch (typeof value) {
+        case 'string':
+        case 'boolean':
+            return value
+        case 'number':
+            return Number.isFinite(value) ? value : null
+        case 'bigint':
+            return value.toString()
+        case 'object':
+            break
+        default:
+            return undefined
+    }
+    if (value === null) return null
+    if (value instanceof Temporal.Instant) return value.toString()
+    if (Array.isArray(value) && (value as { toJSON?: unknown }).toJSON === undefined) {
+        const items = new Array<unknown>(value.length)
+        for (let index = 0; index < value.length; index++) items[index] = walk(value[index]) ?? null
+        return items
+    }
     if (value instanceof Password) throw new PasswordFound()
+    const wireKeys = (value as { [wireKeysSymbol]?: () => readonly string[] })[wireKeysSymbol]
+    if (typeof wireKeys === 'function') return walkKeys(value, wireKeys.call(value))
     if (toWireSymbol in value && typeof (value as WireSerializable)[toWireSymbol] === 'function') {
         return walk((value as WireSerializable)[toWireSymbol]())
     }
@@ -54,13 +80,14 @@ function walk(value: unknown): unknown {
     if (value instanceof Map) return walk(Object.fromEntries(value))
     if (value instanceof Set) return walk([...value])
     if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return walk((value as { toJSON(): unknown }).toJSON())
-    if (Array.isArray(value)) {
-        const items = new Array<unknown>(value.length)
-        for (let index = 0; index < value.length; index++) items[index] = walk(value[index]) ?? null
-        return items
-    }
+    if (Array.isArray(value)) return walk(Array.from(value))
+    return walkKeys(value, Object.keys(value))
+}
+
+/** An object of the given properties, each converted; those that convert to nothing are left out. */
+function walkKeys(value: object, keys: readonly string[]): Record<string, unknown> {
     const result: Record<string, unknown> = {}
-    for (const key of Object.keys(value)) {
+    for (const key of keys) {
         const converted = walk((value as Record<string, unknown>)[key])
         if (converted !== undefined) result[key] = converted
     }

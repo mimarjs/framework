@@ -93,11 +93,10 @@ export class Container<View extends Resolver = Resolver> implements Resolver {
     }
 
     resolve<T>(key: Key<T>): T {
-        const name = keyName(key)
         if (this.#registering) {
             throw new MimarError(
                 'E_RESOLVE_DURING_REGISTER',
-                `${name} was resolved while providers are still registering. Resolve it inside a factory, or in boot().`,
+                `${keyName(key)} was resolved while providers are still registering. Resolve it inside a factory, or in boot().`,
             )
         }
         const binding = this.#bindings.get(key)
@@ -119,7 +118,7 @@ export class Container<View extends Resolver = Resolver> implements Resolver {
             value.catch(() => {}) // the promise is refused; do not let it become an unhandled rejection
             throw new MimarError(
                 'E_ASYNC_FACTORY',
-                `The factory for ${name} returned a promise. Factories are synchronous: connect on first use, or do async work in a provider's boot().`,
+                `The factory for ${keyName(key)} returned a promise. Factories are synchronous: connect on first use, or do async work in a provider's boot().`,
             )
         }
         if (binding.lifetime === 'singleton') {

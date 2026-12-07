@@ -134,6 +134,16 @@ test('toWire and Wire<T> agree on every rule', () => {
     } as { id: number; name: string; joinedAt: string; birthday: string | null; score: string; avatar: string | null; embedding: number[] })
 })
 
+test('a row sends the relationships loaded on it, each by the same rules', () => {
+    const row = member()
+    const friend = member()
+    // As eager loading sets them: an own property named for the relationship.
+    ;(row as unknown as Record<string, unknown>).friends = [friend]
+    const wire = toWire(row) as Record<string, unknown>
+    assert.deepStrictEqual(wire.friends, [toWire(friend)])
+    assert.deepStrictEqual(Object.keys(wire), ['id', 'name', 'joinedAt', 'birthday', 'score', 'avatar', 'embedding', 'friends'])
+})
+
 test('a Password is refused at run time and is never in the type', () => {
     assert.throws(() => toWire({ user: { password: new Password('secret-words') } }), { code: 'E_PASSWORD_ON_WIRE' })
     const typed: Equal<Wire<{ password: Password }>, { password: never }> = true
