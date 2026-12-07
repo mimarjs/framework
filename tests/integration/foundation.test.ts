@@ -409,4 +409,15 @@ describe('the mimar binary', () => {
             'Mimar could not start. 1 problem was found:\n\n  1. APP_KEY is missing. Generate one with: npx mimar key:generate\n',
         )
     })
+
+    test('types runs without APP_KEY, as in the build stage of a container image, and warns of the problem', () => {
+        const result = spawnSync(process.execPath, ['--conditions=mimar-source', binary, 'types', '--check'], {
+            cwd: basePath,
+            encoding: 'utf8',
+            env: { ...process.env, APP_KEY: '', LOG_CHANNEL: 'null' },
+        })
+        assert.match(result.stderr, /^Warning: APP_KEY is missing\. Generate one with: npx mimar key:generate$/m)
+        assert.doesNotMatch(result.stderr, /could not start/)
+        assert.match(`${result.stdout}${result.stderr}`, /\.mimar\/routes\.ts (is up to date|is missing or out of date)/)
+    })
 })
