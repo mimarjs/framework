@@ -135,4 +135,29 @@ export declare function currentUser(): unknown;
  * path from it: paginators take `?page=` and point their links at the path.
  */
 export declare const requestUrlSlot: ScopeSlot<URL>;
+/** The span a trace is in now, as log lines and the propagation of traces read it. The tracer (`mimarjs/tracing`) makes it. */
+export interface ActiveSpan {
+    /** 32 lowercase hex characters. */
+    readonly traceId: string;
+    /** 16 lowercase hex characters. */
+    readonly spanId: string;
+    /** Whether the trace is recorded and exported; an unsampled trace still passes its ids on. */
+    readonly sampled: boolean;
+    /** The W3C `tracestate` that came with the trace, or null. */
+    readonly traceState: string | null;
+}
+/** Makes the spans of an application's traced work: its tracer. */
+export interface SpanStarter {
+    /** The span for a traced call on the tracing channel `channel`, or undefined to keep `parent` current. */
+    start(channel: string, event: object, parent: ActiveSpan | undefined): ActiveSpan | undefined;
+}
+/** The span a trace is in now, or undefined outside a trace. */
+export declare function activeSpan(): ActiveSpan | undefined;
+/**
+ * Starts tracing the work of `app` on these tracing channels: each call traced on one runs with the span `starter`
+ * makes for it current, so the calls it makes in turn are its children. Calls made in another application's unit of
+ * work are left to that application's tracer. Returns the function that stops; when no tracer is left, the channels
+ * are unbound and cost nothing again.
+ */
+export declare function traceChannels(app: ScopeApplication, starter: SpanStarter, channels: readonly string[]): () => void;
 export {};

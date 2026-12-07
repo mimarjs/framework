@@ -398,6 +398,7 @@ export class QueueWorker {
             hidden: restored.hidden,
             grace: manager.grace,
             stop: this.#interrupt.signal,
+            traceparent: envelope.traceparent,
             deadline: (at) => this.#watchdog?.deadline(key, job.name, at),
         })
         if (this.#abandoned) return

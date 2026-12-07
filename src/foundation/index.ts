@@ -13,4 +13,5 @@ export {
     type ProviderDefinition,
     type Registrar,
     type Services,
+    type TracingRegistrar,
 } from './provider.ts'

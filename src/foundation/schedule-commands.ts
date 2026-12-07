@@ -56,6 +56,7 @@ const run = defineCommand({
 
 const work = defineCommand({
     name: 'schedule:work',
+    longRunning: true,
     description: 'Run the scheduled tasks every minute until stopped (Ctrl+C or SIGTERM), for containers and development.',
     async run({ io }) {
         const app = application('schedule:work')

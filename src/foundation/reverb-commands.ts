@@ -40,6 +40,7 @@ function stopped(signal: AbortSignal): Promise<void> {
 
 const start = defineCommand({
     name: 'reverb:start',
+    longRunning: true,
     description: 'Run the WebSocket server that broadcasts reach browsers through, until stopped (Ctrl+C or SIGTERM).',
     flags: {
         host: flag.string('The address to listen on. Default: REVERB_SERVER_HOST.').optional(),

@@ -12,6 +12,7 @@ import { MimarError } from '../errors/index.ts'
 import type { RedisClient } from '../redis/index.ts'
 import { type ContextKey, contextKeyNamed, currentScope, refuseOutsideStep, type ScopeApplication } from '../scope/index.ts'
 import type { Clock, Frozen, JsonValue } from '../support/index.ts'
+import { tracing } from '../tracing/index.ts'
 import { Batch, type BatchOptions, type BatchSpec, BatchStore, type ChainSpec, PendingBatch, PendingChain } from './batches.ts'
 import { DatabaseQueueDriver } from './database.ts'
 import { NullQueueDriver, type QueueDriver, type QueueDriverFactory } from './driver.ts'
@@ -221,7 +222,8 @@ export class QueueManager extends JobDispatcher {
             exceptions: 0,
             interrupted: 0,
             ...(from === undefined ? this.#context() : { context: from.context, hidden: from.hidden }),
-            traceparent: from?.traceparent ?? null,
+            // A chain's next job is the child of the job that dispatched it, when that job was traced.
+            traceparent: tracing.traceparent() ?? from?.traceparent ?? null,
             dispatchedAt: this.#options.clock.now().epochMilliseconds,
             maxTries: job.tries,
             backoff: job.backoff,
@@ -530,6 +532,7 @@ export class QueueManager extends JobDispatcher {
             values: restored.values,
             hidden: restored.hidden,
             grace: this.#grace(),
+            traceparent: envelope.traceparent,
         })
         // A job released on a sync connection cannot run later: it counts as done.
         if (outcome.kind === 'done' || outcome.kind === 'released') {

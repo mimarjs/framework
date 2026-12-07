@@ -170,7 +170,7 @@ export class ConsoleKernel {
         const execute = () => Promise.resolve(command.run({ args, flags, io } as never))
         try {
             const result = await handle.run(() =>
-                consoleCommandChannel.hasSubscribers
+                consoleCommandChannel.hasSubscribers && !command.longRunning
                     ? consoleCommandChannel.tracePromise(execute, { name: command.name, argv })
                     : execute(),
             )

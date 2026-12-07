@@ -27,7 +27,9 @@ export {
     type BroadcastJobPayload,
     BroadcastManager,
     type BroadcastManagerOptions,
+    type BroadcastPublishEvent,
     broadcastJob,
+    broadcastPublishChannel,
     type SendOptions,
     UnknownBroadcastConnectionError,
 } from './manager.ts'

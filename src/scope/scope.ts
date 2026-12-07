@@ -1,8 +1,10 @@
 // The scope: one per unit of work (a request, a command, a job, a test). It holds the current application and what
 // belongs to this unit of work, and it is how helpers such as `config()`, `resolve()` and `auth.user()` find them.
 //
-// This file holds the framework's only module-level state: the AsyncLocalStorage instance and the context keys by name.
+// This file holds the framework's only module-level state: the AsyncLocalStorage instances (the scope, and the current
+// span of a trace), the context keys by name, and the tracers by application.
 import { AsyncLocalStorage } from 'node:async_hooks'
+import diagnostics from 'node:diagnostics_channel'
 import { MimarError } from '../errors/index.ts'
 import type { Clock, Key } from '../support/index.ts'
 
@@ -290,3 +292,73 @@ export function currentUser(): unknown {
  * path from it: paginators take `?page=` and point their links at the path.
  */
 export const requestUrlSlot = scopeSlot<URL>('request URL')
+
+/** The span a trace is in now, as log lines and the propagation of traces read it. The tracer (`mimarjs/tracing`) makes it. */
+export interface ActiveSpan {
+    /** 32 lowercase hex characters. */
+    readonly traceId: string
+    /** 16 lowercase hex characters. */
+    readonly spanId: string
+    /** Whether the trace is recorded and exported; an unsampled trace still passes its ids on. */
+    readonly sampled: boolean
+    /** The W3C `tracestate` that came with the trace, or null. */
+    readonly traceState: string | null
+}
+
+/** Makes the spans of an application's traced work: its tracer. */
+export interface SpanStarter {
+    /** The span for a traced call on the tracing channel `channel`, or undefined to keep `parent` current. */
+    start(channel: string, event: object, parent: ActiveSpan | undefined): ActiveSpan | undefined
+}
+
+/**
+ * The current span. It is kept apart from the scope: a unit of work may open its scope inside a span, as a job's
+ * attempt does inside the job's span, and the work in that scope must still find the span.
+ */
+const spans = new AsyncLocalStorage<ActiveSpan>()
+
+/** The tracer of each application that traces. */
+const spanStarters = new WeakMap<ScopeApplication, SpanStarter>()
+
+/** The span a trace is in now, or undefined outside a trace. */
+export function activeSpan(): ActiveSpan | undefined {
+    return spans.getStore()
+}
+
+/** The tracers listening now, and the channels bound for them: the channels are unbound when the last one stops. */
+let listening = 0
+const boundChannels = new Set<string>()
+
+function spanOf(channel: string, event: unknown): ActiveSpan {
+    const current = spans.getStore()
+    const owner = storage.getStore()?.app
+    const tracer = owner === undefined ? undefined : spanStarters.get(owner)
+    // An undefined store runs the call with no span current, as it was.
+    return (tracer === undefined ? current : (tracer.start(channel, event as object, current) ?? current)) as ActiveSpan
+}
+
+/**
+ * Starts tracing the work of `app` on these tracing channels: each call traced on one runs with the span `starter`
+ * makes for it current, so the calls it makes in turn are its children. Calls made in another application's unit of
+ * work are left to that application's tracer. Returns the function that stops; when no tracer is left, the channels
+ * are unbound and cost nothing again.
+ */
+export function traceChannels(app: ScopeApplication, starter: SpanStarter, channels: readonly string[]): () => void {
+    spanStarters.set(app, starter)
+    listening++
+    for (const name of channels) {
+        if (boundChannels.has(name)) continue
+        boundChannels.add(name)
+        diagnostics.tracingChannel(name).start.bindStore(spans, (event) => spanOf(name, event))
+    }
+    let stopped = false
+    return () => {
+        if (stopped) return
+        stopped = true
+        if (spanStarters.get(app) === starter) spanStarters.delete(app)
+        listening--
+        if (listening > 0) return
+        for (const name of boundChannels) diagnostics.tracingChannel(name).start.unbindStore(spans)
+        boundChannels.clear()
+    }
+}

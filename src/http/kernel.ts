@@ -220,10 +220,11 @@ export class HttpKernel {
                 ],
             })
             const current = request
+            // The health route answers a load balancer every few seconds: it is not traced.
+            const health = this.#options.health
+            const traced = httpRequestChannel.hasSubscribers && !(health && current.path === health.path)
             response = await handle.run(() =>
-                httpRequestChannel.hasSubscribers
-                    ? httpRequestChannel.tracePromise(() => this.#respond(current), { request: current })
-                    : this.#respond(current),
+                traced ? httpRequestChannel.tracePromise(() => this.#respond(current), { request: current }) : this.#respond(current),
             )
             if (response.session.length > 0) {
                 app.report(

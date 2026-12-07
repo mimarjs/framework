@@ -2,6 +2,7 @@
 // registers, the job that publishes each broadcast, the fake, and the auth endpoint's answer. A broadcast is shaped and
 // checked when it is dispatched, queued (so it waits for the transaction to commit, and is tried again when the server
 // fails), and published by the job through the connection's driver.
+import diagnostics from 'node:diagnostics_channel'
 import type { BroadcastConfig } from '../config/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { abort, MimarError } from '../errors/index.ts'
@@ -22,6 +23,16 @@ import {
 } from './driver.ts'
 import { BroadcastFake } from './fake.ts'
 import { BroadcastRejectedError } from './pusher.ts'
+
+/** What the `mimar:broadcast.publish` channel publishes for each broadcast sent through a connection's driver. */
+export interface BroadcastPublishEvent {
+    readonly connection: string
+    readonly event: string
+    readonly channels: readonly string[]
+}
+
+/** Traces every broadcast publish: subscribe with `diagnostics.tracingChannel('mimar:broadcast.publish')`. */
+export const broadcastPublishChannel = diagnostics.tracingChannel<BroadcastPublishEvent>('mimar:broadcast.publish')
 
 export interface BroadcastManagerOptions {
     readonly config: Frozen<BroadcastConfig>
@@ -242,7 +253,12 @@ export class BroadcastManager extends EventBroadcaster {
                 const size = Buffer.byteLength(JSON.stringify(payload.data))
                 if (size > driver.maxData) throw new BroadcastTooLargeError(payload.event, payload.connection, size, driver.maxData)
             }
-            await driver.publish({ channels: payload.channels, event: payload.event, data: payload.data, socket: payload.socket })
+            const send = () =>
+                driver.publish({ channels: payload.channels, event: payload.event, data: payload.data, socket: payload.socket })
+            if (broadcastPublishChannel.hasSubscribers) {
+                const event = { connection: payload.connection, event: payload.event, channels: payload.channels }
+                await broadcastPublishChannel.tracePromise(send, event)
+            } else await send()
         } catch (error) {
             const permanent = error instanceof BroadcastTooLargeError || (error instanceof BroadcastRejectedError && error.permanent)
             if (permanent && job !== undefined) {

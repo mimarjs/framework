@@ -39,6 +39,8 @@ import { type CompiledSql, isSql, type Sql } from './sql.ts'
 /** What `mimar:db.query` publishes for each statement. */
 export interface QueryEvent {
     readonly connection: string
+    /** The connection's driver: `sqlite`, `pgsql`, `mysql`, … */
+    readonly driver: string
     /** The first keyword: `select`, `insert`, `update`, `delete`, `begin`, … */
     readonly operation: string
     readonly sql: string
@@ -349,7 +351,8 @@ export class DatabaseConnection {
         const started = performance.now()
         let broken = false
         if (traced) {
-            databaseQueryChannel.start.publish(event)
+            // The rows are read in the caller's code, so no span stays current while they are; a tracer still makes one.
+            databaseQueryChannel.start.runStores(event, () => {})
             databaseQueryChannel.end.publish(event)
         }
         try {
@@ -375,6 +378,7 @@ export class DatabaseConnection {
     #event(sql: string, bindings: readonly unknown[], inTransaction: boolean): QueryEvent {
         return {
             connection: this.name,
+            driver: this.driver.name,
             operation: operationOf(sql),
             sql,
             bindings: bindings.length,

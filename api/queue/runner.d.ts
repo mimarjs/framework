@@ -9,8 +9,12 @@ export interface QueueJobEvent {
     readonly name: string;
     readonly id: string;
     readonly attempt: number;
-    /** How the attempt ended, set before the trace ends: done, released, failed, timed-out or hung. */
+    /** The dispatching trace the job carries, as a W3C traceparent, or null. */
+    readonly traceparent: string | null;
+    /** How the attempt ended, set before the trace ends: done, released, failed, fail, timed-out or hung. */
     outcome?: AttemptOutcome['kind'];
+    /** What the attempt failed with, when it did. */
+    failure?: unknown;
 }
 /** Traces every job attempt: subscribe with `diagnostics.tracingChannel('mimar:queue.job')`. */
 export declare const queueJobChannel: diagnostics.TracingChannel<QueueJobEvent, QueueJobEvent>;
@@ -68,6 +72,8 @@ export interface Attempt {
     readonly stop?: AbortSignal;
     /** Called when the attempt starts and ends, with the real time by which it must end (timeout plus grace), or null. */
     readonly deadline?: (at: number | null) => void;
+    /** The dispatching trace, from the job's envelope. */
+    readonly traceparent?: string | null;
 }
 /** Runs one attempt and says how it ended. Never throws for the job's own errors. */
 export declare function runAttempt(attempt: Attempt): Promise<AttemptOutcome>;

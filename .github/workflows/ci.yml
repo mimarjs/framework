@@ -71,6 +71,9 @@ jobs:
             TEST_SQS_URL: http://127.0.0.1:59324
             # The s3 disk driver's conformance suite also runs against S3Mock, an S3 emulator.
             TEST_S3_URL: http://127.0.0.1:59090
+            # The connected-trace test also exports to Jaeger over OTLP/HTTP, and reads the trace back from its query API.
+            TEST_OTLP_URL: http://127.0.0.1:54318
+            TEST_JAEGER_URL: http://127.0.0.1:56686
         services:
             postgres:
                 image: postgres:17
@@ -99,6 +102,12 @@ jobs:
             s3mock:
                 image: adobe/s3mock
                 ports: ["59090:9090"]
+            jaeger:
+                image: jaegertracing/jaeger
+                # Its receivers listen on every interface, not only the container's localhost.
+                env:
+                    JAEGER_LISTEN_HOST: 0.0.0.0
+                ports: ["54318:4318", "56686:16686"]
         steps:
             - uses: actions/checkout@v5
             - uses: pnpm/action-setup@v4
@@ -121,6 +130,9 @@ jobs:
             # The ElasticMQ image has no health check: wait until it answers.
             - name: Wait for ElasticMQ
               run: curl --silent --output /dev/null --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:59324/
+            # Nor has the Jaeger image.
+            - name: Wait for Jaeger
+              run: curl --silent --output /dev/null --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:56686/
             - run: pnpm test:db
 
     browser:

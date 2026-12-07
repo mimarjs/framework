@@ -1,5 +1,7 @@
 export { context, contextKey, defer, OnceCycleError, once } from './context.ts'
 export {
+    type ActiveSpan,
+    activeSpan,
     type ContextKey,
     contextKeyNamed,
     currentApplication,
@@ -22,6 +24,8 @@ export {
     type ScopeKind,
     type ScopeSlot,
     scopeSlot,
+    type SpanStarter,
+    traceChannels,
     type UserRef,
     userSlot,
     withChildScope,
