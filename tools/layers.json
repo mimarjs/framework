@@ -242,6 +242,16 @@
             "why": "the module reads the type of its own configuration section"
         },
         {
+            "from": "tracing",
+            "to": "scope",
+            "why": "the current span is kept beside the scope, and each application's tracer is found through it"
+        },
+        {
+            "from": "tracing",
+            "to": "config",
+            "why": "the module reads the type of its own configuration section"
+        },
+        {
             "from": "log",
             "to": "scope",
             "why": "the module's helpers find the current application through the scope"

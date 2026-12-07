@@ -460,6 +460,7 @@ function contents(file: string): string | null {
 
 export const devCommand = defineCommand({
     name: 'dev',
+    longRunning: true,
     description:
         'Run the application for development: the server, restarted when its files change, a queue worker, the WebSocket server, Vite and mimar types.',
     flags: {

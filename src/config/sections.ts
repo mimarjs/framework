@@ -143,6 +143,51 @@ export interface WorkflowConfig {
     connection: string | null
 }
 
+/** How traces are sampled (OTEL_TRACES_SAMPLER): the OpenTelemetry samplers' names. */
+export type TraceSampler =
+    | 'always_on'
+    | 'always_off'
+    | 'traceidratio'
+    | 'parentbased_always_on'
+    | 'parentbased_always_off'
+    | 'parentbased_traceidratio'
+export const traceSamplers: readonly TraceSampler[] = [
+    'always_on',
+    'always_off',
+    'traceidratio',
+    'parentbased_always_on',
+    'parentbased_always_off',
+    'parentbased_traceidratio',
+]
+
+/** Tracing, read from OpenTelemetry's standard variables. Spans are exported once an endpoint is set. */
+export interface TracingConfig {
+    /**
+     * Where spans are sent as OTLP over HTTP: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT as it is, or OTEL_EXPORTER_OTLP_ENDPOINT
+     * with `/v1/traces` added; null sends none.
+     */
+    endpoint: string | null
+    /** Headers sent with each export (OTEL_EXPORTER_OTLP_HEADERS, then OTEL_EXPORTER_OTLP_TRACES_HEADERS). */
+    headers: Record<string, string>
+    /** OTEL_SDK_DISABLED: no spans, whatever else is set. */
+    disabled: boolean
+    /** OTEL_SERVICE_NAME, else the `service.name` of OTEL_RESOURCE_ATTRIBUTES, else APP_NAME. */
+    serviceName: string
+    /** OTEL_RESOURCE_ATTRIBUTES: more attributes of the service, such as `deployment.environment.name`. */
+    resource: Record<string, string>
+    sampler: TraceSampler
+    /** The share of traces the ratio samplers keep, from 0 to 1 (OTEL_TRACES_SAMPLER_ARG). */
+    ratio: number
+    /** Milliseconds between exports (OTEL_BSP_SCHEDULE_DELAY). */
+    delay: number
+    /** Spans kept while they wait for an export; past it the oldest are dropped (OTEL_BSP_MAX_QUEUE_SIZE). */
+    maxQueue: number
+    /** Spans per export (OTEL_BSP_MAX_EXPORT_BATCH_SIZE). */
+    maxBatch: number
+    /** Milliseconds an export may take (OTEL_EXPORTER_OTLP_TRACES_TIMEOUT, OTEL_EXPORTER_OTLP_TIMEOUT). */
+    timeout: number
+}
+
 /** A broadcast connection: `driver`, and the driver's own settings. */
 export interface BroadcastConnectionConfig {
     /** `reverb`, `pusher`, `log`, `null`, or a driver registered with `app.broadcast().extend()`. */
@@ -381,6 +426,7 @@ export interface Config {
     cache: CacheConfig
     feature: FeatureConfig
     workflow: WorkflowConfig
+    tracing: TracingConfig
     storage: StorageConfig
     redis: RedisConfig
     queue: QueueConfig
@@ -399,6 +445,78 @@ function originHost(url: string): string {
 
 /** A problem with the configuration that is not a single variable's value. */
 export type ConfigProblem = EnvProblem
+
+/** `key=value` pairs separated by commas, their values percent-decoded, as OpenTelemetry's variables write them. */
+function pairs(env: Env, variable: string, problems: ConfigProblem[]): Record<string, string> {
+    const result: Record<string, string> = {}
+    const text = env.string(variable)?.trim() ?? ''
+    if (text === '') return result
+    for (const item of text.split(',')) {
+        const at = item.indexOf('=')
+        const key = item.slice(0, at).trim()
+        if (at < 1 || key === '') {
+            problems.push({
+                key: variable,
+                message: `${variable} has "${item.trim()}", which is not a key=value pair. Write pairs separated by commas: key=value,other=value.`,
+            })
+            continue
+        }
+        try {
+            result[key] = decodeURIComponent(item.slice(at + 1).trim())
+        } catch {
+            result[key] = item.slice(at + 1).trim()
+        }
+    }
+    return result
+}
+
+/** The tracing section, from OpenTelemetry's standard variables. */
+function tracingConfig(env: Env, name: string, problems: ConfigProblem[]): TracingConfig {
+    const traces = env.string('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT')?.trim()
+    const base = env.string('OTEL_EXPORTER_OTLP_ENDPOINT')?.trim()
+    const endpoint = traces ? traces : base ? `${base.replace(/\/+$/, '')}/v1/traces` : null
+    if (endpoint !== null && !URL.canParse(endpoint)) {
+        problems.push({
+            key: traces ? 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' : 'OTEL_EXPORTER_OTLP_ENDPOINT',
+            message: `The tracing endpoint "${endpoint}" is not a URL. Use the collector's address, such as http://localhost:4318.`,
+        })
+    }
+    const protocol = env.string('OTEL_EXPORTER_OTLP_TRACES_PROTOCOL') ?? env.string('OTEL_EXPORTER_OTLP_PROTOCOL') ?? 'http/json'
+    if (protocol !== 'http/json' && protocol !== 'http/protobuf') {
+        problems.push({
+            key: 'OTEL_EXPORTER_OTLP_PROTOCOL',
+            message: `OTEL_EXPORTER_OTLP_PROTOCOL is "${protocol}", but Mimar exports spans as OTLP over HTTP with JSON. Remove the variable, or set it to http/json, and point the endpoint at the collector's HTTP port (4318).`,
+        })
+    }
+    const ratio = env.number('OTEL_TRACES_SAMPLER_ARG', 1)
+    if (!(ratio >= 0 && ratio <= 1)) {
+        problems.push({
+            key: 'OTEL_TRACES_SAMPLER_ARG',
+            message: `OTEL_TRACES_SAMPLER_ARG is ${ratio}. It is the share of traces to keep: a number from 0 to 1, such as 0.1.`,
+        })
+    }
+    const whole = (variable: string, fallback: number) => {
+        const value = env.number(variable, fallback)
+        if (Number.isInteger(value) && value > 0) return value
+        problems.push({ key: variable, message: `${variable} is ${value}. Use a whole number above 0.` })
+        return fallback
+    }
+    const timeout = whole('OTEL_EXPORTER_OTLP_TIMEOUT', 10_000)
+    const resource = pairs(env, 'OTEL_RESOURCE_ATTRIBUTES', problems)
+    return {
+        endpoint,
+        headers: { ...pairs(env, 'OTEL_EXPORTER_OTLP_HEADERS', problems), ...pairs(env, 'OTEL_EXPORTER_OTLP_TRACES_HEADERS', problems) },
+        disabled: env.boolean('OTEL_SDK_DISABLED', false),
+        serviceName: env.string('OTEL_SERVICE_NAME')?.trim() || resource['service.name'] || name,
+        resource,
+        sampler: env.enum('OTEL_TRACES_SAMPLER', traceSamplers, 'parentbased_traceidratio'),
+        ratio: ratio >= 0 && ratio <= 1 ? ratio : 1,
+        delay: whole('OTEL_BSP_SCHEDULE_DELAY', 5000),
+        maxQueue: whole('OTEL_BSP_MAX_QUEUE_SIZE', 2048),
+        maxBatch: whole('OTEL_BSP_MAX_EXPORT_BATCH_SIZE', 512),
+        timeout: whole('OTEL_EXPORTER_OTLP_TRACES_TIMEOUT', timeout),
+    }
+}
 
 /** Builds every framework section from the environment. Problems are collected, never thrown. */
 export function frameworkConfig(env: Env): { config: Config; problems: ConfigProblem[] } {
@@ -632,6 +750,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             ),
             connection: env.string('DB_WORKFLOW_CONNECTION') ?? null,
         },
+        tracing: tracingConfig(env, name, problems),
         storage: {
             default: env.string('FILESYSTEM_DISK', 'local'),
             disks: {

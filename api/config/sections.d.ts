@@ -133,6 +133,36 @@ export interface WorkflowConfig {
     /** The database connection of the `database` store; null for the default connection. */
     connection: string | null;
 }
+/** How traces are sampled (OTEL_TRACES_SAMPLER): the OpenTelemetry samplers' names. */
+export type TraceSampler = 'always_on' | 'always_off' | 'traceidratio' | 'parentbased_always_on' | 'parentbased_always_off' | 'parentbased_traceidratio';
+export declare const traceSamplers: readonly TraceSampler[];
+/** Tracing, read from OpenTelemetry's standard variables. Spans are exported once an endpoint is set. */
+export interface TracingConfig {
+    /**
+     * Where spans are sent as OTLP over HTTP: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT as it is, or OTEL_EXPORTER_OTLP_ENDPOINT
+     * with `/v1/traces` added; null sends none.
+     */
+    endpoint: string | null;
+    /** Headers sent with each export (OTEL_EXPORTER_OTLP_HEADERS, then OTEL_EXPORTER_OTLP_TRACES_HEADERS). */
+    headers: Record<string, string>;
+    /** OTEL_SDK_DISABLED: no spans, whatever else is set. */
+    disabled: boolean;
+    /** OTEL_SERVICE_NAME, else the `service.name` of OTEL_RESOURCE_ATTRIBUTES, else APP_NAME. */
+    serviceName: string;
+    /** OTEL_RESOURCE_ATTRIBUTES: more attributes of the service, such as `deployment.environment.name`. */
+    resource: Record<string, string>;
+    sampler: TraceSampler;
+    /** The share of traces the ratio samplers keep, from 0 to 1 (OTEL_TRACES_SAMPLER_ARG). */
+    ratio: number;
+    /** Milliseconds between exports (OTEL_BSP_SCHEDULE_DELAY). */
+    delay: number;
+    /** Spans kept while they wait for an export; past it the oldest are dropped (OTEL_BSP_MAX_QUEUE_SIZE). */
+    maxQueue: number;
+    /** Spans per export (OTEL_BSP_MAX_EXPORT_BATCH_SIZE). */
+    maxBatch: number;
+    /** Milliseconds an export may take (OTEL_EXPORTER_OTLP_TRACES_TIMEOUT, OTEL_EXPORTER_OTLP_TIMEOUT). */
+    timeout: number;
+}
 /** A broadcast connection: `driver`, and the driver's own settings. */
 export interface BroadcastConnectionConfig {
     /** `reverb`, `pusher`, `log`, `null`, or a driver registered with `app.broadcast().extend()`. */
@@ -369,6 +399,7 @@ export interface Config {
     cache: CacheConfig;
     feature: FeatureConfig;
     workflow: WorkflowConfig;
+    tracing: TracingConfig;
     storage: StorageConfig;
     redis: RedisConfig;
     queue: QueueConfig;

@@ -7,6 +7,8 @@ import { type CompiledSql, type Sql } from './sql.ts';
 /** What `mimar:db.query` publishes for each statement. */
 export interface QueryEvent {
     readonly connection: string;
+    /** The connection's driver: `sqlite`, `pgsql`, `mysql`, … */
+    readonly driver: string;
     /** The first keyword: `select`, `insert`, `update`, `delete`, `begin`, … */
     readonly operation: string;
     readonly sql: string;

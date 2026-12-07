@@ -115,6 +115,8 @@ export interface CommandDefinition<
     /** Exit code 0 when it returns nothing, the number when it returns one, 1 when it throws. */
     readonly run: (context: CommandContext<A, F>) => void | number | Promise<void | number>
     readonly hidden: boolean
+    /** Runs until it is stopped, as a server or a worker does: it is not traced, and the work it does starts traces of its own. */
+    readonly longRunning: boolean
 }
 
 export type AnyCommand = CommandDefinition<any, any>
@@ -131,6 +133,8 @@ export function defineCommand<
     args?: A
     flags?: F
     hidden?: boolean
+    /** Runs until it is stopped, as a server or a worker does: it is not traced, and the work it does starts traces of its own. */
+    longRunning?: boolean
     run: (context: CommandContext<A, F>) => void | number | Promise<void | number>
 }): CommandDefinition<A, F> {
     if (!namePattern.test(definition.name)) {
@@ -161,6 +165,7 @@ export function defineCommand<
         flags: (definition.flags ?? {}) as F,
         run: definition.run,
         hidden: definition.hidden ?? false,
+        longRunning: definition.longRunning ?? false,
     })
 }
 

@@ -58,6 +58,7 @@ const help = defineCommand({
 
 const serve = defineCommand({
     name: 'serve',
+    longRunning: true,
     description: 'Serve the application over HTTP until stopped (Ctrl+C, or SIGTERM).',
     flags: {
         host: flag.string('The address to listen on (SERVER_HOST).').optional(),

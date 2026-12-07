@@ -2,6 +2,7 @@
 // (kind `schedule`) with its hooks; `withoutOverlapping()` and `onOneServer()` take cache locks. `schedule:run` calls
 // runMinute() once a minute; tasks that repeat within the minute run from it until the minute ends.
 import { spawn } from 'node:child_process'
+import diagnostics from 'node:diagnostics_channel'
 import { setImmediate, setTimeout as wait } from 'node:timers/promises'
 import type { Cache, Lock } from '../cache/index.ts'
 import type { ConsoleKernel } from '../console/index.ts'
@@ -36,6 +37,18 @@ export interface ScheduledTaskInfo {
 }
 
 /** What came of a task that was due. */
+/** What the `mimar:schedule.task` channel publishes for each due task the scheduler runs or skips. */
+export interface ScheduleTaskEvent {
+    readonly task: string
+    /** How the run ended, set before the trace ends: ran, skipped or failed. */
+    outcome?: TaskOutcome['status']
+    /** What the task failed with, when it did. */
+    failure?: unknown
+}
+
+/** Traces every scheduled task run: subscribe with `diagnostics.tracingChannel('mimar:schedule.task')`. */
+export const scheduleTaskChannel = diagnostics.tracingChannel<ScheduleTaskEvent>('mimar:schedule.task')
+
 export interface TaskOutcome {
     readonly name: string
     readonly status: 'ran' | 'failed' | 'skipped'
@@ -322,13 +335,18 @@ export class Scheduler {
     ): Promise<TaskOutcome> {
         const { app } = this.#options
         const began = performance.now()
-        const outcome = (status: TaskOutcome['status'], reason: string | null, error?: unknown): TaskOutcome => ({
-            name: state.name,
-            status,
-            reason,
-            ...(status === 'failed' ? { error } : {}),
-            milliseconds: Math.round(performance.now() - began),
-        })
+        const event: ScheduleTaskEvent = { task: state.name }
+        const outcome = (status: TaskOutcome['status'], reason: string | null, error?: unknown): TaskOutcome => {
+            event.outcome = status
+            if (status === 'failed') event.failure = error
+            return {
+                name: state.name,
+                status,
+                reason,
+                ...(status === 'failed' ? { error } : {}),
+                milliseconds: Math.round(performance.now() - began),
+            }
+        }
         const handle = openScope(app, 'schedule', {
             ...(options.signal === undefined ? {} : { signal: options.signal }),
             slots: [logFields.entry({ schedule: { task: state.name } })],
@@ -340,47 +358,52 @@ export class Scheduler {
                 app.report(error, { schedule: state.name, during: `the ${kind} hook of the scheduled task "${state.name}"` })
             }
         }
+        // The trace starts inside the task's scope, where the tracer of its application is found.
+        const traced = (work: () => Promise<TaskOutcome>) => () =>
+            scheduleTaskChannel.hasSubscribers ? scheduleTaskChannel.tracePromise(work, event) : work()
         try {
-            return await handle.run(async () => {
-                let failure: { error: unknown } | null = null
-                let overlap: Lock | null = null
-                try {
-                    if (!options.force) {
-                        const reason = await this.#skipReason(state, slot)
-                        if (reason !== null) return outcome('skipped', reason)
-                        if (state.oneServer) {
-                            const seconds = slot.epochMilliseconds / 1000
-                            const lock = this.#options.cache().lock(`mimar:schedule:${state.name}:${seconds}`, '1 hour')
-                            if (!(await lock.acquire())) return outcome('skipped', 'another server ran it')
+            return await handle.run(
+                traced(async () => {
+                    let failure: { error: unknown } | null = null
+                    let overlap: Lock | null = null
+                    try {
+                        if (!options.force) {
+                            const reason = await this.#skipReason(state, slot)
+                            if (reason !== null) return outcome('skipped', reason)
+                            if (state.oneServer) {
+                                const seconds = slot.epochMilliseconds / 1000
+                                const lock = this.#options.cache().lock(`mimar:schedule:${state.name}:${seconds}`, '1 hour')
+                                if (!(await lock.acquire())) return outcome('skipped', 'another server ran it')
+                            }
                         }
-                    }
-                    if (state.overlap !== null) {
-                        overlap = this.#options.cache().lock(`mimar:schedule:${state.name}:running`, `${state.overlap}ms`)
-                        if (!(await overlap.acquire())) {
-                            overlap = null
-                            return outcome('skipped', 'its last run has not finished')
+                        if (state.overlap !== null) {
+                            overlap = this.#options.cache().lock(`mimar:schedule:${state.name}:running`, `${state.overlap}ms`)
+                            if (!(await overlap.acquire())) {
+                                overlap = null
+                                return outcome('skipped', 'its last run has not finished')
+                            }
                         }
+                        for (const url of state.pingBefore) await this.#ping(state, url)
+                        for (const run of state.before) await run()
+                        await this.#run(state, options.output)
+                    } catch (error) {
+                        failure = { error }
                     }
-                    for (const url of state.pingBefore) await this.#ping(state, url)
-                    for (const run of state.before) await run()
-                    await this.#run(state, options.output)
-                } catch (error) {
-                    failure = { error }
-                }
-                try {
-                    if (failure === null) {
-                        for (const run of state.success) await hook('onSuccess', run)
-                    } else {
-                        app.report(failure.error, { schedule: state.name })
-                        for (const run of state.failure) await hook('onFailure', () => run(failure!.error))
+                    try {
+                        if (failure === null) {
+                            for (const run of state.success) await hook('onSuccess', run)
+                        } else {
+                            app.report(failure.error, { schedule: state.name })
+                            for (const run of state.failure) await hook('onFailure', () => run(failure!.error))
+                        }
+                        for (const run of state.after) await hook('after', run)
+                        for (const url of state.pingAfter) await this.#ping(state, url)
+                    } finally {
+                        await overlap?.release()
                     }
-                    for (const run of state.after) await hook('after', run)
-                    for (const url of state.pingAfter) await this.#ping(state, url)
-                } finally {
-                    await overlap?.release()
-                }
-                return failure === null ? outcome('ran', null) : outcome('failed', message(failure.error), failure.error)
-            })
+                    return failure === null ? outcome('ran', null) : outcome('failed', message(failure.error), failure.error)
+                }),
+            )
         } finally {
             await handle.finish()
         }

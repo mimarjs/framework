@@ -71,6 +71,7 @@ import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock 
 import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { humanize, milliseconds } from '../time/index.ts'
+import { OtlpExporter, type SpanProcessor, Tracer } from '../tracing/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
 import {
     advanceJob,
@@ -90,7 +91,7 @@ import { debugPage } from './debug-page.ts'
 import { type ErrorPageView, loadErrorPages, pageFor } from './error-pages.ts'
 import { type DiscoveryOptions, defaultDiscovery, discover, discoverModules } from './discovery.ts'
 import { Exceptions } from './exceptions.ts'
-import { isProvider, type Provider, type Registrar, type Services } from './provider.ts'
+import { isProvider, type Provider, type Registrar, type Services, type TracingRegistrar } from './provider.ts'
 
 export type Host =
     | { kind: 'server' }
@@ -220,6 +221,8 @@ export class Application implements ScopeApplication, Services {
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
+    readonly #spanProcessors: SpanProcessor[] = []
+    #exporter = true
     #migrations: readonly MigrationSource[] = []
     #errorPages = new Map<string, ErrorPageView>()
     readonly #clock: Clock
@@ -1389,6 +1392,9 @@ export class Application implements ScopeApplication, Services {
             }
         }
         if (failures.length > 0) throw new StartupError(failures)
+
+        // 9. Tracing starts: the work of every later unit of work is traced.
+        this.#startTracing()
     }
 
     #registrar(definitions: unknown[]): Registrar {
@@ -1419,7 +1425,63 @@ export class Application implements ScopeApplication, Services {
                     this.#migrationDirectories.push(isAbsolute(path) ? path : this.path(path))
                 },
             }),
+            tracing: () => {
+                const tracing: TracingRegistrar = {
+                    processor: (processor) => {
+                        this.#spanProcessors.push(processor)
+                        return tracing
+                    },
+                    withoutExporter: () => {
+                        this.#exporter = false
+                        return tracing
+                    },
+                }
+                return tracing
+            },
         }
+    }
+
+    /**
+     * The application's tracer, once every provider has booted: it exports to OTEL_EXPORTER_OTLP_ENDPOINT and hands
+     * spans to the processors providers added. Without either, or with OTEL_SDK_DISABLED, nothing is traced.
+     */
+    #startTracing(): void {
+        const config = this.config.tracing
+        if (config.disabled) return
+        const processors: SpanProcessor[] = []
+        if (this.#exporter && config.endpoint !== null) {
+            processors.push(
+                new OtlpExporter({
+                    endpoint: config.endpoint,
+                    headers: config.headers,
+                    resource: {
+                        ...config.resource,
+                        'service.name': config.serviceName,
+                        'deployment.environment.name': config.resource['deployment.environment.name'] ?? this.environment,
+                        'telemetry.sdk.name': 'mimarjs',
+                        'telemetry.sdk.language': 'nodejs',
+                        'telemetry.sdk.version': frameworkVersion(),
+                    },
+                    scope: { name: 'mimarjs', version: frameworkVersion() },
+                    delay: config.delay,
+                    maxQueue: config.maxQueue,
+                    maxBatch: config.maxBatch,
+                    timeout: config.timeout,
+                    warn: (message, context) => this.resolve(LogManager).write('warning', message, context),
+                }),
+            )
+        }
+        processors.push(...this.#spanProcessors)
+        if (processors.length === 0) return
+        const tracer = new Tracer({
+            app: this,
+            processors,
+            sampler: config.sampler,
+            ratio: config.ratio,
+            report: (error) => this.report(error, { during: 'tracing' }),
+        })
+        // Closed with the other services, which sends the spans that are waiting.
+        this.#container.instance(Tracer, tracer.listen(), { internal: true })
     }
 
     /** The queue configuration's problems: unknown connections and drivers, and a retry-after too short for a job. */

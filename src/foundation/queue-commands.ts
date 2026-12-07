@@ -33,6 +33,7 @@ function names(list: string | undefined): string[] {
 
 const work = defineCommand({
     name: 'queue:work',
+    longRunning: true,
     description: 'Run queued jobs until stopped (Ctrl+C, SIGTERM or queue:restart).',
     args: { connection: arg.string('The queue connection. Default: QUEUE_CONNECTION.').optional() },
     flags: {

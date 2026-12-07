@@ -32,5 +32,8 @@ export {
     sslModes,
     type StorageConfig,
     type StorageDiskConfig,
+    type TraceSampler,
+    type TracingConfig,
+    traceSamplers,
     type WorkflowConfig,
 } from './sections.ts'

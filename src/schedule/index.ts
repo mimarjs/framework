@@ -5,6 +5,8 @@ export {
     type ScheduleRunOptions,
     Scheduler,
     type SchedulerOptions,
+    type ScheduleTaskEvent,
+    scheduleTaskChannel,
     TaskFailedError,
     type TaskOutcome,
 } from './scheduler.ts'

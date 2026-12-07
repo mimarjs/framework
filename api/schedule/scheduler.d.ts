@@ -1,3 +1,4 @@
+import diagnostics from 'node:diagnostics_channel';
 import type { Cache } from '../cache/index.ts';
 import type { ConsoleKernel } from '../console/index.ts';
 import { MimarError } from '../errors/index.ts';
@@ -24,6 +25,16 @@ export interface ScheduledTaskInfo {
     readonly source: string;
 }
 /** What came of a task that was due. */
+/** What the `mimar:schedule.task` channel publishes for each due task the scheduler runs or skips. */
+export interface ScheduleTaskEvent {
+    readonly task: string;
+    /** How the run ended, set before the trace ends: ran, skipped or failed. */
+    outcome?: TaskOutcome['status'];
+    /** What the task failed with, when it did. */
+    failure?: unknown;
+}
+/** Traces every scheduled task run: subscribe with `diagnostics.tracingChannel('mimar:schedule.task')`. */
+export declare const scheduleTaskChannel: diagnostics.TracingChannel<ScheduleTaskEvent, ScheduleTaskEvent>;
 export interface TaskOutcome {
     readonly name: string;
     readonly status: 'ran' | 'failed' | 'skipped';

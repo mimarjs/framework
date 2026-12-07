@@ -4,4 +4,4 @@ export { builtInCommands, docsDirectory } from './commands.ts';
 export { type Discovered, type DiscoveryOptions, defaultDiscovery, discover } from './discovery.ts';
 export { Exceptions, type ReportHook } from './exceptions.ts';
 export { application, resolve } from './helpers.ts';
-export { type ConfigDraft, type Drivers, defineProvider, isProvider, type Provider, type ProviderDefinition, type Registrar, type Services, } from './provider.ts';
+export { type ConfigDraft, type Drivers, defineProvider, isProvider, type Provider, type ProviderDefinition, type Registrar, type Services, type TracingRegistrar, } from './provider.ts';

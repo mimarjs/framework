@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import type { LogConfig, LogLevel } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
-import { context, currentScope, scope, scopeSlot } from '../scope/index.ts'
+import { activeSpan, context, currentScope, scope, scopeSlot } from '../scope/index.ts'
 import { type Clock, type Frozen, formatList } from '../support/index.ts'
 import { DailyChannel, NullChannel, StreamChannel } from './channels.ts'
 import { formatJson, formatText, type LogChannel, type LogRecord, redact, serializeError } from './record.ts'
@@ -145,8 +145,11 @@ export class LogManager {
 
     #scopeFields(): Record<string, unknown> {
         const current = currentScope()
-        if (current === undefined) return {}
-        const fields: Record<string, unknown> = { ...logFields.get() }
+        // The trace's ids, under the names log tools look for to join a line to its trace.
+        const span = activeSpan()
+        const trace = span === undefined ? {} : { trace_id: span.traceId, span_id: span.spanId }
+        if (current === undefined) return trace
+        const fields: Record<string, unknown> = { ...logFields.get(), ...trace }
         const extra = current.values.size > 0 ? context.all() : {}
         if (Object.keys(extra).length > 0) fields.extra = redact(extra, this.#redact)
         return fields

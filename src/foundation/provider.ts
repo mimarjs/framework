@@ -14,6 +14,7 @@ import type { QueueDriverFactory } from '../queue/index.ts'
 import type { Routing } from '../routing/index.ts'
 import type { SessionStoreFactory } from '../session/index.ts'
 import type { DiskDriverFactory } from '../storage/index.ts'
+import type { SpanProcessor } from '../tracing/index.ts'
 import type { HeadData } from '../view/index.ts'
 import type { WorkflowStoreFactory } from '../workflow/index.ts'
 import type { Draft, Frozen, Key } from '../support/index.ts'
@@ -75,6 +76,19 @@ export interface Registrar {
      * with the application's, ordered by name.
      */
     migrations(): { add(directory: string | URL): void }
+    /** The application's tracing: span processors that receive its spans, beside or instead of the OTLP exporter. */
+    tracing(): TracingRegistrar
+}
+
+/** What `app.tracing()` gives a provider. */
+export interface TracingRegistrar {
+    /** Hands every sampled span to `processor` as well: `app.tracing().processor(openTelemetry(otel))`. */
+    processor(processor: SpanProcessor): TracingRegistrar
+    /**
+     * Turns the built-in OTLP exporter off, whatever OTEL_EXPORTER_OTLP_ENDPOINT says: for a team whose OpenTelemetry SDK
+     * exports, through the bridge, the spans of the framework with its own.
+     */
+    withoutExporter(): TracingRegistrar
 }
 
 /** What a provider's `config` hook receives: the configuration while it can still change, and a way to add sections. */

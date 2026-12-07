@@ -1,3 +1,4 @@
+import diagnostics from 'node:diagnostics_channel';
 import type { BroadcastConfig } from '../config/index.ts';
 import type { DatabaseConnection } from '../db/index.ts';
 import { MimarError } from '../errors/index.ts';
@@ -8,6 +9,14 @@ import type { Clock, Frozen } from '../support/index.ts';
 import { ChannelRegistry } from './channels.ts';
 import { type BroadcastDriver, type BroadcastDriverFactory } from './driver.ts';
 import { BroadcastFake } from './fake.ts';
+/** What the `mimar:broadcast.publish` channel publishes for each broadcast sent through a connection's driver. */
+export interface BroadcastPublishEvent {
+    readonly connection: string;
+    readonly event: string;
+    readonly channels: readonly string[];
+}
+/** Traces every broadcast publish: subscribe with `diagnostics.tracingChannel('mimar:broadcast.publish')`. */
+export declare const broadcastPublishChannel: diagnostics.TracingChannel<BroadcastPublishEvent, BroadcastPublishEvent>;
 export interface BroadcastManagerOptions {
     readonly config: Frozen<BroadcastConfig>;
     /** Drivers registered with `app.broadcast().extend()`. */
