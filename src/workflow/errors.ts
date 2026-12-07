@@ -37,6 +37,34 @@ export class StepFailedError extends MimarError {
     }
 }
 
+/**
+ * What `run.child()` throws when the child run failed or was cancelled. On every later advance it throws it again, with
+ * the same message, without starting the child again. Catch it to compensate.
+ */
+export class ChildWorkflowError extends MimarError {
+    /** The child run's id. */
+    readonly run: string
+    /** The child's workflow. */
+    readonly workflow: string
+    /** How the child ended. */
+    readonly ended: 'failed' | 'cancelled'
+    /** The child's error, or the reason it was cancelled (null when none was given). */
+    readonly reason: string | null
+
+    constructor(workflow: string, run: string, status: 'failed' | 'cancelled', reason: string | null) {
+        super(
+            'E_WORKFLOW_CHILD_FAILED',
+            status === 'failed'
+                ? `The child run ${run} of the workflow "${workflow}" failed: ${reason ?? 'no error was given.'}`
+                : `The child run ${run} of the workflow "${workflow}" was cancelled${reason === null ? '.' : `: ${reason}`}`,
+        )
+        this.run = run
+        this.workflow = workflow
+        this.ended = status
+        this.reason = reason
+    }
+}
+
 /** The error of a step attempt that ran past its timeout. */
 export class StepTimeoutError extends MimarError {
     constructor(step: string, timeout: number) {

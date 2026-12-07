@@ -1,11 +1,14 @@
 // The workflow proofs: defineWorkflow takes its input and output types from the handler, start and with take that
 // input (and nothing when it takes none), a step gives what its function returns, a step that returns something that
 // is not plain data (a model, a Date, a Map, an object with methods) is a type error, the run.* values are typed, and a
-// token made by defineToken types what a wait gives and what a resume takes, and the run events' payloads, workflow.list()
-// and workflow.retry() are typed.
+// token made by defineToken types what a wait gives and what a resume takes, the run events' payloads, workflow.list()
+// and workflow.retry() are typed, run.child() takes the child's input and gives its output, and app.runWorkflow() and
+// workflow.fake() take a workflow's input and check its output.
 import { listen } from 'mimarjs/events'
 import { column, Model } from 'mimarjs/model'
+import type { TestApplication, TestRun } from 'mimarjs/testing'
 import {
+    ChildWorkflowError,
     defineToken,
     defineWorkflow,
     type Inbox,
@@ -131,7 +134,43 @@ async function operations() {
     listen(RunCancelled, ({ reason }) => assertTrue<Equal<typeof reason, string | null>>())
 }
 
+async function children(run: Run) {
+    const child = await run.child(OnboardUser, { userId: 1 })
+    assertTrue<Equal<typeof child, { welcomed: string }>>()
+    await run.child(OnboardUser, { userId: 2 }, 'onboard the second user')
+    // @ts-expect-error the child's input is its workflow's
+    await run.child(OnboardUser, { userId: 'one' })
+    const cleaned = await run.child(Cleanup)
+    assertTrue<Equal<typeof cleaned, void>>()
+    try {
+        await run.child(Cleanup, undefined, 'clean again')
+    } catch (error) {
+        if (error instanceof ChildWorkflowError) assertTrue<Equal<typeof error.ended, 'failed' | 'cancelled'>>()
+    }
+}
+
+async function testing(app: TestApplication) {
+    const run = await app.runWorkflow(OnboardUser, { userId: 1 }, { steps: { 'send welcome email': 'stubbed' }, claim: ['x'] })
+    assertTrue<Equal<typeof run, TestRun<{ welcomed: string }>>>()
+    run.assertCompleted({ welcomed: 'welcomed 1' }).assertStepRan('send welcome email').assertSleeping()
+    // @ts-expect-error the output is the workflow's
+    run.assertCompleted({ welcomed: 1 })
+    await run.resume(surveyAnswered(1), { score: 9 })
+    // @ts-expect-error the value is the token's type
+    await run.resume(surveyAnswered(1), { score: 'nine' })
+    // @ts-expect-error the workflow takes an input
+    await app.runWorkflow(OnboardUser)
+    await app.runWorkflow(Cleanup)
+    const started = workflow.fake([OnboardUser])
+    started.assertStarted(OnboardUser, (input) => input.userId === 1)
+    // @ts-expect-error the input is the workflow's
+    started.assertStarted(OnboardUser, (input) => input.email === 'a')
+    assertTrue<Equal<ReturnType<typeof started.started<typeof OnboardUser>>[number]['input'], { userId: number }>>()
+}
+
 void starting
 void steps
 void signals
 void operations
+void children
+void testing

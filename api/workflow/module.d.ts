@@ -1,7 +1,9 @@
 import { type HttpRequest, type HttpResponse } from '../http/index.ts';
+import type { WorkflowFake } from './fake.ts';
 import { type Resumed, type ResumeUrlOptions, type RunInfo, type RunSummary } from './manager.ts';
 import type { RunFilter } from './store.ts';
 import type { Token, TokenLike } from './token.ts';
+import type { AnyWorkflow } from './workflow.ts';
 export declare const workflow: Readonly<{
     /**
      * Makes the tables of the `database` store (`workflow_runs`, `workflow_steps`, `workflow_attributes`,
@@ -40,6 +42,11 @@ export declare const workflow: Readonly<{
     retry: (id: string) => Promise<boolean>;
     /** The runs with this status, workflow name and attributes, newest first: at most 100 unless `limit` says more. */
     list: (filter?: RunFilter) => Promise<RunSummary[]>;
+    /**
+     * Records the runs the application starts instead of starting them, for the rest of the test: `const started =
+     * workflow.fake()`, or `workflow.fake([OnboardUser])` to catch only some. A faked start saves nothing and runs nothing.
+     */
+    fake: (only?: readonly AnyWorkflow[]) => WorkflowFake;
 }>;
 /**
  * GET and POST /_workflow/resume: the route of signed resume and webhook URLs. A resume URL carries its value; a webhook

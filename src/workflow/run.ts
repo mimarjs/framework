@@ -15,12 +15,18 @@
 // The handler runs with the scope's workflow replay slot set, so framework I/O outside a step throws; a step's function
 // runs with the step named in it, where I/O is allowed. The engine's own reads and writes run in the advance's scope,
 // outside the slot.
+//
+// A child run (`run.child()`) is a journal entry that keeps the child's id, written before the child is saved, so a
+// replay never starts a second one. The parent claims a token named after the child, and the child resumes it with how
+// it ended; the parent waits for that value as it waits for any other.
 import diagnostics from 'node:diagnostics_channel'
 import { randomBytes } from 'node:crypto'
 import { runInScope, type Scope, workflowReplaySlot } from '../scope/index.ts'
+import { ulid } from '../str/index.ts'
 import { type Clock, type DurationInput, decodePlainData, encodePlainData, NotPlainDataError } from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import {
+    ChildWorkflowError,
     InvalidWorkflowError,
     PermanentFailure,
     StepFailedError,
@@ -28,11 +34,12 @@ import {
     StepTimeoutError,
     TokenTakenError,
     WorkflowAttributeError,
+    WorkflowInputError,
     WorkflowReplayError,
 } from './errors.ts'
 import type { Entry, EntryKind, RunAttributes, RunRecord, Waited, WorkflowStore } from './store.ts'
 import { type TokenLike, tokenKey } from './token.ts'
-import type { AnyWorkflow } from './workflow.ts'
+import { type AnyWorkflow, isWorkflow, type Workflow } from './workflow.ts'
 
 type TemporalValue =
     | Temporal.Instant
@@ -107,6 +114,13 @@ export interface Inbox<T> {
     next(options: WaitOptions): Promise<T | null>
 }
 
+/** The arguments of `run.child()` after the workflow: the input, which may be left out when it takes none, then the name. */
+export type ChildArgs<Input> = undefined extends Input
+    ? [input?: Input, name?: string]
+    : null extends Input
+      ? [input?: Input, name?: string]
+      : [input: Input, name?: string]
+
 /** What a workflow's handler receives: its run. Every `run.*` call is recorded, so a replay gives the same answers. */
 export interface Run {
     readonly id: string
@@ -138,6 +152,13 @@ export interface Run {
     waitFor<T = unknown>(token: TokenLike<T>, options: WaitOptions): Promise<T | null>
     /** A token that takes many values, such as votes or replies: `const vote = await votes.next({ timeout: '5 days' })`. */
     inbox<T = unknown>(token: TokenLike<T>): Inbox<T>
+    /**
+     * Starts a run of another workflow, on that workflow's queue, and suspends this run until the child ends; gives what
+     * the child returned. A child that fails or is cancelled throws ChildWorkflowError, now and on every replay. The child
+     * starts once: a replay finds it in the journal. A child is named by its workflow; name the call when a run starts
+     * one workflow more than once: `run.child(ShipParcel, { parcelId }, \`ship parcel ${parcelId}\`)`.
+     */
+    child<I, O>(workflow: Workflow<I, O>, ...args: ChildArgs<I>): Promise<O>
     /** The time, read once and recorded. */
     now(): Promise<Temporal.Instant>
     /** A random number from 0 up to 1, made once and recorded. */
@@ -174,6 +195,36 @@ export type Driven =
     /** The store failed. */
     | { readonly kind: 'store'; readonly error: unknown }
 
+/** The run that started a child, and the token the child resumes when it ends. */
+export interface ParentLink {
+    readonly run: string
+    readonly token: string
+}
+
+/** How a child run ended: the value it resumes its parent's token with. */
+export type ChildEnded =
+    | { readonly status: 'completed'; readonly output: unknown }
+    | { readonly status: 'failed'; readonly error: string }
+    | { readonly status: 'cancelled'; readonly reason: string | null }
+
+/** The token a parent run waits on for its child's end. */
+export function childToken(run: string): string {
+    return `mimar:child:${run}`
+}
+
+/** What a drive needs from the manager to start child runs. */
+export interface ChildRuns {
+    /** Throws when the application does not register the workflow. */
+    check(workflow: AnyWorkflow): void
+    /** Saves the child run with this id and queues its first advance. */
+    start(child: {
+        readonly workflow: AnyWorkflow
+        readonly input: unknown
+        readonly id: string
+        readonly parent: ParentLink
+    }): Promise<void>
+}
+
 export interface DriveOptions {
     readonly workflow: AnyWorkflow
     readonly record: RunRecord
@@ -189,6 +240,10 @@ export interface DriveOptions {
     readonly check: boolean
     /** Aborted when the worker stops: given to step functions. */
     readonly signal: AbortSignal
+    /** Starts child runs. */
+    readonly children: ChildRuns
+    /** Results a test gave for steps, by name: such a step is recorded as completed after no tries, and never runs. */
+    readonly stubs?: ReadonlyMap<string, unknown> | undefined
 }
 
 export interface DriveResult {
@@ -279,6 +334,12 @@ export function checkAttributes(attributes: unknown): RunAttributes {
         }
     }
     return Object.freeze({ ...(attributes as RunAttributes) })
+}
+
+/** The error a child entry that failed replays. */
+function childError(entry: Entry): ChildWorkflowError {
+    const stored = readValue(entry.output) as { run: string; workflow: string; status: 'failed' | 'cancelled'; reason: string | null }
+    return new ChildWorkflowError(stored.workflow, stored.run, stored.status, stored.reason)
 }
 
 /** One drive of the handler. */
@@ -503,6 +564,8 @@ class Drive {
             return this.#track(description, Promise.reject(new StepFailedError(name, entry.tries, entry.error ?? '')))
         }
         if (this.#options.check) return this.#suspend(description, null)
+        const stubs = this.#options.stubs
+        if (entry === undefined && stubs?.has(name) === true) return this.#stubbed(name, description, stubs.get(name)) as Promise<T>
         const now = this.#options.clock.now()
         if (entry?.status === 'pending' && entry.wakeAt !== null && Temporal.Instant.compare(entry.wakeAt, now) > 0) {
             return this.#suspend(description, entry.wakeAt)
@@ -521,6 +584,31 @@ class Drive {
             this.#lastPassed = description
             if (result.kind === 'failed') throw result.error
             return result.value as T
+        })
+    }
+
+    /** A step a test gave a result for: recorded as completed after no tries, without running its function. */
+    #stubbed(name: string, description: string, value: unknown): Promise<unknown> {
+        const now = this.#options.clock.now()
+        const output = storedValue(value)
+        const call = this.#nextCall++
+        this.#pending.set(call, description)
+        const entry: Entry = {
+            kind: 'step',
+            name,
+            status: 'completed',
+            tries: 0,
+            output,
+            error: null,
+            wakeAt: null,
+            startedAt: now,
+            finishedAt: now,
+        }
+        return this.#busyWith(() => this.#write(entry)).then((saved) => {
+            if (!saved) return never<unknown>()
+            this.#pending.delete(call)
+            this.#lastPassed = description
+            return readValue(output)
         })
     }
 
@@ -812,6 +900,129 @@ class Drive {
         return saved ? { kind: 'value', value: output === null ? null : readValue(output) } : { kind: 'stopped' }
     }
 
+    /** `run.child()`: the child starts once, its id kept in the journal, and the run waits for its end through a token. */
+    child(workflow: AnyWorkflow, input: unknown, given: string | undefined): Promise<unknown> {
+        if (!isWorkflow(workflow)) {
+            throw new InvalidWorkflowError(
+                `run.child() of the workflow "${this.#workflow}" takes a workflow made by defineWorkflow(): run.child(ShipOrder, { orderId }).`,
+            )
+        }
+        const name = given ?? workflow.name
+        if (typeof name !== 'string' || name === '' || name.length > 255) {
+            throw new InvalidWorkflowError(
+                `A child of the workflow "${this.#workflow}" needs a name of 1 to 255 characters: run.child(ShipOrder, { orderId }, 'ship order'), not ${JSON.stringify(name)}.`,
+            )
+        }
+        try {
+            encodePlainData(input ?? null)
+        } catch (error) {
+            if (error instanceof NotPlainDataError) throw new WorkflowInputError(workflow.name, error)
+            throw error
+        }
+        this.#options.children.check(workflow)
+        const description = `run.child('${name}')`
+        const nested = this.#nested(description)
+        if (nested !== null) return this.#break('E_WORKFLOW_NESTED_STEP', nested)
+        if (this.#done) return never()
+        if (!this.#reach('child', name, `child "${name}"`)) {
+            return this.#break(
+                'E_WORKFLOW_DUPLICATE_CHILD',
+                `The workflow "${this.#workflow}" reached the child "${name}" twice. A child's name is the identity of its run in the journal, so a run that starts one workflow more than once names each call: run.child(${workflow.name}, input, 'a name of its own').`,
+            )
+        }
+        const entry = this.#options.journal.get(entryKey('child', name))
+        if (entry?.status === 'completed') {
+            return this.#track(description, Promise.resolve((readValue(entry.output) as { output?: unknown }).output ?? null))
+        }
+        if (entry?.status === 'failed') return this.#track(description, Promise.reject(childError(entry)))
+        if (this.#options.check) return this.#suspend(description, null)
+        const call = this.#nextCall++
+        this.#pending.set(call, description)
+        return this.#busyWith(() => this.#childOnce(workflow, input, name, entry ?? null)).then((result) => {
+            if (result.kind === 'suspend') {
+                this.#suspended.push(null)
+                return never<unknown>()
+            }
+            if (result.kind === 'stopped') return never<unknown>()
+            this.#pending.delete(call)
+            this.#lastPassed = description
+            if (result.kind === 'failed') throw result.error
+            return result.value
+        })
+    }
+
+    async #childOnce(
+        workflow: AnyWorkflow,
+        input: unknown,
+        name: string,
+        entry: Entry | null,
+    ): Promise<
+        { kind: 'value'; value: unknown } | { kind: 'failed'; error: ChildWorkflowError } | { kind: 'suspend' } | { kind: 'stopped' }
+    > {
+        const { store, record, lease, clock } = this.#options
+        const now = clock.now()
+        // The child's id is saved before the child, so a replay never starts a second one; an advance that stopped
+        // between the two saves the child on the next advance.
+        const pending: Entry = entry ?? {
+            kind: 'child',
+            name,
+            status: 'pending',
+            tries: 1,
+            output: encodePlainData({ run: ulid(now.epochMilliseconds), workflow: workflow.name }),
+            error: null,
+            wakeAt: null,
+            startedAt: now,
+            finishedAt: null,
+        }
+        if (entry === null && !(await this.#write(pending))) return { kind: 'stopped' }
+        const child = readValue(pending.output) as { run: string; workflow: string }
+        const token = childToken(child.run)
+        // The run claims the child's token before the child exists, so the child's end cannot come before the run owns it.
+        let waited: Waited
+        try {
+            waited = await store.wait(record.id, lease, token, 1)
+        } catch (error) {
+            this.#end({ kind: 'store', error })
+            return { kind: 'stopped' }
+        }
+        if (waited.kind === 'lost') {
+            this.#end({ kind: 'lost' })
+            return { kind: 'stopped' }
+        }
+        if (waited.kind === 'taken') {
+            this.#end({ kind: 'broken', error: new TokenTakenError(this.#workflow, 'waits for', token, waited.owner) })
+            return { kind: 'stopped' }
+        }
+        if (waited.kind === 'waiting') {
+            try {
+                if ((await store.find(child.run)) === null) {
+                    await this.#options.children.start({ workflow, input, id: child.run, parent: { run: record.id, token } })
+                }
+            } catch (error) {
+                this.#end({ kind: 'store', error })
+                return { kind: 'stopped' }
+            }
+            return { kind: 'suspend' }
+        }
+        const ended = decodePlainData(waited.value) as ChildEnded
+        const finishedAt = clock.now()
+        if (ended.status === 'completed') {
+            const output = encodePlainData({ ...child, output: ended.output ?? null })
+            const saved = await this.#write({ ...pending, status: 'completed', output, finishedAt })
+            return saved ? { kind: 'value', value: ended.output ?? null } : { kind: 'stopped' }
+        }
+        const reason = ended.status === 'failed' ? ended.error : ended.reason
+        const failed: Entry = {
+            ...pending,
+            status: 'failed',
+            output: encodePlainData({ ...child, status: ended.status, reason }),
+            error: new ChildWorkflowError(child.workflow, child.run, ended.status, reason).message,
+            finishedAt,
+        }
+        const saved = await this.#write(failed)
+        return saved ? { kind: 'failed', error: childError(failed) } : { kind: 'stopped' }
+    }
+
     /** `run.inbox(token)`: reads numbered in order, each reading the value after those the reads before it received. */
     inbox(token: string): Inbox<unknown> {
         const state = { reads: 0, received: 0, reading: false }
@@ -934,6 +1145,7 @@ class Drive {
                 return this.wait('wait', key, key, 1, timeout, call)
             },
             inbox: (token: TokenLike<unknown>) => this.inbox(tokenKey(token, `run.inbox() of the workflow "${this.#workflow}"`)),
+            child: (workflow: AnyWorkflow, input: unknown, name?: string) => this.child(workflow, input, name),
             now: () =>
                 this.#remember(
                     'now',

@@ -1,8 +1,8 @@
 // The `database` workflow store on a real database: the workflow store conformance suite (a unique key, a lease and a
 // token taken once under racing callers among it), the tables `workflow.createTables()` makes, a run started, retried
-// and completed through it, a sleep and a wait that survive a restart, two advances that race for one run, and a run
-// whose worker stopped, which workflow:recover moves on. Run from database.test.ts, so it shares the test database with
-// the other suites one after the other.
+// and completed through it, a sleep and a wait that survive a restart, two advances that race for one run, a run
+// whose worker stopped, which workflow:recover moves on, and child runs. Run from database.test.ts, so it shares the
+// test database with the other suites one after the other.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
@@ -13,7 +13,7 @@ import { DatabaseManager } from 'mimarjs/db'
 import { schema } from 'mimarjs/schema'
 import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { testWorkflowStore } from 'mimarjs/testing/conformance'
-import { DatabaseWorkflowStore, defineToken, defineWorkflow, WorkflowManager, workflow } from 'mimarjs/workflow'
+import { ChildWorkflowError, DatabaseWorkflowStore, defineToken, defineWorkflow, WorkflowManager, workflow } from 'mimarjs/workflow'
 import { app as fixture, setup } from '../fixtures/app/bootstrap.ts'
 
 const state = { calls: 0 }
@@ -42,6 +42,25 @@ const Raced = defineWorkflow('integration.raced', async (run) => {
 
 const signal = defineToken<{ ok: boolean }>('integration.signal')
 
+const Parcel = defineWorkflow('integration.parcel', async (run, input: { id: number }) => {
+    if (input.id < 0) await run.step('refuse', () => Promise.reject(new Error('No such parcel.')), { tries: 1 })
+    await run.sleep('1 hour')
+    return run.step('ship', () => `shipped ${input.id}`)
+})
+
+const Shipment = defineWorkflow('integration.shipment', async (run, input: { ids: number[] }) => {
+    const shipped: string[] = []
+    for (const id of input.ids) {
+        try {
+            shipped.push(await run.child(Parcel, { id }, `parcel ${id}`))
+        } catch (error) {
+            if (!(error instanceof ChildWorkflowError)) throw error
+            shipped.push(`failed ${id}`)
+        }
+    }
+    return shipped
+})
+
 const Patient = defineWorkflow('integration.patient', async (run, input: { id: number }) => {
     await run.sleep('1 hour')
     return run.waitFor(signal(input.id), { timeout: '1 day' })
@@ -62,7 +81,7 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
         before(async () => {
             instance = await createTestApp(fixture, {
                 env: { LOG_CHANNEL: 'null', WORKFLOW_STORE: 'database', QUEUE_CONNECTION: 'sync', ...env },
-                register: (app) => app.add(Ordered, Patient, Raced),
+                register: (app) => app.add(Ordered, Patient, Raced, Parcel, Shipment),
             })
             await unit(async () => {
                 await drop()
@@ -219,6 +238,28 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
             const run = await unit(() => workflow.find(id))
             assert.equal(run?.status, 'completed', 'the sync queue advanced it at once')
             assert.equal(raced.calls, 1)
+        })
+
+        test('child runs: each starts once, its parent waits for it, and a failed one throws in its parent', async () => {
+            instance.freezeTime()
+            const { id } = await unit(() => Shipment.start({ ids: [1, -2] }))
+            const parcels = async () => unit(() => workflow.list({ name: 'integration.parcel' }))
+            assert.equal((await unit(() => workflow.find(id)))?.status, 'waiting')
+            instance.travel('1 hour')
+            for (const parcel of await parcels()) {
+                if (parcel.status === 'waiting') await unit(() => instance.resolve(WorkflowManager).recover())
+            }
+            const run = await unit(() => workflow.find(id))
+            assert.equal(run?.status, 'completed', run?.error ?? '')
+            assert.deepEqual(run?.output, ['shipped 1', 'failed -2'])
+            assert.deepEqual(
+                run?.steps.map((step) => [step.kind, step.name, step.status]),
+                [
+                    ['child', 'parcel 1', 'completed'],
+                    ['child', 'parcel -2', 'failed'],
+                ],
+            )
+            assert.deepEqual((await parcels()).map((parcel) => parcel.status).sort(), ['completed', 'failed'])
         })
     })
 }

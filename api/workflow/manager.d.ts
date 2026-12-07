@@ -5,6 +5,7 @@ import type { DatabaseConnection } from '../db/index.ts';
 import { type JobContext, type QueueManager } from '../queue/index.ts';
 import { type ScopeApplication } from '../scope/index.ts';
 import { type Clock, type DurationInput, type Frozen } from '../support/index.ts';
+import { WorkflowFake } from './fake.ts';
 import { type EntryKind, type EntryStatus, type RunAttributes, type RunFilter, type RunStatus, type WorkflowStore, type WorkflowStoreFactory } from './store.ts';
 import { type TokenLike } from './token.ts';
 import { type AnyWorkflow, type StartOptions, type Started, WorkflowStarter } from './workflow.ts';
@@ -36,11 +37,14 @@ export type Resumed = 'delivered' | 'buffered' | 'not-found' | 'pending';
 export interface ResumeUrlOptions {
     readonly expires?: DurationInput | Temporal.Instant;
 }
-/** A step, sleep or wait of a run, as `workflow.find()` gives it. */
+/** A step, sleep, wait or child of a run, as `workflow.find()` gives it. */
 export interface StepRecord {
-    /** `step`, `sleep`, `wait` (a `run.waitFor()`) or `inbox` (one read of an inbox). */
-    readonly kind: Extract<EntryKind, 'step' | 'sleep' | 'wait' | 'inbox'>;
-    /** The step's or sleep's name, the wait's token, or the inbox's token and the read's number: `votes.7 #2`. */
+    /** `step`, `sleep`, `wait` (a `run.waitFor()`), `inbox` (one read of an inbox) or `child` (a `run.child()`). */
+    readonly kind: Extract<EntryKind, 'step' | 'sleep' | 'wait' | 'inbox' | 'child'>;
+    /**
+     * The step's or sleep's name, the wait's token, the inbox's token and the read's number (`votes.7 #2`), or the
+     * child's name. A child's output is `{ run, workflow }`, with the child's `output` once it has completed.
+     */
     readonly name: string;
     readonly status: EntryStatus;
     readonly tries: number;
@@ -106,6 +110,21 @@ export declare class WorkflowManager extends WorkflowStarter {
     /** Every registered workflow. */
     workflows(): AnyWorkflow[];
     start(workflow: AnyWorkflow, input: unknown, options: StartOptions): Promise<Started>;
+    /**
+     * Saves a run as `start` does, without queueing its first advance and without waiting for a transaction: the caller
+     * advances it, as `app.runWorkflow()` does in a test.
+     */
+    create(workflow: AnyWorkflow, input: unknown, options?: StartOptions): Promise<Started>;
+    /**
+     * Records the runs `start` would start instead of starting them (only those of `only`, when given), for the rest of
+     * the test: `const started = workflow.fake()`.
+     */
+    fake(only?: readonly AnyWorkflow[]): WorkflowFake;
+    /**
+     * Gives results for steps of one run, by name: each such step is recorded as completed after no tries, and never runs.
+     * For tests: `app.runWorkflow(Checkout, input, { steps: { 'charge card': receipt } })`.
+     */
+    stubSteps(id: string, steps: Readonly<Record<string, unknown>>): void;
     /**
      * Gives `value` to the run that owns the token. Inside a database transaction, the resume happens when it commits,
      * and never if it rolls back.

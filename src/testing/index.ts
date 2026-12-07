@@ -13,3 +13,4 @@ export {
     type TestOverrides,
     type TestSetup,
 } from './testing.ts'
+export { type RunWorkflowArgs, type RunWorkflowOptions, TestRun } from './workflow.ts'

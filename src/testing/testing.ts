@@ -20,6 +20,7 @@ import type { DurationInput, Frozen, Key } from '../support/index.ts'
 import { TestClock } from '../time/index.ts'
 import { type Html, html } from '../view/index.ts'
 import { Vite } from '../vite/index.ts'
+import type { AnyWorkflow, WorkflowInput, WorkflowOutput } from '../workflow/index.ts'
 import {
     assertDatabaseCount,
     assertDatabaseEmpty,
@@ -32,6 +33,7 @@ import {
 import { type TestDatabaseLease, TestDatabases } from './database.ts'
 import { QueryLog } from './query-log.ts'
 import { parseSetCookie, TestResponse } from './response.ts'
+import { type RunWorkflowArgs, startTestRun, type TestRun } from './workflow.ts'
 
 export interface RequestOptions {
     headers?: Readonly<Record<string, string>>
@@ -353,6 +355,19 @@ export class TestApplication {
      */
     work(options: WorkerOptions = {}): Promise<WorkerResult> {
         return this.app.work({ watchdog: false, ...options })
+    }
+
+    /**
+     * Starts a run of `workflow` in this application's workflow store and advances it in this process, without a queue or
+     * a worker, until it ends or waits: `const run = await app.runWorkflow(OnboardUser, { userId: user.id })`. The run
+     * advances again when the test calls `run.advance()` (after `app.travel()`, for a sleep) or `run.resume()`.
+     */
+    runWorkflow<W extends AnyWorkflow>(
+        workflow: W,
+        ...args: RunWorkflowArgs<WorkflowInput<W>>
+    ): Promise<TestRun<Awaited<WorkflowOutput<W>>>> {
+        const harness = { scoped: <T>(work: () => Promise<T>) => this.#scoped(work), now: () => this.clock.now() }
+        return startTestRun(this.app, harness, workflow, args[0], args[1] ?? {}) as Promise<TestRun<Awaited<WorkflowOutput<W>>>>
     }
 
     /** Moves the application's clock forward (or back). */

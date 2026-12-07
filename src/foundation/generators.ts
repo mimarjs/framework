@@ -27,6 +27,7 @@ import {
     providerStub,
     seederStub,
     testStub,
+    workflowStub,
 } from './stubs/others.ts'
 
 function app(): Application {
@@ -628,6 +629,31 @@ const makeJob = defineCommand({
     },
 })
 
+const makeWorkflow = defineCommand({
+    name: 'make:workflow',
+    description: 'Create a workflow in app/workflows.',
+    args: { name: arg.string('The file: onboard-user, OnboardUser, users/onboard.') },
+    flags: {
+        name: flag.string("The workflow's name, stored with each run (default: the path, with dots: users.onboard).").optional(),
+        force,
+    },
+    run({ args, flags, io }) {
+        return generate(io, () => {
+            const name = parseName(args.name, { example: 'make:workflow onboard-user' })
+            const base = name.parts[0]!
+            const exported = identifier(studly(base), ['defineWorkflow'])
+            const workflow = definitionName(flags.name, name, 'a workflow')
+            const created = write(
+                `app/workflows/${[...name.folders, base].join('/')}.ts`,
+                workflowStub({ name: exported, workflow }),
+                flags.force,
+            )
+            io.line(`Created ${created}`)
+            io.line(`Workflows in app/workflows are found when the application starts. Start it: await ${exported}.start({ id: 1 })`)
+        })
+    },
+})
+
 const makeMail = defineCommand({
     name: 'make:mail',
     description: 'Create a mailable in app/mail.',
@@ -733,6 +759,7 @@ export const generators = Object.freeze([
     makeEvent,
     makeListener,
     makeJob,
+    makeWorkflow,
     makeMail,
     makeNotification,
     makeFeature,
