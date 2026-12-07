@@ -1,9 +1,11 @@
 // The application: `Application.configure({ basePath })….create()` records the setup; `boot()` turns it into a running
 // application in a fixed order; `run()` boots and serves HTTP or runs a command.
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import cluster from 'node:cluster'
+import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { type AuthMailer, AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
 import { type Cache, CacheManager, type CacheStoreFactory } from '../cache/index.ts'
 import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isConfigChange, isConfigSection } from '../config/index.ts'
@@ -90,12 +92,24 @@ import { builtInCommands } from './commands.ts'
 import { CommandResult } from './command-result.ts'
 import { debugPage } from './debug-page.ts'
 import { type ErrorPageView, loadErrorPages, pageFor } from './error-pages.ts'
-import { type Discovery, type DiscoveryOptions, defaultDiscovery, discover, discoverModules } from './discovery.ts'
+import {
+    type Discovery,
+    type DiscoveryManifest,
+    type DiscoveryOptions,
+    defaultDiscovery,
+    discover,
+    discoverModules,
+    isDiscoveryManifest,
+    manifestFile,
+    manifestVersion,
+} from './discovery.ts'
+import { stopMessage } from './cluster.ts'
 import { Exceptions } from './exceptions.ts'
 import {
     type AboutValues,
     aboutReservedKeys,
     isProvider,
+    type OptimizeTask,
     type Provider,
     type Registrar,
     type Services,
@@ -130,7 +144,7 @@ interface Setup {
 }
 
 /** Commands that must work on a fresh clone, before the environment is complete. */
-const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test']
+const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test', 'optimize', 'optimize:clear']
 
 /** The framework's version, read from its own package.json. */
 export function frameworkVersion(): string {
@@ -219,6 +233,9 @@ export class Application implements ScopeApplication, Services {
     #discovered: Discovery[] = []
     #configFiles: string[] = []
     readonly #about: { section: string; values: AboutValues | (() => AboutValues | Promise<AboutValues>) }[] = []
+    readonly #optimizes: OptimizeTask[] = []
+    #registeringProvider: string | null = null
+    #manifest: DiscoveryManifest | null = null
     readonly #reported = new WeakSet<object>()
     readonly #logChannels = new Map<string, LogChannelFactory>()
     readonly #sessionDrivers = new Map<string, SessionStoreFactory>()
@@ -357,6 +374,25 @@ export class Application implements ScopeApplication, Services {
     /** The sections providers added to `mimar about`, in the order they were added. */
     get aboutSections(): readonly { section: string; values: AboutValues | (() => AboutValues | Promise<AboutValues>) }[] {
         return this.#about
+    }
+
+    /** The folders discovery imports at boot, which `mimar optimize` writes into the manifest. Migrations are not imported. */
+    get discoveryFolders(): string[] {
+        const folders: string[] = []
+        for (const [key, folder] of Object.entries(this.#setup.discovery)) {
+            if (key !== 'migrations' && typeof folder === 'string' && !folders.includes(folder)) folders.push(folder)
+        }
+        return folders
+    }
+
+    /** True when this boot read the files discovery imports from the manifest `mimar optimize` wrote. */
+    get optimized(): boolean {
+        return this.#manifest !== null
+    }
+
+    /** The commands providers added to `mimar optimize` and `mimar optimize:clear` with `app.optimizes()`. */
+    get optimizeTasks(): readonly OptimizeTask[] {
+        return this.#optimizes
     }
 
     /** The seeders found at boot (database/seeders/), in the order of their files. */
@@ -499,6 +535,28 @@ export class Application implements ScopeApplication, Services {
         const built = frameworkConfig(env)
         for (const item of built.problems) problem('E_ENV', item.message)
         const draft = built.config
+        // The manifest `mimar optimize` wrote: in production, discovery imports the files it lists instead of walking
+        // the folders. The query names its content, so a manifest written again in this process is imported again.
+        this.#manifest = null
+        const manifestPath = this.path(manifestFile)
+        if (draft.app.environment === 'production' && existsSync(manifestPath)) {
+            try {
+                const version = createHash('sha1').update(readFileSync(manifestPath)).digest('hex').slice(0, 12)
+                const loaded = ((await import(`${pathToFileURL(manifestPath).href}?${version}`)) as { default?: unknown }).default
+                if (isDiscoveryManifest(loaded) && loaded.version === manifestVersion) this.#manifest = loaded
+                else {
+                    problem(
+                        'E_INVALID_MANIFEST',
+                        `${manifestFile} was written by another version of Mimar. Run \`mimar optimize\` again, or \`mimar optimize:clear\` to remove it.`,
+                    )
+                }
+            } catch (error) {
+                problem(
+                    'E_INVALID_MANIFEST',
+                    `${manifestFile} could not be loaded: ${(error as Error).message}. Run \`mimar optimize\` again, or \`mimar optimize:clear\` to remove it.`,
+                )
+            }
+        }
         const sections = new Map<ConfigSection<unknown>, unknown>()
         const add = (section: ConfigSection<unknown>) => {
             if (!isConfigSection(section)) {
@@ -851,6 +909,7 @@ export class Application implements ScopeApplication, Services {
             names.set(provider.name, (names.get(provider.name) ?? 0) + 1)
             if (!provider.register) continue
             container.provider = provider.name
+            this.#registeringProvider = provider.name
             try {
                 const result = provider.register(registrar) as unknown
                 if (result instanceof Promise) {
@@ -865,6 +924,7 @@ export class Application implements ScopeApplication, Services {
             }
         }
         container.provider = null
+        this.#registeringProvider = null
         try {
             this.#overrides.register?.(registrar)
         } catch (error) {
@@ -937,7 +997,7 @@ export class Application implements ScopeApplication, Services {
         if (this.#setup.discovery.mail !== false) {
             const folder = this.#setup.discovery.mail
             try {
-                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                for (const { file, exports } of await discoverModules(this.basePath, folder, this.#manifest)) {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isMail(value)) continue
                         addMail(value, `${file} ${name}`, name, file)
@@ -972,7 +1032,7 @@ export class Application implements ScopeApplication, Services {
         if (this.#setup.discovery.notifications !== false) {
             const folder = this.#setup.discovery.notifications
             try {
-                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                for (const { file, exports } of await discoverModules(this.basePath, folder, this.#manifest)) {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isNotification(value)) continue
                         addNotification(value, `${file} ${name}`, name, file)
@@ -998,7 +1058,7 @@ export class Application implements ScopeApplication, Services {
         if (this.#setup.discovery.features !== false) {
             const folder = this.#setup.discovery.features
             try {
-                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                for (const { file, exports } of await discoverModules(this.basePath, folder, this.#manifest)) {
                     for (const [name, value] of Object.entries(exports)) {
                         if (!isFeature(value)) continue
                         addFeature(value, `${file} ${name}`)
@@ -1020,7 +1080,7 @@ export class Application implements ScopeApplication, Services {
         if (this.#setup.discovery.models !== false) {
             const folder = this.#setup.discovery.models
             try {
-                for (const { file, exports } of await discoverModules(this.basePath, folder)) {
+                for (const { file, exports } of await discoverModules(this.basePath, folder, this.#manifest)) {
                     const found = Object.values(exports).filter(isModel)
                     if (found.length === 0) {
                         problem(
@@ -1459,6 +1519,23 @@ export class Application implements ScopeApplication, Services {
                 }
                 this.#about.push({ section, values })
             },
+            optimizes: (commands) => {
+                const { optimize, clear, key } = commands ?? {}
+                if (
+                    (optimize === undefined && clear === undefined) ||
+                    (key !== undefined && (typeof key !== 'string' || key.trim() === ''))
+                ) {
+                    throw new MimarError(
+                        'E_INVALID_OPTIMIZE',
+                        "app.optimizes() needs a command to run on optimize, on optimize:clear, or both: app.optimizes({ optimize: 'icons:cache', clear: 'icons:clear' }).",
+                    )
+                }
+                const name = key ?? this.#registeringProvider ?? 'application'
+                const task: OptimizeTask = { key: name, optimize: optimize ?? null, clear: clear ?? null }
+                const index = this.#optimizes.findIndex((existing) => existing.key === name)
+                if (index === -1) this.#optimizes.push(task)
+                else this.#optimizes[index] = task
+            },
             tracing: () => {
                 const tracing: TracingRegistrar = {
                     processor: (processor) => {
@@ -1597,7 +1674,7 @@ export class Application implements ScopeApplication, Services {
     }
 
     async #discover(folder: string) {
-        return discover(this.basePath, folder)
+        return discover(this.basePath, folder, this.#manifest)
     }
 
     /** The HTTP kernel, built on first use. */
@@ -1790,19 +1867,27 @@ export class Application implements ScopeApplication, Services {
         process.once('SIGTERM', onSignal)
         // `mimar dev` stops the processes it starts by closing their IPC channel, the same way on every platform, and a
         // process whose `mimar dev` has gone sees the channel close too.
-        const supervised = processEnvironment().MIMAR_DEV === '1' && process.channel !== undefined
+        const supervised = processEnvironment().MIMAR_DEV === '1' && process.channel !== undefined && !cluster.isWorker
         if (supervised) {
             process.channel?.unref()
             if (process.connected) process.once('disconnect', onSignal)
             else onSignal()
         }
+        // A worker of `serve --workers` stops when its primary asks, by message, which works on every platform.
+        const onMessage = (message: unknown) => {
+            if (message === stopMessage) onSignal()
+        }
+        if (cluster.isWorker) process.on('message', onMessage)
         try {
             process.exitCode = await target.console.run(commandLine, { environment: target.environment, signal: stop.signal })
         } finally {
             process.off('SIGINT', onSignal)
             process.off('SIGTERM', onSignal)
             process.off('disconnect', onSignal)
+            process.off('message', onMessage)
             await target.close()
+            // the cluster's channel would keep the worker running
+            if (cluster.isWorker) cluster.worker?.disconnect()
         }
     }
 

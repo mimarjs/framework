@@ -174,6 +174,8 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly except: import("../console/command.ts").Flag<string | undefined>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly json: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly hours: import("../console/command.ts").Flag<number>;
@@ -186,6 +188,7 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly host: import("../console/command.ts").Flag<string | undefined>;
     readonly port: import("../console/command.ts").Flag<number | undefined>;
+    readonly workers: import("../console/command.ts").Flag<string | undefined>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly json: import("../console/command.ts").Flag<boolean>;
     readonly middleware: import("../console/command.ts").Flag<boolean>;

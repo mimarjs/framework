@@ -9,7 +9,7 @@ import { currentApplication } from '../scope/index.ts'
 import { camel } from '../str/index.ts'
 import { Tracer } from '../tracing/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
-import type { Discovery } from './discovery.ts'
+import { type Discovery, manifestFile } from './discovery.ts'
 import { aboutReservedKeys } from './provider.ts'
 
 type Value = string | number | boolean | null | readonly string[]
@@ -49,6 +49,15 @@ function typescriptVersion(basePath: string): string | null {
     }
 }
 
+/**
+ * Whether boot read the files of discovery from the manifest `mimar optimize` wrote: cached, not cached, or cached but
+ * not read, because only a production boot reads it.
+ */
+function discoveryCache(application: Application): string {
+    if (application.optimized) return 'cached'
+    return existsSync(application.path(manifestFile)) ? 'cached, read only when APP_ENV=production' : 'not cached'
+}
+
 /** The driver of the default database connection, as the database manager reads it from the settings or the URL. */
 function databaseDriver(application: Application): string {
     const settings = application.config.database
@@ -82,6 +91,11 @@ async function collect(application: Application) {
                 ['Locale', 'locale', settings.app.locale],
                 ['Tracing', 'tracing', application.container.has(Tracer)],
             ],
+        },
+        {
+            key: 'cache',
+            title: 'Cache',
+            rows: [['Discovery', 'discovery', discoveryCache(application)]],
         },
         {
             key: 'drivers',

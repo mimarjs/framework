@@ -64,6 +64,7 @@ describe('about', () => {
             const about = JSON.parse(result.output) as Record<string, unknown>
             assert.deepEqual(Object.keys(about), [
                 'environment',
+                'cache',
                 'drivers',
                 'billing',
                 'providers',
@@ -88,6 +89,7 @@ describe('about', () => {
                 tracing: false,
                 region: 'eu-west-1',
             })
+            assert.deepEqual(about.cache, { discovery: 'not cached' })
             assert.deepEqual(about.drivers, {
                 broadcasting: 'log',
                 cache: 'file',
@@ -155,7 +157,9 @@ describe('about', () => {
             assert.doesNotMatch(drivers.output, /Environment|Provider/)
             const unknown = await app.command('about --only=drivers,weather')
             unknown.assertExitCode(1)
-            unknown.assertErrorOutputContains('About has no section "weather". Its sections are: environment, drivers, billing, providers')
+            unknown.assertErrorOutputContains(
+                'About has no section "weather". Its sections are: environment, cache, drivers, billing, providers',
+            )
         })
     })
 

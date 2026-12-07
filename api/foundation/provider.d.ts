@@ -81,6 +81,22 @@ export interface Registrar {
      * function runs when the command does.
      */
     about(section: string, values: AboutValues | (() => AboutValues | Promise<AboutValues>)): void;
+    /**
+     * Runs a command of the package on `mimar optimize` and another on `mimar optimize:clear`:
+     * `app.optimizes({ optimize: 'icons:cache', clear: 'icons:clear' })`. `key` names the task in their output and in
+     * `--except`; it is the provider's name unless given. A later call with the same key replaces the earlier one.
+     */
+    optimizes(commands: {
+        optimize?: string;
+        clear?: string;
+        key?: string;
+    }): void;
+}
+/** A task `mimar optimize` and `mimar optimize:clear` run for a provider: a command for each, or for one of them. */
+export interface OptimizeTask {
+    readonly key: string;
+    readonly optimize: string | null;
+    readonly clear: string | null;
 }
 /** What a section a provider adds to `mimar about` lists: labels and their values. */
 export type AboutValues = Readonly<Record<string, string | number | boolean | null>>;
