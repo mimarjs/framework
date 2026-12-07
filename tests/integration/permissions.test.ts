@@ -70,6 +70,9 @@ function app(): string {
  */
 const uploads = (root: string) => join(root, 'tmp', 'mimar-uploads')
 
+/** Node 26 has no `--allow-env`; later versions do, and without it hide the environment from the application. */
+const environment = process.allowedNodeEnvironmentFlags.has('--allow-env') ? ['--allow-env=*'] : []
+
 /** The flags the deployment guide gives, plus read access to the framework, which this test links from outside the application. */
 function profile(root: string, extra: readonly string[] = []): string[] {
     return [
@@ -80,6 +83,7 @@ function profile(root: string, extra: readonly string[] = []): string[] {
         `--allow-fs-read=${uploads(root)}/*`,
         `--allow-fs-write=${uploads(root)}/*`,
         '--allow-net',
+        ...environment,
         ...extra,
     ]
 }
