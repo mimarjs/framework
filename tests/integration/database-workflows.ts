@@ -1,7 +1,8 @@
 // The `database` workflow store on a real database: the workflow store conformance suite (a unique key, a lease and a
 // token taken once under racing callers among it), the tables `workflow.createTables()` makes, a run started, retried
-// and completed through it, and a sleep and a wait that survive a restart. Run from database.test.ts, so it shares the
-// test database with the other suites one after the other.
+// and completed through it, a sleep and a wait that survive a restart, two advances that race for one run, and a run
+// whose worker stopped, which workflow:recover moves on. Run from database.test.ts, so it shares the test database with
+// the other suites one after the other.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
@@ -29,6 +30,16 @@ const Ordered = defineWorkflow('integration.ordered', async (run, input: { order
     return { charged, at }
 })
 
+const raced = { calls: 0 }
+
+const Raced = defineWorkflow('integration.raced', async (run) => {
+    await run.step('once', async () => {
+        raced.calls += 1
+        await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    return 'done'
+})
+
 const signal = defineToken<{ ok: boolean }>('integration.signal')
 
 const Patient = defineWorkflow('integration.patient', async (run, input: { id: number }) => {
@@ -51,7 +62,7 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
         before(async () => {
             instance = await createTestApp(fixture, {
                 env: { LOG_CHANNEL: 'null', WORKFLOW_STORE: 'database', QUEUE_CONNECTION: 'sync', ...env },
-                register: (app) => app.add(Ordered, Patient),
+                register: (app) => app.add(Ordered, Patient, Raced),
             })
             await unit(async () => {
                 await drop()
@@ -182,6 +193,32 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
             )
             const next = await unit(() => Ordered.start({ orderId: 42 }, { unique: 'order:42' }))
             assert.equal(next.existing, false)
+        })
+
+        test('two workers that advance one run at once: one takes the lease and runs the step, the other stops', async () => {
+            raced.calls = 0
+            // Delayed, so the sync queue does not advance it at the start.
+            const { id } = await unit(() => Raced.start(undefined, { delay: '1 second' }))
+            const advance = () => unit(() => instance.resolve(WorkflowManager).advance(id, { signal: new AbortController().signal }))
+            await Promise.all([advance(), advance(), advance()])
+            assert.equal(raced.calls, 1)
+            assert.equal((await unit(() => workflow.find(id)))?.status, 'completed')
+        })
+
+        test('a run whose worker stopped is moved on by workflow:recover once its lease runs out', async () => {
+            raced.calls = 0
+            // The runs earlier tests left unfinished are not this test's to recover.
+            await unit(async () => {
+                for (const run of await workflow.list({ limit: 1000 })) await workflow.cancel(run.id)
+            })
+            const { id } = await unit(() => Raced.start(undefined, { delay: '1 second' }))
+            const store = new DatabaseWorkflowStore({ connection })
+            assert.equal((await unit(() => store.claim(id, 1))).kind, 'claimed', 'a worker took the run, and stopped')
+            await new Promise((resolve) => setTimeout(resolve, 10))
+            ;(await instance.command('workflow:recover')).assertSuccessful()
+            const run = await unit(() => workflow.find(id))
+            assert.equal(run?.status, 'completed', 'the sync queue advanced it at once')
+            assert.equal(raced.calls, 1)
         })
     })
 }

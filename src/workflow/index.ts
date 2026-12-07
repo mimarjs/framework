@@ -1,3 +1,4 @@
+export { workflowCommands, workflowPrune, workflowRecover } from './commands.ts'
 export {
     createWorkflowTables,
     DatabaseWorkflowStore,
@@ -22,12 +23,14 @@ export {
     WorkflowInputError,
     WorkflowReplayError,
 } from './errors.ts'
+export { RunCancelled, RunCompleted, RunFailed, runEvents } from './events.ts'
 export {
     type AdvancePayload,
     advanceJob,
     type Resumed,
     type ResumeUrlOptions,
     type RunInfo,
+    type RunSummary,
     resumePath,
     type StepRecord,
     type WorkflowAdvanceEvent,

@@ -5,7 +5,7 @@ import type { DatabaseConnection } from '../db/index.ts';
 import { type JobContext, type QueueManager } from '../queue/index.ts';
 import { type ScopeApplication } from '../scope/index.ts';
 import { type Clock, type DurationInput, type Frozen } from '../support/index.ts';
-import { type EntryKind, type EntryStatus, type RunAttributes, type RunStatus, type WorkflowStore, type WorkflowStoreFactory } from './store.ts';
+import { type EntryKind, type EntryStatus, type RunAttributes, type RunFilter, type RunStatus, type WorkflowStore, type WorkflowStoreFactory } from './store.ts';
 import { type TokenLike } from './token.ts';
 import { type AnyWorkflow, type StartOptions, type Started, WorkflowStarter } from './workflow.ts';
 /** What `mimar:workflow.advance` publishes for each advance. */
@@ -51,24 +51,32 @@ export interface StepRecord {
     readonly startedAt: Temporal.Instant;
     readonly finishedAt: Temporal.Instant | null;
 }
-/** A run, as `workflow.find()` gives it. */
-export interface RunInfo {
+/** A run without its input, output and steps, as `workflow.list()` gives it. */
+export interface RunSummary {
     readonly id: string;
+    /** The workflow's name. */
     readonly name: string;
     readonly status: RunStatus;
-    readonly input: unknown;
-    readonly output: unknown;
+    /** The error the run failed with, or the reason it was cancelled. */
     readonly error: string | null;
     readonly attributes: RunAttributes;
+    /** How many times the run has been started, from 1: each retry adds one. */
     readonly attempt: number;
     /** When the run next has something to do. */
     readonly wakeAt: Temporal.Instant | null;
     readonly startedAt: Temporal.Instant;
     readonly finishedAt: Temporal.Instant | null;
+}
+/** A run, as `workflow.find()` gives it. */
+export interface RunInfo extends RunSummary {
+    readonly input: unknown;
+    readonly output: unknown;
     readonly steps: readonly StepRecord[];
     /** The tokens the run waits for now. */
     readonly waitingFor: readonly string[];
 }
+/** The attempt of the advance job, which decides when a run of a workflow the application does not register fails. */
+type AdvanceJob = Pick<JobContext, 'signal'> & Partial<Pick<JobContext, 'attempt' | 'maxTries'>>;
 export interface WorkflowManagerOptions {
     readonly config: Frozen<WorkflowConfig>;
     readonly app: ScopeApplication;
@@ -110,6 +118,21 @@ export declare class WorkflowManager extends WorkflowStarter {
     cancel(id: string, options?: {
         readonly reason?: string;
     }): Promise<boolean>;
+    /**
+     * Makes a failed run go on from the step that failed, keeping the steps it passed: the failed steps start again with
+     * all their tries, and the run's attempt goes up by one. False when the run does not exist or has not failed.
+     */
+    retry(id: string): Promise<boolean>;
+    /** The runs `filter` selects, newest first: at most 100 unless it sets `limit`. */
+    list(filter?: RunFilter): Promise<RunSummary[]>;
+    /**
+     * Queues an advance of every run that should have moved on and has not: a pending or waiting run whose wake time
+     * has passed, or a running run whose lease ran out (its worker stopped). Gives their ids. A crash between saving a
+     * run and queueing its next advance, or a queue that was cleared, leaves such runs; `workflow:recover` runs this.
+     */
+    recover(): Promise<string[]>;
+    /** Deletes the runs that ended before `before`, with their steps and values; gives how many. */
+    prune(before: Temporal.Instant): Promise<number>;
     /** The unfinished run that waits for the token now, or null. */
     waitingFor(token: TokenLike<unknown>): Promise<RunInfo | null>;
     /**
@@ -119,8 +142,12 @@ export declare class WorkflowManager extends WorkflowStarter {
     resumeUrl(token: TokenLike<unknown>, value: unknown, options?: ResumeUrlOptions): string;
     /** A signed URL that resumes the token with the JSON body POSTed to it: for services that call back. */
     webhookUrl(token: TokenLike<unknown>, options?: ResumeUrlOptions): string;
-    /** Advances a run once: the `workflow:advance` job. `wokeFor` is the time the advance was queued for, or null. */
-    advance(id: string, job: Pick<JobContext, 'signal'>, wokeFor?: Temporal.Instant | null): Promise<void>;
+    /**
+     * Advances a run once: the `workflow:advance` job. `wokeFor` is the time the advance was queued for, or null. A run
+     * of a workflow the application does not register waits while the job has tries left, and fails at its last.
+     */
+    advance(id: string, job: AdvanceJob, wokeFor?: Temporal.Instant | null): Promise<void>;
     /** The run with this id, with its steps, or null. */
     find(id: string): Promise<RunInfo | null>;
 }
+export {};

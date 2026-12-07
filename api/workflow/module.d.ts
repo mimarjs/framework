@@ -1,5 +1,6 @@
 import { type HttpRequest, type HttpResponse } from '../http/index.ts';
-import { type Resumed, type ResumeUrlOptions, type RunInfo } from './manager.ts';
+import { type Resumed, type ResumeUrlOptions, type RunInfo, type RunSummary } from './manager.ts';
+import type { RunFilter } from './store.ts';
 import type { Token, TokenLike } from './token.ts';
 export declare const workflow: Readonly<{
     /**
@@ -32,6 +33,13 @@ export declare const workflow: Readonly<{
     cancel: (id: string, options?: {
         readonly reason?: string;
     }) => Promise<boolean>;
+    /**
+     * Makes a failed run go on from the step that failed, keeping the steps it passed; its next advance is queued. False
+     * when the run does not exist or has not failed.
+     */
+    retry: (id: string) => Promise<boolean>;
+    /** The runs with this status, workflow name and attributes, newest first: at most 100 unless `limit` says more. */
+    list: (filter?: RunFilter) => Promise<RunSummary[]>;
 }>;
 /**
  * GET and POST /_workflow/resume: the route of signed resume and webhook URLs. A resume URL carries its value; a webhook

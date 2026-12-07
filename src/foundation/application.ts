@@ -77,6 +77,7 @@ import {
     isWorkflow,
     resumePath,
     resumeRequest,
+    runEvents,
     WorkflowManager,
     WorkflowStarter,
     type WorkflowStoreFactory,
@@ -1064,6 +1065,11 @@ export class Application implements ScopeApplication, Services {
         // The job every workflow advance goes through; not a discovery, so not listed with them.
         if (this.resolve(QueueManager).register(advanceJob) !== null) {
             problem('E_DUPLICATE_JOB', `Two jobs are named "${advanceJob.name}":\n  mimarjs/workflow\n  ${jobSources.get(advanceJob.name)}`)
+        }
+        // The events runs dispatch when they end, so the application's listeners can listen to them.
+        for (const event of runEvents) {
+            const duplicate = this.resolve(EventManager).registerEvent(event, 'mimarjs/workflow')
+            if (duplicate !== null) problem('E_DUPLICATE_EVENT', duplicate)
         }
         // Workflows: their names are what runs are stored under, so two workflows cannot share one.
         const workflowSources = new Map<string, string>()

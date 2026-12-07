@@ -30,9 +30,12 @@ export declare class StepTimeoutError extends MimarError {
 export declare class InvalidWorkflowError extends MimarError {
     constructor(message: string);
 }
-/** A workflow started or advanced that the application does not register. */
+/**
+ * A workflow started that the application does not register, or a run advanced whose workflow it does not register:
+ * one that was renamed or removed while the run was in flight.
+ */
 export declare class UnregisteredWorkflowError extends MimarError {
-    constructor(name: string);
+    constructor(name: string, run?: string);
 }
 /** A workflow's input that is not plain data. */
 export declare class WorkflowInputError extends MimarError {
