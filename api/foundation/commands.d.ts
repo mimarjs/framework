@@ -1,6 +1,21 @@
 /** Where this copy of the framework keeps its guides. */
 export declare function docsDirectory(): string;
 export declare const builtInCommands: readonly (import("../console/command.ts").CommandDefinition<{
+    readonly id: import("../console/command.ts").Arg<string>;
+}, {
+    readonly json: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
+    readonly ids: import("../console/command.ts").Arg<string>;
+}, {}> | import("../console/command.ts").CommandDefinition<{
+    readonly ids: import("../console/command.ts").Arg<string | undefined>;
+}, {
+    readonly status: import("../console/command.ts").Flag<"cancelled" | "completed" | "failed" | "pending" | "running" | "waiting" | undefined>;
+    readonly name: import("../console/command.ts").Flag<string | undefined>;
+    readonly attribute: import("../console/command.ts").Flag<string | undefined>;
+    readonly limit: import("../console/command.ts").Flag<number>;
+    readonly reason: import("../console/command.ts").Flag<string | undefined>;
+    readonly force: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{
     readonly store: import("../console/command.ts").Arg<string | undefined>;
 }, {}> | import("../console/command.ts").CommandDefinition<{
     readonly key: import("../console/command.ts").Arg<string>;
@@ -85,8 +100,6 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly 'max-time': import("../console/command.ts").Flag<number | undefined>;
     readonly 'stop-when-empty': import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{
-    readonly ids: import("../console/command.ts").Arg<string>;
-}, {}> | import("../console/command.ts").CommandDefinition<{
     readonly id: import("../console/command.ts").Arg<string>;
 }, {}> | import("../console/command.ts").CommandDefinition<{
     readonly queue: import("../console/command.ts").Arg<string | undefined>;
@@ -125,6 +138,14 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
 }, {
     readonly path: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly status: import("../console/command.ts").Flag<"cancelled" | "completed" | "failed" | "pending" | "running" | "waiting" | undefined>;
+    readonly name: import("../console/command.ts").Flag<string | undefined>;
+    readonly attribute: import("../console/command.ts").Flag<string | undefined>;
+    readonly limit: import("../console/command.ts").Flag<number>;
+    readonly json: import("../console/command.ts").Flag<boolean>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
+    readonly hours: import("../console/command.ts").Flag<number>;
+}> | import("../console/command.ts").CommandDefinition<{}, {
     readonly connection: import("../console/command.ts").Flag<string | undefined>;
     readonly json: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
@@ -151,8 +172,6 @@ export declare const builtInCommands: readonly (import("../console/command.ts").
     readonly force: import("../console/command.ts").Flag<boolean>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly json: import("../console/command.ts").Flag<boolean>;
-}> | import("../console/command.ts").CommandDefinition<{}, {
-    readonly hours: import("../console/command.ts").Flag<number>;
 }> | import("../console/command.ts").CommandDefinition<{}, {
     readonly hours: import("../console/command.ts").Flag<number>;
     readonly unfinished: import("../console/command.ts").Flag<number | undefined>;

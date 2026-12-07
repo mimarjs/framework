@@ -1,0 +1,5 @@
+---
+"mimarjs": patch
+---
+
+Workflow runs can be retried, listed, recovered and pruned, and dispatch events when they end. `workflow.retry(id)` makes a failed run go on from the step that failed, keeping the steps it passed. `workflow.list({ status, name, attributes, limit })` gives runs newest first, as `RunSummary` values (`RunInfo` now extends it). `RunCompleted`, `RunFailed` (after the `failed` hook) and `RunCancelled` (with the reason) are dispatched as events, which listeners in `app/listeners/` can listen to. New commands: `workflow:list`, `workflow:show`, `workflow:retry`, `workflow:cancel` (by id, or by `--status`, `--name` and `--attribute` after asking), `workflow:recover`, which queues an advance of runs whose wake time passed or whose worker stopped, and `workflow:prune --hours=24`. `workflowRecover` and `workflowPrune` are exported, so a schedule can run them: `schedule.command(workflowRecover).everyFiveMinutes()`. A run whose workflow the application no longer defines waits while its advance has tries left and fails at the last try, naming the workflow; `workflow:retry` goes on once it is defined again.

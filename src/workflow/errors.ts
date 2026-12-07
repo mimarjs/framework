@@ -51,12 +51,17 @@ export class InvalidWorkflowError extends MimarError {
     }
 }
 
-/** A workflow started or advanced that the application does not register. */
+/**
+ * A workflow started that the application does not register, or a run advanced whose workflow it does not register:
+ * one that was renamed or removed while the run was in flight.
+ */
 export class UnregisteredWorkflowError extends MimarError {
-    constructor(name: string) {
+    constructor(name: string, run?: string) {
         super(
             'E_UNREGISTERED_WORKFLOW',
-            `The workflow "${name}" is not registered. Workflows are found in app/workflows/; one defined elsewhere is added with app.add() in a provider.`,
+            run === undefined
+                ? `The workflow "${name}" is not registered. Workflows are found in app/workflows/; one defined elsewhere is added with app.add() in a provider.`
+                : `The run ${run} is of the workflow "${name}", which this application does not register: was it renamed or removed while the run was in flight? Define it again under that name and retry the run (npx mimar workflow:retry ${run}), or cancel it.`,
         )
     }
 }

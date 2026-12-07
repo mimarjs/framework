@@ -1,13 +1,15 @@
 // `workflow`: the workflow helpers. `workflow.createTables()` makes the `database` store's tables in a migration;
 // `workflow.find(id)` reads a run with its steps; `workflow.resume(token, value)` gives a value to the run that waits
 // for the token, and `workflow.resumeUrl()` / `workflow.webhookUrl()` make signed URLs that do it; `workflow.cancel(id)`
-// cancels a run. Also the handler of the route those URLs point at.
+// cancels a run, `workflow.retry(id)` makes a failed run go on, and `workflow.list()` lists runs. Also the handler of
+// the route those URLs point at.
 import { HttpError } from '../errors/index.ts'
 import { type HttpRequest, type HttpResponse, InvalidSignatureError, json } from '../http/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { decodePlainData } from '../support/index.ts'
 import { createWorkflowTables } from './database.ts'
-import { type Resumed, type ResumeUrlOptions, type RunInfo, WorkflowManager } from './manager.ts'
+import { type Resumed, type ResumeUrlOptions, type RunInfo, type RunSummary, WorkflowManager } from './manager.ts'
+import type { RunFilter } from './store.ts'
 import type { Token, TokenLike } from './token.ts'
 
 function manager(helper: string): WorkflowManager {
@@ -45,6 +47,13 @@ export const workflow = Object.freeze({
      * its tokens. False when the run does not exist or has ended.
      */
     cancel: (id: string, options?: { readonly reason?: string }): Promise<boolean> => manager('workflow.cancel()').cancel(id, options),
+    /**
+     * Makes a failed run go on from the step that failed, keeping the steps it passed; its next advance is queued. False
+     * when the run does not exist or has not failed.
+     */
+    retry: (id: string): Promise<boolean> => manager('workflow.retry()').retry(id),
+    /** The runs with this status, workflow name and attributes, newest first: at most 100 unless `limit` says more. */
+    list: (filter?: RunFilter): Promise<RunSummary[]> => manager('workflow.list()').list(filter),
 })
 
 /**

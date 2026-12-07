@@ -1,7 +1,9 @@
 // The workflow proofs: defineWorkflow takes its input and output types from the handler, start and with take that
 // input (and nothing when it takes none), a step gives what its function returns, a step that returns something that
 // is not plain data (a model, a Date, a Map, an object with methods) is a type error, the run.* values are typed, and a
-// token made by defineToken types what a wait gives and what a resume takes.
+// token made by defineToken types what a wait gives and what a resume takes, and the run events' payloads, workflow.list()
+// and workflow.retry() are typed.
+import { listen } from 'mimarjs/events'
 import { column, Model } from 'mimarjs/model'
 import {
     defineToken,
@@ -9,6 +11,11 @@ import {
     type Inbox,
     type PendingWorkflow,
     type Run,
+    RunCancelled,
+    RunCompleted,
+    RunFailed,
+    type RunStatus,
+    type RunSummary,
     type Started,
     type Workflow,
     type WorkflowInput,
@@ -111,6 +118,20 @@ async function signals(run: Run) {
     await OnboardUser.start({ userId: 1 }, { claim: [surveyAnswered(1), 'users.1.verified'] })
 }
 
+async function operations() {
+    const runs = await workflow.list({ status: 'failed', name: 'users.onboard', attributes: { tenant: 'acme' }, limit: 10 })
+    assertTrue<Equal<typeof runs, RunSummary[]>>()
+    assertTrue<Equal<(typeof runs)[number]['status'], RunStatus>>()
+    // @ts-expect-error a status is one of the run statuses
+    await workflow.list({ status: 'done' })
+    const retried = await workflow.retry('01ARZ3NDEKTSV4RRFFQ69G5FAV')
+    assertTrue<Equal<typeof retried, boolean>>()
+    listen(RunCompleted, (payload) => assertTrue<Equal<typeof payload, { readonly runId: string; readonly workflow: string }>>())
+    listen(RunFailed, ({ error }) => assertType<string>(error))
+    listen(RunCancelled, ({ reason }) => assertTrue<Equal<typeof reason, string | null>>())
+}
+
 void starting
 void steps
 void signals
+void operations

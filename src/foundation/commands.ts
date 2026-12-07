@@ -14,6 +14,7 @@ import { compareModels, describeModel, displayName } from '../model/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { studly } from '../str/index.ts'
 import { now } from '../time/index.ts'
+import { workflowCommands } from '../workflow/index.ts'
 import { type Application, frameworkVersion } from './application.ts'
 import { cacheCommands } from './cache-commands.ts'
 import { featureCommands } from './feature-commands.ts'
@@ -432,6 +433,7 @@ export const builtInCommands = Object.freeze([
     ...queueCommands,
     ...reverbCommands,
     ...scheduleCommands,
+    ...workflowCommands,
     ...generators,
     installApi,
     installReverb,

@@ -1,10 +1,14 @@
 // The workflow manager: the application's workflows, the store their runs are kept in, starting runs, resuming the
-// runs that wait for a token, cancelling runs, and the advance, the queued job (`workflow:advance`) that moves a run on.
+// runs that wait for a token, cancelling, retrying, listing, recovering and pruning runs, and the advance, the queued
+// job (`workflow:advance`) that moves a run on.
 //
 // An advance claims the run's lease, restores the context the run started with, drives the handler against the run's
 // journal, and releases the lease with how the drive ended: waiting (with the next advance queued for its wake time),
 // completed or failed. In `local` and `testing` the handler is then driven once more against the journal, running
 // nothing, and a different sequence of `run.*` calls fails the run: code outside steps that is not deterministic.
+//
+// A run whose workflow the application does not register (a deploy renamed or removed it, or has not reached this
+// worker yet) waits while its advance is tried again, and fails at the advance's last try, naming the workflow.
 import diagnostics from 'node:diagnostics_channel'
 import type { WorkflowConfig } from '../config/index.ts'
 import type { Encrypter } from '../crypt/index.ts'
@@ -42,6 +46,7 @@ import {
     WorkflowInputError,
     WorkflowReplayError,
 } from './errors.ts'
+import { RunCancelled, RunCompleted, RunFailed } from './events.ts'
 import { checkAttributes, type DriveResult, type Driven, drive, entryKey, errorText } from './run.ts'
 import {
     type Entry,
@@ -51,6 +56,7 @@ import {
     type NewRun,
     type Outcome,
     type RunAttributes,
+    type RunFilter,
     type RunRecord,
     type RunStatus,
     type WorkflowStore,
@@ -141,24 +147,34 @@ export interface StepRecord {
     readonly finishedAt: Temporal.Instant | null
 }
 
-/** A run, as `workflow.find()` gives it. */
-export interface RunInfo {
+/** A run without its input, output and steps, as `workflow.list()` gives it. */
+export interface RunSummary {
     readonly id: string
+    /** The workflow's name. */
     readonly name: string
     readonly status: RunStatus
-    readonly input: unknown
-    readonly output: unknown
+    /** The error the run failed with, or the reason it was cancelled. */
     readonly error: string | null
     readonly attributes: RunAttributes
+    /** How many times the run has been started, from 1: each retry adds one. */
     readonly attempt: number
     /** When the run next has something to do. */
     readonly wakeAt: Temporal.Instant | null
     readonly startedAt: Temporal.Instant
     readonly finishedAt: Temporal.Instant | null
+}
+
+/** A run, as `workflow.find()` gives it. */
+export interface RunInfo extends RunSummary {
+    readonly input: unknown
+    readonly output: unknown
     readonly steps: readonly StepRecord[]
     /** The tokens the run waits for now. */
     readonly waitingFor: readonly string[]
 }
+
+/** The attempt of the advance job, which decides when a run of a workflow the application does not register fails. */
+type AdvanceJob = Pick<JobContext, 'signal'> & Partial<Pick<JobContext, 'attempt' | 'maxTries'>>
 
 export interface WorkflowManagerOptions {
     readonly config: Frozen<WorkflowConfig>
@@ -413,7 +429,55 @@ export class WorkflowManager extends WorkflowStarter {
      */
     async cancel(id: string, options: { readonly reason?: string } = {}): Promise<boolean> {
         refuseOutsideStep(`cancelled the run ${id}`)
-        return this.store().cancel(id, options.reason ?? null, this.#options.clock.now())
+        const reason = options.reason ?? null
+        if (reason !== null && typeof reason !== 'string') {
+            throw new InvalidWorkflowError(`workflow.cancel() takes the reason as text: { reason: 'The customer closed their account.' }.`)
+        }
+        const store = this.store()
+        const run = await store.find(id)
+        if (run === null || !(await store.cancel(id, reason, this.#options.clock.now()))) return false
+        await RunCancelled.dispatch({ runId: id, workflow: run.name, reason })
+        return true
+    }
+
+    /**
+     * Makes a failed run go on from the step that failed, keeping the steps it passed: the failed steps start again with
+     * all their tries, and the run's attempt goes up by one. False when the run does not exist or has not failed.
+     */
+    async retry(id: string): Promise<boolean> {
+        refuseOutsideStep(`retried the run ${id}`)
+        const store = this.store()
+        const now = this.#options.clock.now()
+        if (!(await store.retry(id, now))) return false
+        const run = await store.find(id)
+        if (run !== null) await this.#schedule(run, now, now)
+        return true
+    }
+
+    /** The runs `filter` selects, newest first: at most 100 unless it sets `limit`. */
+    async list(filter: RunFilter = {}): Promise<RunSummary[]> {
+        const { limit } = filter
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+            throw new InvalidWorkflowError(`workflow.list() takes a limit of at least 1, not ${limit}.`)
+        }
+        return (await this.store().list(filter)).map((run) => summary(run))
+    }
+
+    /**
+     * Queues an advance of every run that should have moved on and has not: a pending or waiting run whose wake time
+     * has passed, or a running run whose lease ran out (its worker stopped). Gives their ids. A crash between saving a
+     * run and queueing its next advance, or a queue that was cleared, leaves such runs; `workflow:recover` runs this.
+     */
+    async recover(): Promise<string[]> {
+        const now = this.#options.clock.now()
+        const runs = await this.store().overdue(now)
+        for (const run of runs) await this.#schedule(run, now, now)
+        return runs.map((run) => run.id)
+    }
+
+    /** Deletes the runs that ended before `before`, with their steps and values; gives how many. */
+    prune(before: Temporal.Instant): Promise<number> {
+        return this.store().prune(before)
     }
 
     /** The unfinished run that waits for the token now, or null. */
@@ -452,17 +516,29 @@ export class WorkflowManager extends WorkflowStarter {
 
     // ── advancing ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-    /** Advances a run once: the `workflow:advance` job. `wokeFor` is the time the advance was queued for, or null. */
-    async advance(id: string, job: Pick<JobContext, 'signal'>, wokeFor: Temporal.Instant | null = null): Promise<void> {
+    /**
+     * Advances a run once: the `workflow:advance` job. `wokeFor` is the time the advance was queued for, or null. A run
+     * of a workflow the application does not register waits while the job has tries left, and fails at its last.
+     */
+    async advance(id: string, job: AdvanceJob, wokeFor: Temporal.Instant | null = null): Promise<void> {
         const store = this.store()
         const claim = await store.claim(id, leaseMilliseconds)
         if (claim.kind !== 'claimed') return
         const { run, lease, entries } = claim
         const workflow = this.#workflows.get(run.name)
         if (workflow === undefined) {
-            // A deploy that no longer (or not yet) defines it: the job is tried again, and the run waits for it.
-            await store.release(id, lease, { kind: 'waiting', wakeAt: run.wakeAt }, this.#options.clock.now())
-            throw new UnregisteredWorkflowError(run.name)
+            const error = new UnregisteredWorkflowError(run.name, run.id)
+            const now = this.#options.clock.now()
+            if ((job.attempt ?? 1) < (job.maxTries ?? 1)) {
+                // A deploy that has not reached this worker yet: the job is tried again, and the run waits for it.
+                await store.release(id, lease, { kind: 'waiting', wakeAt: run.wakeAt }, now)
+                throw error
+            }
+            const released = await store.release(id, lease, { kind: 'failed', error: error.message }, now)
+            if (released.kind === 'lost') return
+            this.#options.app.report(error, { workflow: run.name, run: run.id })
+            await this.#failed(null, run, this.#restoreContext(run.context), error)
+            return
         }
         const context = this.#restoreContext(run.context)
         const handle = openScope(this.#options.app, 'workflow', { signal: job.signal, ...context })
@@ -472,6 +548,9 @@ export class WorkflowManager extends WorkflowStarter {
             const ended = await this.#advance({ workflow, run, entries, lease, store, signal: job.signal, wokeFor })
             event.outcome = ended.outcome
             if (ended.outcome === 'failed') failure = { error: ended.error }
+            if (ended.outcome === 'completed') {
+                await this.#announce(RunCompleted.name, () => RunCompleted.dispatch({ runId: run.id, workflow: run.name }))
+            }
         }
         try {
             await handle.run(() =>
@@ -588,22 +667,42 @@ export class WorkflowManager extends WorkflowStarter {
         return { outcome: 'waiting', error: null }
     }
 
-    /** Runs the workflow's `failed` hook in a scope of its own. Its error is reported, never thrown. */
+    /**
+     * Runs the workflow's `failed` hook, then dispatches RunFailed, in a scope with the run's context. Their errors are
+     * reported, never thrown. No hook runs when the application does not register the workflow.
+     */
     async #failed(
-        workflow: AnyWorkflow,
+        workflow: AnyWorkflow | null,
         run: RunRecord,
         context: { values: [ContextKey<unknown>, unknown][]; hidden: [ContextKey<unknown>, unknown][] },
         failure: unknown,
     ): Promise<void> {
-        if (workflow.failed === null) return
         const error = failure instanceof Error ? failure : new MimarError('E_WORKFLOW_FAILED', errorText(failure))
         const handle = openScope(this.#options.app, 'workflow', context)
         try {
-            await handle.run(() => workflow.failed!(decodePlainData(run.input), error))
-        } catch (hookError) {
-            this.#options.app.report(hookError, { during: `the failed() hook of the workflow "${workflow.name}"` })
+            await handle.run(async () => {
+                if (workflow?.failed != null) {
+                    try {
+                        await workflow.failed(decodePlainData(run.input), error)
+                    } catch (hookError) {
+                        this.#options.app.report(hookError, { during: `the failed() hook of the workflow "${workflow.name}"` })
+                    }
+                }
+                await this.#announce(RunFailed.name, () =>
+                    RunFailed.dispatch({ runId: run.id, workflow: run.name, error: errorText(error) }),
+                )
+            })
         } finally {
             await handle.finish()
+        }
+    }
+
+    /** Dispatches an event of a run that ended in an advance, which has no caller to throw to: its errors are reported. */
+    async #announce(event: string, dispatch: () => Promise<void>): Promise<void> {
+        try {
+            await dispatch()
+        } catch (error) {
+            this.#options.app.report(error, { during: `the listeners of the event "${event}"` })
         }
     }
 
@@ -617,17 +716,9 @@ export class WorkflowManager extends WorkflowStarter {
         const entries = await store.entries(id)
         const read = (text: string | null) => (text === null ? undefined : decodePlainData(text))
         return Object.freeze({
-            id: run.id,
-            name: run.name,
-            status: run.status,
+            ...summary(run),
             input: read(run.input),
             output: read(run.output),
-            error: run.error,
-            attributes: run.attributes,
-            attempt: run.attempt,
-            wakeAt: run.wakeAt,
-            startedAt: run.createdAt,
-            finishedAt: run.finishedAt,
             steps: entries
                 .filter((entry): entry is Entry & { kind: StepRecord['kind'] } => stepKinds.includes(entry.kind))
                 .map((entry) =>
@@ -656,3 +747,18 @@ export class WorkflowManager extends WorkflowStarter {
 
 /** The journal entries `workflow.find()` lists as steps. */
 const stepKinds: readonly EntryKind[] = ['step', 'sleep', 'wait', 'inbox']
+
+/** A run as `workflow.list()` gives it. */
+function summary(run: RunRecord): RunSummary {
+    return Object.freeze({
+        id: run.id,
+        name: run.name,
+        status: run.status,
+        error: run.error,
+        attributes: run.attributes,
+        attempt: run.attempt,
+        wakeAt: run.wakeAt,
+        startedAt: run.createdAt,
+        finishedAt: run.finishedAt,
+    })
+}
