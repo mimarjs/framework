@@ -319,7 +319,9 @@ export class DatabaseWorkflowStore implements WorkflowStore {
             await this.#writeAttributes(connection, run.id, run.attributes)
             for (const token of run.tokens) {
                 if ((await this.#waits(connection).insertOrIgnore({ token, run_id: run.id, waiting_for: null })) > 0) continue
-                const owner = await this.#waits(connection).where('token', token).lockForUpdate().value<string>('run_id')
+                // A shared lock, as the ignored insert already holds one on the row: two runs that upgraded theirs to an
+                // update lock would each wait for the other.
+                const owner = await this.#waits(connection).where('token', token).sharedLock().value<string>('run_id')
                 throw new TokenTaken(token, owner === null ? null : String(owner))
             }
             return true
@@ -391,10 +393,11 @@ export class DatabaseWorkflowStore implements WorkflowStore {
         await this.#leased(id, lease, async (connection) => {
             let owner = await this.#waits(connection).where('token', token).value<string>('run_id')
             // Twice at most: another run's claim may have ended between the insert that failed and the read. The read is a
-            // locking one, which sees a row another run saved meanwhile; a plain read on MySQL may not.
+            // locking one, which sees a row another run saved meanwhile (a plain read on MySQL may not), and a shared one,
+            // as the ignored insert already holds a shared lock on the row: two runs that upgraded theirs would deadlock.
             for (let tries = 0; owner === null && tries < 2; tries++) {
                 await this.#waits(connection).insertOrIgnore({ token, run_id: id, waiting_for: null })
-                owner = await this.#waits(connection).where('token', token).lockForUpdate().value<string>('run_id')
+                owner = await this.#waits(connection).where('token', token).sharedLock().value<string>('run_id')
             }
             if (owner === null || String(owner) !== id) {
                 waited.result = { kind: 'taken', owner: String(owner) }

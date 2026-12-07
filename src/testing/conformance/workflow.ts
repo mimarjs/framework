@@ -420,6 +420,26 @@ export function testWorkflowStore(
             })
         })
 
+        test('of concurrent runs that wait for one token, one owns it', async () => {
+            await run(async () => {
+                const store = await factory()
+                const workflow = named('wait-race')
+                const token = named('race')
+                const runs = Array.from({ length: 5 }, () => newRun(workflow))
+                const leases: string[] = []
+                for (const one of runs) {
+                    await store.create(one)
+                    leases.push((await claimed(store, one.id)).lease)
+                }
+                const waited = await Promise.all(runs.map((one, index) => store.wait(one.id, leases[index]!, token, 1)))
+                const owner = runs.find((_, index) => waited[index]?.kind === 'waiting')
+                assert.ok(owner, 'one run waits for the token')
+                for (const result of waited) {
+                    if (result.kind !== 'waiting') assert.deepEqual(result, { kind: 'taken', owner: owner.id })
+                }
+            })
+        })
+
         test('a resume keeps its value for the run that owns the token, in order, and with no owner keeps nothing', async () => {
             await run(async () => {
                 const store = await factory()
