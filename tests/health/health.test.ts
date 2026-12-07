@@ -47,7 +47,8 @@ describe('the built-in checks', () => {
             assert.equal(status, 200)
             assert.deepEqual(body, { status: 'up' })
         })
-        await within([check.database()], { DB_DATABASE: '/no/such/folder/database.sqlite' }, async (app) => {
+        // A folder is no database file, on any platform (the driver makes missing folders, so a missing path would work).
+        await within([check.database()], { DB_DATABASE: import.meta.dirname }, async (app) => {
             const { status, body, logs } = await probe(app)
             assert.equal(status, 503)
             assert.deepEqual(body, { status: 'down', failed: ['database'] })
