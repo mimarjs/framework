@@ -59,6 +59,8 @@ describe('outside a step', () => {
         ['bulk jobs', io('dispatched jobs with queue.bulk()'), () => queue.bulk([Ping.with({ n: 1 })])],
         ['an HTTP request', io('sent an HTTP request'), () => http.get('http://127.0.0.1:9/')],
         ['the disk', io('used the disk "local"'), () => storage.put('guarded.txt', 'text')],
+        ['a resume', io('resumed the token "guard.token"'), () => workflow.resume('guard.token', 1)],
+        ['a cancel', io('cancelled the run 01ARZ3NDEKTSV4RRFFQ69G5FAV'), () => workflow.cancel('01ARZ3NDEKTSV4RRFFQ69G5FAV')],
         [
             'another workflow',
             io('started the workflow "users.onboard"'),

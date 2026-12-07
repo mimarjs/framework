@@ -1,15 +1,19 @@
 // The workflow proofs: defineWorkflow takes its input and output types from the handler, start and with take that
 // input (and nothing when it takes none), a step gives what its function returns, a step that returns something that
-// is not plain data (a model, a Date, a Map, an object with methods) is a type error, and the run.* values are typed.
+// is not plain data (a model, a Date, a Map, an object with methods) is a type error, the run.* values are typed, and a
+// token made by defineToken types what a wait gives and what a resume takes.
 import { column, Model } from 'mimarjs/model'
 import {
+    defineToken,
     defineWorkflow,
+    type Inbox,
     type PendingWorkflow,
     type Run,
     type Started,
     type Workflow,
     type WorkflowInput,
     type WorkflowOutput,
+    workflow,
 } from 'mimarjs/workflow'
 import { assertTrue, assertType, type Equal } from '../../src/support/index.ts'
 
@@ -77,5 +81,36 @@ defineWorkflow('hooked', async (_run, input: { orderId: number }) => input.order
     queue: 'workflows',
 })
 
+const surveyAnswered = defineToken<{ score: number }>('survey-answered')
+
+async function signals(run: Run) {
+    const answered = await run.waitFor(surveyAnswered(42))
+    assertTrue<Equal<typeof answered, { score: number }>>()
+    const maybe = await run.waitFor(surveyAnswered(42), { timeout: '3 days' })
+    assertTrue<Equal<typeof maybe, { score: number } | null>>()
+    const untyped = await run.waitFor('orders.42.approval')
+    assertTrue<Equal<typeof untyped, unknown>>()
+    const replies = run.inbox<string>('tickets.7.replies')
+    assertTrue<Equal<typeof replies, Inbox<string>>>()
+    const reply = await replies.next()
+    assertTrue<Equal<typeof reply, string>>()
+    const late = await replies.next({ timeout: '1 day' })
+    assertTrue<Equal<typeof late, string | null>>()
+    await run.sleep('3 days')
+    await run.sleep('1 hour', 'cooling off')
+    await run.sleepUntil(Temporal.Now.instant())
+    // @ts-expect-error a sleep takes a duration
+    await run.sleep('soon')
+    await workflow.resume(surveyAnswered(42), { score: 9 })
+    // @ts-expect-error the value is the token's type
+    await workflow.resume(surveyAnswered(42), { score: 'nine' })
+    await workflow.resume('orders.42.approval', { anything: true })
+    workflow.resumeUrl(surveyAnswered(42), { score: 9 }, { expires: '7 days' })
+    // @ts-expect-error a resume URL's value is the token's type too
+    workflow.resumeUrl(surveyAnswered(42), 9)
+    await OnboardUser.start({ userId: 1 }, { claim: [surveyAnswered(1), 'users.1.verified'] })
+}
+
 void starting
 void steps
+void signals

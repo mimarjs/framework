@@ -1,15 +1,19 @@
-// The `database` workflow store on a real database: the workflow store conformance suite (a unique key and a lease
-// taken once under racing callers among it), the tables `workflow.createTables()` makes, and a run started, retried and
-// completed through it. Run from database.test.ts, so it shares the test database with the other suites one after the
-// other.
+// The `database` workflow store on a real database: the workflow store conformance suite (a unique key, a lease and a
+// token taken once under racing callers among it), the tables `workflow.createTables()` makes, a run started, retried
+// and completed through it, and a sleep and a wait that survive a restart. Run from database.test.ts, so it shares the
+// test database with the other suites one after the other.
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { DatabaseManager } from 'mimarjs/db'
 import { schema } from 'mimarjs/schema'
 import { createTestApp, type TestApplication } from 'mimarjs/testing'
 import { testWorkflowStore } from 'mimarjs/testing/conformance'
-import { DatabaseWorkflowStore, defineWorkflow, WorkflowManager, workflow } from 'mimarjs/workflow'
-import { app as fixture } from '../fixtures/app/bootstrap.ts'
+import { DatabaseWorkflowStore, defineToken, defineWorkflow, WorkflowManager, workflow } from 'mimarjs/workflow'
+import { app as fixture, setup } from '../fixtures/app/bootstrap.ts'
 
 const state = { calls: 0 }
 
@@ -25,6 +29,13 @@ const Ordered = defineWorkflow('integration.ordered', async (run, input: { order
     return { charged, at }
 })
 
+const signal = defineToken<{ ok: boolean }>('integration.signal')
+
+const Patient = defineWorkflow('integration.patient', async (run, input: { id: number }) => {
+    await run.sleep('1 hour')
+    return run.waitFor(signal(input.id), { timeout: '1 day' })
+})
+
 /** The suite on the database `env` points at (DATABASE_URL, or the DB_ variables). */
 export function testDatabaseWorkflows(name: string, env: Record<string, string>): void {
     describe(`database workflows: ${name}`, () => {
@@ -32,13 +43,15 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
         const connection = () => instance.resolve(DatabaseManager).connection()
         const unit = <T>(work: () => Promise<T>) => instance.app.scope(work)
         const drop = async () => {
-            for (const table of ['workflow_attributes', 'workflow_steps', 'workflow_runs']) await schema.dropIfExists(table)
+            for (const table of ['workflow_resumes', 'workflow_waits', 'workflow_attributes', 'workflow_steps', 'workflow_runs']) {
+                await schema.dropIfExists(table)
+            }
         }
 
         before(async () => {
             instance = await createTestApp(fixture, {
                 env: { LOG_CHANNEL: 'null', WORKFLOW_STORE: 'database', QUEUE_CONNECTION: 'sync', ...env },
-                register: (app) => app.add(Ordered),
+                register: (app) => app.add(Ordered, Patient),
             })
             await unit(async () => {
                 await drop()
@@ -52,7 +65,7 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
 
         testWorkflowStore(`database (${name})`, () => new DatabaseWorkflowStore({ connection }), { scope: unit })
 
-        test('workflow.createTables() makes the runs, steps and attributes tables with their keys', async () => {
+        test('workflow.createTables() makes the runs, steps, attributes, waits and resumes tables with their keys', async () => {
             await unit(async () => {
                 assert.deepEqual((await schema.columns('workflow_runs')).map((column) => column.name).sort(), [
                     'attempt',
@@ -78,7 +91,67 @@ export function testDatabaseWorkflows(name: string, env: Record<string, string>)
                 assert.equal(await schema.hasIndex('workflow_steps', ['run_id', 'kind', 'name'], 'unique'), true)
                 assert.equal(await schema.hasIndex('workflow_attributes', ['run_id', 'key'], 'unique'), true)
                 assert.equal(await schema.hasIndex('workflow_attributes', ['key', 'value']), true)
+                assert.deepEqual((await schema.columns('workflow_waits')).map((column) => column.name).sort(), [
+                    'id',
+                    'run_id',
+                    'token',
+                    'waiting_for',
+                ])
+                assert.equal(await schema.hasIndex('workflow_waits', ['token'], 'unique'), true)
+                assert.deepEqual((await schema.columns('workflow_resumes')).map((column) => column.name).sort(), [
+                    'created_at',
+                    'id',
+                    'number',
+                    'run_id',
+                    'token',
+                    'value',
+                ])
+                assert.equal(await schema.hasIndex('workflow_resumes', ['run_id', 'token', 'number'], 'unique'), true)
             })
+        })
+
+        test('a sleep and a wait survive a restart: a second application on the same database goes on with them', async () => {
+            // SQLite in memory lives with its connection, so the restart shares a file there.
+            const file = env.DB_DATABASE === ':memory:' ? join(tmpdir(), `mimar-workflows-${randomUUID()}.sqlite`) : null
+            const open = () =>
+                createTestApp(setup.create(), {
+                    env: {
+                        LOG_CHANNEL: 'null',
+                        WORKFLOW_STORE: 'database',
+                        QUEUE_CONNECTION: 'sync',
+                        ...env,
+                        ...(file === null ? {} : { DB_DATABASE: file }),
+                    },
+                    register: (app) => app.add(Patient),
+                })
+            try {
+                const first = await open()
+                if (file !== null) await first.app.scope(() => workflow.createTables())
+                const { id } = await first.app.scope(() => Patient.start({ id: 7 }, { claim: [signal(7)] }))
+                assert.equal(await first.app.scope(() => workflow.resume(signal(7), { ok: true })), 'buffered')
+                await first.app.close()
+
+                const second = await open()
+                try {
+                    second.travelTo((await second.app.scope(() => workflow.find(id)))!.wakeAt!)
+                    await second.app.scope(() => second.resolve(WorkflowManager).advance(id, { signal: new AbortController().signal }))
+                    const run = await second.app.scope(() => workflow.find(id))
+                    assert.equal(run?.status, 'completed')
+                    assert.deepEqual(run?.output, { ok: true })
+                    assert.deepEqual(
+                        run?.steps.map((step) => [step.kind, step.name, step.status]),
+                        [
+                            ['sleep', '1', 'completed'],
+                            ['wait', 'integration.signal.7', 'completed'],
+                        ],
+                    )
+                    assert.equal(await second.app.scope(() => workflow.resume(signal(7), { ok: false })), 'not-found')
+                } finally {
+                    await second.app.close()
+                }
+            } finally {
+                if (file !== null) await rm(file, { force: true })
+            }
         })
 
         test('a run is started, waits after a failed attempt, and completes on a later advance', async () => {

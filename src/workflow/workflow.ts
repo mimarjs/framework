@@ -6,6 +6,7 @@ import type { DurationInput } from '../support/index.ts'
 import { InvalidWorkflowError } from './errors.ts'
 import type { Run } from './run.ts'
 import type { RunAttributes } from './store.ts'
+import type { TokenLike } from './token.ts'
 
 const workflowBrand = Symbol.for('mimar.workflow')
 
@@ -21,6 +22,11 @@ export interface StartOptions {
     readonly connection?: string
     /** Searchable labels: `{ plan: 'pro', userId: 42 }`. */
     readonly attributes?: RunAttributes
+    /**
+     * Tokens the run owns from its start, so that values resumed before it first waits for them are kept for it. A
+     * token another unfinished run owns fails the start.
+     */
+    readonly claim?: readonly TokenLike<unknown>[]
 }
 
 /** What `start` did. */

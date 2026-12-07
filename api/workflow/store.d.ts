@@ -3,7 +3,7 @@ export type RunStatus = 'pending' | 'running' | 'waiting' | 'completed' | 'faile
 /** The statuses of a run that has ended. */
 export declare const endedStatuses: readonly RunStatus[];
 /** What a journal entry records: a step, or a value the run read once and replays, such as `run.now()`. */
-export type EntryKind = 'step' | 'sleep' | 'wait' | 'now' | 'random' | 'uuid' | 'child';
+export type EntryKind = 'step' | 'sleep' | 'wait' | 'inbox' | 'now' | 'random' | 'uuid' | 'child';
 /** A step that is still being tried, that returned, or that failed for good. */
 export type EntryStatus = 'pending' | 'completed' | 'failed';
 /** A run's searchable labels. */
@@ -27,13 +27,22 @@ export interface NewRun {
     readonly attributes: RunAttributes;
     /** A key no other unfinished run may hold, or null. */
     readonly unique: string | null;
+    /** The tokens the run owns from its start, so that values resumed before it waits for them are kept for it. */
+    readonly tokens: readonly string[];
 }
-/** What `create` did: saved the run, or found an unfinished run holding its unique key (and saved nothing). */
+/**
+ * What `create` did: saved the run; found an unfinished run holding its unique key; or found an unfinished run that
+ * owns one of its tokens. Only `saved` saves anything.
+ */
 export type Created = {
     readonly kind: 'saved';
 } | {
     readonly kind: 'existing';
     readonly id: string;
+} | {
+    readonly kind: 'taken';
+    readonly token: string;
+    readonly owner: string;
 };
 /** A run as a store keeps it, without its journal. */
 export interface RunRecord {
@@ -102,6 +111,49 @@ export type Outcome =
     readonly kind: 'failed';
     readonly error: string;
 };
+/** What `release` did: saved the outcome, with the run's wake time, or found the lease lost and saved nothing. */
+export type Released = {
+    readonly kind: 'released';
+    readonly wakeAt: Temporal.Instant | null;
+} | {
+    readonly kind: 'lost';
+};
+/** What `wait` found. */
+export type Waited = 
+/** The value has arrived, as plain data text. */
+{
+    readonly kind: 'value';
+    readonly value: string;
+}
+/** The run owns the token and waits for the value. */
+ | {
+    readonly kind: 'waiting';
+}
+/** Another unfinished run owns the token. */
+ | {
+    readonly kind: 'taken';
+    readonly owner: string;
+}
+/** The run is not `running` under the lease; nothing changed. */
+ | {
+    readonly kind: 'lost';
+};
+/** What `resume` did with a value. */
+export type Delivery = 
+/** No unfinished run owns the token: the value was not kept. */
+{
+    readonly kind: 'not-found';
+}
+/** The run that owns the token keeps the value for a later read. */
+ | {
+    readonly kind: 'queued';
+    readonly run: string;
+}
+/** The run that owns the token waits for this value, so it is due to advance. */
+ | {
+    readonly kind: 'due';
+    readonly run: string;
+};
 /** Which runs `list` gives. */
 export interface RunFilter {
     readonly status?: RunStatus;
@@ -114,8 +166,9 @@ export interface RunFilter {
 /** Where workflow runs are kept. */
 export interface WorkflowStore {
     /**
-     * Saves a new run as `pending`. When `unique` is set and an unfinished run holds that key, saves nothing and gives
-     * that run's id. Of two calls with one key, only one saves its run.
+     * Saves a new run as `pending`, owning its tokens. When `unique` is set and an unfinished run holds that key, saves
+     * nothing and gives that run's id; when an unfinished run owns one of the tokens, saves nothing and gives the token
+     * and its owner. Of two calls with one key, or with one token, only one saves its run.
      */
     create(run: NewRun): Promise<Created>;
     /**
@@ -129,23 +182,44 @@ export interface WorkflowStore {
      * `running` under `lease`.
      */
     record(id: string, lease: string, entry: Entry): Promise<boolean>;
+    /**
+     * Claims the token for the run, unless another unfinished run owns it, notes that the run waits for the token's value
+     * numbered `number`, and gives that value if it has arrived. A run that gets its value no longer waits for the token,
+     * but still owns it; a later `wait` for the same token replaces the number it waits for.
+     */
+    wait(id: string, lease: string, token: string, number: number): Promise<Waited>;
+    /**
+     * Notes that the run no longer waits for the token, because its wait timed out; the run still owns it. False when
+     * the run is not `running` under `lease`.
+     */
+    stopWaiting(id: string, lease: string, token: string): Promise<boolean>;
+    /**
+     * Adds a value, as plain data text, to the end of the list the token's owner keeps for it. `due` when the owner
+     * waits for this value: a run that is `waiting` is then due at `now`. Of two calls for one token, each value gets a
+     * number of its own.
+     */
+    resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery>;
+    /** The id of the unfinished run that owns the token and waits for a value of it now, or null. */
+    waiting(token: string): Promise<string | null>;
     /** Replaces the run's attributes. False, and nothing saved, when the run is not `running` under `lease`. */
     setAttributes(id: string, lease: string, attributes: RunAttributes): Promise<boolean>;
     /** Extends the lease to `lease` milliseconds from now. False when the run is not `running` under `lease`. */
     renew(id: string, lease: string, duration: number): Promise<boolean>;
     /**
-     * Saves how an advance ended, at `now`, and gives up the lease. A run that ends gives up its unique key. False, and
-     * nothing saved, when the run is not `running` under `lease`.
+     * Saves how an advance ended, at `now`, and gives up the lease. A run that waits while a value it waits for has
+     * arrived (a resume came during the advance) is due at `now`; the wake time saved is given back. A run that ends
+     * gives up its unique key and its tokens; one that completes loses its values, one that fails keeps them for a
+     * retry. Lost, and nothing saved, when the run is not `running` under `lease`.
      */
-    release(id: string, lease: string, outcome: Outcome, now: Temporal.Instant): Promise<boolean>;
+    release(id: string, lease: string, outcome: Outcome, now: Temporal.Instant): Promise<Released>;
     find(id: string): Promise<RunRecord | null>;
     /** The run's journal, in the order the run first reached each entry. */
     entries(id: string): Promise<readonly Entry[]>;
     /** The runs `filter` selects, newest first. */
     list(filter?: RunFilter): Promise<readonly RunRecord[]>;
     /**
-     * Marks an unfinished run `cancelled` at `now` with the reason, ends its lease and gives up its unique key. False when
-     * the run does not exist or has ended.
+     * Marks an unfinished run `cancelled` at `now` with the reason, ends its lease, and gives up its unique key, its
+     * tokens and its values. False when the run does not exist or has ended.
      */
     cancel(id: string, reason: string | null, now: Temporal.Instant): Promise<boolean>;
     /**
@@ -158,7 +232,7 @@ export interface WorkflowStore {
      * running runs whose lease has run out.
      */
     overdue(now: Temporal.Instant): Promise<readonly RunRecord[]>;
-    /** Deletes the runs that ended before `before`, with their journals; gives how many. */
+    /** Deletes the runs that ended before `before`, with their journals and values; gives how many. */
     prune(before: Temporal.Instant): Promise<number>;
 }
 /** Builds a workflow store: `app.workflow().extend('dynamo', (context) => new DynamoWorkflowStore(…))`. */
@@ -175,9 +249,13 @@ export declare class MemoryWorkflowStore implements WorkflowStore {
     create(run: NewRun): Promise<Created>;
     claim(id: string, lease: number): Promise<Claim>;
     record(id: string, lease: string, entry: Entry): Promise<boolean>;
+    wait(id: string, lease: string, token: string, number: number): Promise<Waited>;
+    stopWaiting(id: string, lease: string, token: string): Promise<boolean>;
+    resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery>;
+    waiting(token: string): Promise<string | null>;
     setAttributes(id: string, lease: string, attributes: RunAttributes): Promise<boolean>;
     renew(id: string, lease: string, duration: number): Promise<boolean>;
-    release(id: string, lease: string, outcome: Outcome, now: Temporal.Instant): Promise<boolean>;
+    release(id: string, lease: string, outcome: Outcome, now: Temporal.Instant): Promise<Released>;
     find(id: string): Promise<RunRecord | null>;
     entries(id: string): Promise<readonly Entry[]>;
     list(filter?: RunFilter): Promise<readonly RunRecord[]>;

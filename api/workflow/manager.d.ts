@@ -4,8 +4,9 @@ import type { Encrypter } from '../crypt/index.ts';
 import type { DatabaseConnection } from '../db/index.ts';
 import { type JobContext, type QueueManager } from '../queue/index.ts';
 import { type ScopeApplication } from '../scope/index.ts';
-import { type Clock, type Frozen } from '../support/index.ts';
-import { type EntryStatus, type RunAttributes, type RunStatus, type WorkflowStore, type WorkflowStoreFactory } from './store.ts';
+import { type Clock, type DurationInput, type Frozen } from '../support/index.ts';
+import { type EntryKind, type EntryStatus, type RunAttributes, type RunStatus, type WorkflowStore, type WorkflowStoreFactory } from './store.ts';
+import { type TokenLike } from './token.ts';
 import { type AnyWorkflow, type StartOptions, type Started, WorkflowStarter } from './workflow.ts';
 /** What `mimar:workflow.advance` publishes for each advance. */
 export interface WorkflowAdvanceEvent {
@@ -23,14 +24,29 @@ export interface AdvancePayload {
 }
 /** The job that advances a run once. Queued by `start`, and by each advance for the run's next wake time. */
 export declare const advanceJob: import("../queue/job.ts").JobDefinition<AdvancePayload>;
-/** A step of a run, as `workflow.find()` gives it. */
+/** The path of the framework's route that signed resume and webhook URLs point at. */
+export declare const resumePath = "/_workflow/resume";
+/**
+ * What `workflow.resume()` did: gave the value to the run that waits for it (and queued its advance), kept it for the
+ * run that owns the token to read later, found no unfinished run that owns the token (and kept nothing), or waits for
+ * the current database transaction to commit.
+ */
+export type Resumed = 'delivered' | 'buffered' | 'not-found' | 'pending';
+/** When a signed resume or webhook URL stops working: a duration from now, or a time. */
+export interface ResumeUrlOptions {
+    readonly expires?: DurationInput | Temporal.Instant;
+}
+/** A step, sleep or wait of a run, as `workflow.find()` gives it. */
 export interface StepRecord {
+    /** `step`, `sleep`, `wait` (a `run.waitFor()`) or `inbox` (one read of an inbox). */
+    readonly kind: Extract<EntryKind, 'step' | 'sleep' | 'wait' | 'inbox'>;
+    /** The step's or sleep's name, the wait's token, or the inbox's token and the read's number: `votes.7 #2`. */
     readonly name: string;
     readonly status: EntryStatus;
     readonly tries: number;
     readonly output: unknown;
     readonly error: string | null;
-    /** When a step that failed is tried again. */
+    /** When a step that failed is tried again, a sleep ends, or a wait times out. */
     readonly wakeAt: Temporal.Instant | null;
     readonly startedAt: Temporal.Instant;
     readonly finishedAt: Temporal.Instant | null;
@@ -50,6 +66,8 @@ export interface RunInfo {
     readonly startedAt: Temporal.Instant;
     readonly finishedAt: Temporal.Instant | null;
     readonly steps: readonly StepRecord[];
+    /** The tokens the run waits for now. */
+    readonly waitingFor: readonly string[];
 }
 export interface WorkflowManagerOptions {
     readonly config: Frozen<WorkflowConfig>;
@@ -80,6 +98,27 @@ export declare class WorkflowManager extends WorkflowStarter {
     /** Every registered workflow. */
     workflows(): AnyWorkflow[];
     start(workflow: AnyWorkflow, input: unknown, options: StartOptions): Promise<Started>;
+    /**
+     * Gives `value` to the run that owns the token. Inside a database transaction, the resume happens when it commits,
+     * and never if it rolls back.
+     */
+    resume(token: TokenLike<unknown>, value: unknown): Promise<Resumed>;
+    /**
+     * Cancels an unfinished run: no further step starts, and a step that is running finishes without its result being
+     * kept. The run gives up its unique key and its tokens. False when the run does not exist or has ended.
+     */
+    cancel(id: string, options?: {
+        readonly reason?: string;
+    }): Promise<boolean>;
+    /** The unfinished run that waits for the token now, or null. */
+    waitingFor(token: TokenLike<unknown>): Promise<RunInfo | null>;
+    /**
+     * A signed URL that resumes the token with `value` when it is requested (GET or POST): for links in emails. The
+     * route answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or expired.
+     */
+    resumeUrl(token: TokenLike<unknown>, value: unknown, options?: ResumeUrlOptions): string;
+    /** A signed URL that resumes the token with the JSON body POSTed to it: for services that call back. */
+    webhookUrl(token: TokenLike<unknown>, options?: ResumeUrlOptions): string;
     /** Advances a run once: the `workflow:advance` job. `wokeFor` is the time the advance was queued for, or null. */
     advance(id: string, job: Pick<JobContext, 'signal'>, wokeFor?: Temporal.Instant | null): Promise<void>;
     /** The run with this id, with its steps, or null. */

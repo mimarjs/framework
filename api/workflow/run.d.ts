@@ -1,8 +1,9 @@
 import diagnostics from 'node:diagnostics_channel';
 import { type Scope } from '../scope/index.ts';
 import { type Clock, type DurationInput } from '../support/index.ts';
-import { WorkflowReplayError } from './errors.ts';
+import { TokenTakenError, WorkflowReplayError } from './errors.ts';
 import type { Entry, EntryKind, RunAttributes, RunRecord, WorkflowStore } from './store.ts';
+import { type TokenLike } from './token.ts';
 import type { AnyWorkflow } from './workflow.ts';
 type TemporalValue = Temporal.Instant | Temporal.ZonedDateTime | Temporal.PlainDate | Temporal.PlainTime | Temporal.PlainDateTime | Temporal.PlainYearMonth | Temporal.PlainMonthDay | Temporal.Duration;
 /**
@@ -39,6 +40,21 @@ export interface StepOptions {
     /** How long an attempt may run. Default 60 seconds. */
     readonly timeout?: DurationInput;
 }
+export interface WaitOptions {
+    /** How long to wait: past it, the wait gives null. */
+    readonly timeout?: DurationInput;
+}
+/** A token that takes many values, read in the order they arrived: `run.inbox(token)`. */
+export interface Inbox<T> {
+    /** The token's key. */
+    readonly token: string;
+    /**
+     * Suspends the run until the next value arrives, and gives it; with `timeout`, null when the time passes first. A
+     * value that arrives after a read timed out goes to the next read.
+     */
+    next(): Promise<T>;
+    next(options: WaitOptions): Promise<T | null>;
+}
 /** What a workflow's handler receives: its run. Every `run.*` call is recorded, so a replay gives the same answers. */
 export interface Run {
     readonly id: string;
@@ -53,6 +69,23 @@ export interface Run {
      * remaining tries. When the tries run out, throws StepFailedError, now and on every replay.
      */
     step<T>(name: string, work: ((step: StepInfo) => Promise<T> | T) & StorableCheck<NoInfer<T>>, options?: StepOptions): Promise<T>;
+    /**
+     * Suspends the run for `duration`, on the application's clock. No worker holds the run meanwhile, and the sleep
+     * survives a restart. Unnamed sleeps are numbered in the order the run reaches them; name a sleep that runs beside
+     * other calls, or one you may move: `run.sleep('3 days', 'cooling off')`.
+     */
+    sleep(duration: DurationInput, name?: string): Promise<void>;
+    /** Suspends the run until `time`. A time that has passed goes on at once. */
+    sleepUntil(time: Temporal.Instant | Temporal.ZonedDateTime, name?: string): Promise<void>;
+    /**
+     * Suspends the run until `workflow.resume()` gives the token a value, and gives the value. The wait claims the
+     * token: the run owns it until it ends, and a token another unfinished run owns fails the run. A run waits for each
+     * token once; read several values with `run.inbox()`. With `timeout`, gives null when the time passes first.
+     */
+    waitFor<T = unknown>(token: TokenLike<T>): Promise<T>;
+    waitFor<T = unknown>(token: TokenLike<T>, options: WaitOptions): Promise<T | null>;
+    /** A token that takes many values, such as votes or replies: `const vote = await votes.next({ timeout: '5 days' })`. */
+    inbox<T = unknown>(token: TokenLike<T>): Inbox<T>;
     /** The time, read once and recorded. */
     now(): Promise<Temporal.Instant>;
     /** A random number from 0 up to 1, made once and recorded. */
@@ -86,10 +119,10 @@ export type Driven = {
     readonly kind: 'suspended';
     readonly wakeAt: Temporal.Instant | null;
 }
-/** The workflow broke a rule of replay. */
+/** The workflow broke a rule of replay, or waited for a token another run owns. */
  | {
     readonly kind: 'broken';
-    readonly error: WorkflowReplayError;
+    readonly error: WorkflowReplayError | TokenTakenError;
 }
 /** A write under the lease was refused: the lease ran out, or the run was cancelled. */
  | {
