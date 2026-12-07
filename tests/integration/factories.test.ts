@@ -128,9 +128,18 @@ export default defineSeeder('demo', async () => {
 describe('factories and seeders in an application', () => {
     test('they are found at boot; db:seed runs the database seeder, or the one named, in one transaction', async () => {
         const instance = await boot(skeleton(files))
-        assert.ok(instance.app.discovered.includes('factory User (database/factories/user.ts users)'))
-        assert.ok(instance.app.discovered.includes('factory Post (database/factories/post.ts posts)'))
-        assert.ok(instance.app.discovered.includes('seeder database (database/seeders/database.ts default)'))
+        assert.deepEqual(
+            instance.app.discovered.find((item) => item.kind === 'factory' && item.name === 'User'),
+            { kind: 'factory', name: 'User', source: 'database/factories/user.ts users' },
+        )
+        assert.deepEqual(
+            instance.app.discovered.find((item) => item.kind === 'factory' && item.name === 'Post'),
+            { kind: 'factory', name: 'Post', source: 'database/factories/post.ts posts' },
+        )
+        assert.deepEqual(
+            instance.app.discovered.find((item) => item.kind === 'seeder' && item.name === 'database'),
+            { kind: 'seeder', name: 'database', source: 'database/seeders/database.ts default' },
+        )
         assert.deepEqual(
             instance.app.seeders.map((seeder) => seeder.name),
             ['database', 'demo'],
@@ -251,6 +260,6 @@ export class Event extends Model('events', {
         const root = skeleton({ ...files, 'app/models/event.ts': event })
         const instance = await boot(root)
         ;(await instance.command('make:factory Event')).assertSuccessful()
-        assert.match(readFileSync(join(root, 'database/factories/event.ts'), 'utf8'), /\n    startsOn: fake\.pastDate\(\),\n/)
+        assert.match(readFileSync(join(root, 'database/factories/event.ts'), 'utf8'), /\n {4}startsOn: fake\.pastDate\(\),\n/)
     })
 })

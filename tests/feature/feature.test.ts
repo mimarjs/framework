@@ -434,7 +434,10 @@ describe('scopes, stores and startup', () => {
         const app = fresh({ env: { ...env, APP_KEY: generateKey() } })
         await app.boot()
         try {
-            assert.ok(app.discovered.includes('feature new-dashboard (app/features/new-dashboard.ts newDashboard)'))
+            assert.deepEqual(
+                app.discovered.find((item) => item.kind === 'feature' && item.name === 'new-dashboard'),
+                { kind: 'feature', name: 'new-dashboard', source: 'app/features/new-dashboard.ts newDashboard' },
+            )
             assert.deepEqual(
                 app
                     .resolve(FeatureManager)

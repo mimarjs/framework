@@ -547,8 +547,14 @@ describe('startup', () => {
             .fresh({ env: { ...env, APP_KEY: generateKey() } })
         await app.boot()
         try {
-            assert.ok(app.discovered.includes('notification invoices.paid (app/notifications/invoice-paid.ts InvoicePaid)'))
-            assert.ok(app.discovered.includes('notification OrderShipped (app/notifications/order-shipped.ts OrderShipped)'))
+            assert.deepEqual(
+                app.discovered.find((item) => item.kind === 'notification' && item.name === 'invoices.paid'),
+                { kind: 'notification', name: 'invoices.paid', source: 'app/notifications/invoice-paid.ts InvoicePaid' },
+            )
+            assert.deepEqual(
+                app.discovered.find((item) => item.kind === 'notification' && item.name === 'OrderShipped'),
+                { kind: 'notification', name: 'OrderShipped', source: 'app/notifications/order-shipped.ts OrderShipped' },
+            )
             assert.equal(app.resolve(NotificationManager).typeOf(OrderShipped), 'OrderShipped')
         } finally {
             await app.close()

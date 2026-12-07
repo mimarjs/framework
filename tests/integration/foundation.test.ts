@@ -217,7 +217,7 @@ describe('isolation', () => {
 describe('discovery and commands', () => {
     test('commands in app/console/commands are discovered and run inside the application', async () => {
         const app = await fixture.fresh({ env }).boot()
-        assert.deepEqual(app.discovered, ['command greet (app/console/commands/greet.ts greet)'])
+        assert.deepEqual(app.discovered, [{ kind: 'command', name: 'greet', source: 'app/console/commands/greet.ts greet' }])
         ;(await app.command('greet Ada')).assertSuccessful().assertOutputContains('Hello, Ada!')
         ;(await app.command(['greet'])).assertOutputContains('Hello, world!')
     })
@@ -235,7 +235,10 @@ describe('discovery and commands', () => {
             .fresh({ env })
             .boot()
         ;(await app.command('package:hello')).assertOutputContains('hi from the package')
-        assert.ok(app.discovered.includes('tick package-flush (app.add())'))
+        assert.deepEqual(
+            app.discovered.find((item) => item.kind === 'tick' && item.name === 'package-flush'),
+            { kind: 'tick', name: 'package-flush', source: 'app.add()' },
+        )
     })
 
     test('built-in commands: list, route:list, env, about --json, key:generate --show, eval', async () => {
@@ -247,9 +250,9 @@ describe('discovery and commands', () => {
             ['/items/{id}'],
         )
         ;(await app.command('env')).assertOutputContains('testing')
-        const about = JSON.parse((await app.command('about --json')).output) as { routes: number; environment: { name: string } }
+        const about = JSON.parse((await app.command('about --json')).output) as { routes: number; environment: { environment: string } }
         assert.equal(about.routes, 1)
-        assert.equal(about.environment.name, 'testing')
+        assert.equal(about.environment.environment, 'testing')
         assert.match((await app.command('key:generate --show')).output, /^base64:[A-Za-z0-9+/]{43}=\n$/)
         ;(await app.command(['eval', 'config().app.environment + " " + (1 + 1)'])).assertOutputContains("'testing 2'")
     })

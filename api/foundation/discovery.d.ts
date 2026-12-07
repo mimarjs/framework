@@ -39,5 +39,13 @@ export interface DiscoveredModule {
 }
 /** Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system. */
 export declare function discoverModules(basePath: string, folder: string): Promise<DiscoveredModule[]>;
+/** What discovery found, for `mimar about`: a definition's kind, its name, and where it was found. */
+export interface Discovery {
+    readonly kind: 'command' | 'event' | 'factory' | 'feature' | 'job' | 'listener' | 'mail' | 'model' | 'notification' | 'schedule' | 'seeder' | 'tick' | 'workflow';
+    /** The definition's name; a listener's is its event's, a scheduled task's its description. */
+    readonly name: string;
+    /** The file and export it was found in (`app/jobs/fulfil.ts fulfil`), or `app.add()`. */
+    readonly source: string;
+}
 /** Imports every `.ts` file in `folder` and lists its exports. */
 export declare function discover(basePath: string, folder: string): Promise<Discovered[]>;
