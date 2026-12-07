@@ -144,7 +144,8 @@ interface Setup {
 }
 
 /** Commands that must work on a fresh clone, before the environment is complete. */
-const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test', 'optimize', 'optimize:clear']
+// `types` and `optimize` run in a build, which has no secrets: a container image's build stage has no APP_KEY.
+const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test', 'types', 'optimize', 'optimize:clear']
 
 /** The framework's version, read from its own package.json. */
 export function frameworkVersion(): string {
