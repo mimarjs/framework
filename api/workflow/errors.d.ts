@@ -53,6 +53,14 @@ export declare class WorkflowAttributeError extends MimarError {
 export declare class WorkflowReplayError extends MimarError {
     constructor(code: string, message: string);
 }
+/** A token that another unfinished run owns: a run that waits for it, or a start that claims it. */
+export declare class TokenTakenError extends MimarError {
+    /** The token. */
+    readonly token: string;
+    /** The id of the run that owns it. */
+    readonly owner: string;
+    constructor(workflow: string, did: string, token: string, owner: string);
+}
 /** No store of the name WORKFLOW_STORE gives. */
 export declare class UnknownWorkflowStoreError extends MimarError {
     constructor(name: string, known: readonly string[]);

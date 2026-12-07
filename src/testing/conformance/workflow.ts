@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { describe, test } from 'node:test'
-import type { Entry, NewRun, RunRecord, WorkflowStore } from '../../workflow/index.ts'
+import type { Entry, NewRun, Released, RunRecord, WorkflowStore } from '../../workflow/index.ts'
 
 export interface WorkflowConformanceOptions {
     /** Runs each test's work where the store can reach what it needs, such as inside an application's scope. */
@@ -33,6 +33,7 @@ export function testWorkflowStore(
         wakeAt: start,
         attributes: {},
         unique: null,
+        tokens: [],
         ...changes,
     })
     const entry = (name: string, changes: Partial<Entry> = {}): Entry => ({
@@ -47,6 +48,8 @@ export function testWorkflowStore(
         finishedAt: at(2),
         ...changes,
     })
+    /** What release did: the wake time it saved, as text, or `lost`. */
+    const released = (result: Released) => (result.kind === 'lost' ? 'lost' : (result.wakeAt?.toString() ?? null))
     const claimed = async (store: WorkflowStore, runId: string, lease = 60_000) => {
         const claim = await store.claim(runId, lease)
         assert.equal(claim.kind, 'claimed', `the run ${runId} could be claimed`)
@@ -94,7 +97,7 @@ export function testWorkflowStore(
                 assert.deepEqual(await store.create(first), { kind: 'saved' })
                 assert.deepEqual(await store.create(newRun(workflow, { unique: key })), { kind: 'existing', id: first.id })
                 const { lease } = await claimed(store, first.id)
-                assert.equal(await store.release(first.id, lease, { kind: 'completed', output: 'null' }, at(5)), true)
+                assert.equal(released(await store.release(first.id, lease, { kind: 'completed', output: 'null' }, at(5))), null)
                 const second = newRun(workflow, { unique: key })
                 assert.deepEqual(await store.create(second), { kind: 'saved' })
                 assert.equal(await store.cancel(second.id, null, at(6)), true)
@@ -141,7 +144,7 @@ export function testWorkflowStore(
                 assert.notEqual(second.lease, first.lease)
                 assert.equal(await store.record(saved.id, first.lease, entry('late')), false)
                 assert.equal(await store.renew(saved.id, first.lease, 60_000), false)
-                assert.equal(await store.release(saved.id, first.lease, { kind: 'completed', output: 'null' }, at(5)), false)
+                assert.equal(released(await store.release(saved.id, first.lease, { kind: 'completed', output: 'null' }, at(5))), 'lost')
                 assert.equal(await store.record(saved.id, second.lease, entry('on time')), true)
                 assert.deepEqual(
                     (await store.entries(saved.id)).map((one) => one.name),
@@ -238,26 +241,35 @@ export function testWorkflowStore(
                 const waiting = newRun(workflow)
                 await store.create(waiting)
                 let { lease } = await claimed(store, waiting.id)
-                assert.equal(await store.release(waiting.id, lease, { kind: 'waiting', wakeAt: at(60) }, at(1)), true)
+                assert.equal(
+                    released(await store.release(waiting.id, lease, { kind: 'waiting', wakeAt: at(60) }, at(1))),
+                    at(60).toString(),
+                )
                 let found = (await store.find(waiting.id))!
                 assert.equal(found.status, 'waiting')
                 assert.ok(found.wakeAt?.equals(at(60)))
                 assert.equal(found.finishedAt, null)
                 ;({ lease } = await claimed(store, waiting.id))
-                assert.equal(await store.release(waiting.id, lease, { kind: 'waiting', wakeAt: null }, at(2)), true)
+                assert.equal(released(await store.release(waiting.id, lease, { kind: 'waiting', wakeAt: null }, at(2))), null)
                 assert.equal((await store.find(waiting.id))?.wakeAt, null)
                 ;({ lease } = await claimed(store, waiting.id))
-                assert.equal(await store.release(waiting.id, lease, { kind: 'completed', output: '{"answered":true}' }, at(3)), true)
+                assert.equal(
+                    released(await store.release(waiting.id, lease, { kind: 'completed', output: '{"answered":true}' }, at(3))),
+                    null,
+                )
                 found = (await store.find(waiting.id))!
                 assert.deepEqual([found.status, found.output, found.error, found.wakeAt], ['completed', '{"answered":true}', null, null])
                 assert.ok(found.finishedAt?.equals(at(3)))
                 assert.deepEqual(await store.claim(waiting.id, 60_000), { kind: 'ended' })
-                assert.equal(await store.release(waiting.id, lease, { kind: 'failed', error: 'late' }, at(4)), false)
+                assert.equal(released(await store.release(waiting.id, lease, { kind: 'failed', error: 'late' }, at(4))), 'lost')
 
                 const failing = newRun(workflow)
                 await store.create(failing)
                 ;({ lease } = await claimed(store, failing.id))
-                assert.equal(await store.release(failing.id, lease, { kind: 'failed', error: 'The step "charge" failed.' }, at(5)), true)
+                assert.equal(
+                    released(await store.release(failing.id, lease, { kind: 'failed', error: 'The step "charge" failed.' }, at(5))),
+                    null,
+                )
                 found = (await store.find(failing.id))!
                 assert.deepEqual([found.status, found.output, found.error], ['failed', null, 'The step "charge" failed.'])
                 assert.ok(found.finishedAt?.equals(at(5)))
@@ -301,7 +313,7 @@ export function testWorkflowStore(
                 assert.deepEqual([found.status, found.error, found.wakeAt], ['cancelled', 'The order was withdrawn.', null])
                 assert.ok(found.finishedAt?.equals(at(7)))
                 assert.equal(await store.record(saved.id, lease, entry('late')), false)
-                assert.equal(await store.release(saved.id, lease, { kind: 'completed', output: 'null' }, at(8)), false)
+                assert.equal(released(await store.release(saved.id, lease, { kind: 'completed', output: 'null' }, at(8))), 'lost')
                 assert.equal(await store.cancel(saved.id, null, at(9)), false)
                 assert.equal(await store.cancel(id(), null, at(9)), false)
             })
@@ -371,6 +383,197 @@ export function testWorkflowStore(
                 assert.deepEqual(await store.entries(old.id), [])
                 assert.ok(await store.find(recent.id))
                 assert.ok(await store.find(unfinished.id))
+            })
+        })
+
+        test('create claims tokens: a token an unfinished run owns refuses the create, and is free once that run ends', async () => {
+            await run(async () => {
+                const store = await factory()
+                const workflow = named('claim')
+                const token = named('orders.approval')
+                const free = named('orders.receipt')
+                const first = newRun(workflow, { tokens: [token] })
+                assert.deepEqual(await store.create(first), { kind: 'saved' })
+                const second = newRun(workflow, { tokens: [free, token] })
+                assert.deepEqual(await store.create(second), { kind: 'taken', token, owner: first.id })
+                assert.equal(await store.find(second.id), null)
+                // The refused run claimed nothing.
+                assert.deepEqual(await store.create(newRun(workflow, { tokens: [free] })), { kind: 'saved' })
+                const { lease } = await claimed(store, first.id)
+                assert.equal(released(await store.release(first.id, lease, { kind: 'completed', output: 'null' }, at(5))), null)
+                assert.deepEqual(await store.create(newRun(workflow, { tokens: [token] })), { kind: 'saved' })
+            })
+        })
+
+        test('of concurrent creates that claim one token, one saves its run', async () => {
+            await run(async () => {
+                const store = await factory()
+                const workflow = named('claim-race')
+                const token = named('race')
+                const runs = Array.from({ length: 5 }, () => newRun(workflow, { tokens: [token] }))
+                const created = await Promise.all(runs.map((one) => store.create(one)))
+                const saved = runs.filter((_, index) => created[index]?.kind === 'saved')
+                assert.equal(saved.length, 1)
+                for (const result of created) {
+                    if (result.kind !== 'saved') assert.deepEqual(result, { kind: 'taken', token, owner: saved[0]!.id })
+                }
+            })
+        })
+
+        test('of concurrent runs that wait for one token, one owns it', async () => {
+            await run(async () => {
+                const store = await factory()
+                const workflow = named('wait-race')
+                const token = named('race')
+                const runs = Array.from({ length: 5 }, () => newRun(workflow))
+                const leases: string[] = []
+                for (const one of runs) {
+                    await store.create(one)
+                    leases.push((await claimed(store, one.id)).lease)
+                }
+                const waited = await Promise.all(runs.map((one, index) => store.wait(one.id, leases[index]!, token, 1)))
+                const owner = runs.find((_, index) => waited[index]?.kind === 'waiting')
+                assert.ok(owner, 'one run waits for the token')
+                for (const result of waited) {
+                    if (result.kind !== 'waiting') assert.deepEqual(result, { kind: 'taken', owner: owner.id })
+                }
+            })
+        })
+
+        test('a resume keeps its value for the run that owns the token, in order, and with no owner keeps nothing', async () => {
+            await run(async () => {
+                const store = await factory()
+                const token = named('survey')
+                assert.deepEqual(await store.resume(token, '{"score":1}', at(1)), { kind: 'not-found' })
+                const owner = newRun(named('resume'), { tokens: [token] })
+                await store.create(owner)
+                assert.deepEqual(await store.resume(token, '{"score":9}', at(2)), { kind: 'queued', run: owner.id })
+                assert.deepEqual(await store.resume(token, '{"score":7}', at(3)), { kind: 'queued', run: owner.id })
+                assert.equal(await store.waiting(token), null)
+                const { lease } = await claimed(store, owner.id)
+                assert.deepEqual(await store.wait(owner.id, lease, token, 1), { kind: 'value', value: '{"score":9}' })
+                assert.deepEqual(await store.wait(owner.id, lease, token, 2), { kind: 'value', value: '{"score":7}' })
+                // Reading takes nothing away.
+                assert.deepEqual(await store.wait(owner.id, lease, token, 1), { kind: 'value', value: '{"score":9}' })
+                assert.deepEqual(await store.wait(owner.id, lease, token, 3), { kind: 'waiting' })
+                assert.equal(await store.waiting(token), owner.id)
+            })
+        })
+
+        test('wait claims the token and notes the wait; another unfinished run waiting for it finds it taken', async () => {
+            await run(async () => {
+                const store = await factory()
+                const workflow = named('wait')
+                const token = named('approval')
+                const first = newRun(workflow)
+                const second = newRun(workflow)
+                await store.create(first)
+                await store.create(second)
+                const one = await claimed(store, first.id)
+                assert.deepEqual(await store.wait(first.id, one.lease, token, 1), { kind: 'waiting' })
+                assert.equal(await store.waiting(token), first.id)
+                const two = await claimed(store, second.id)
+                assert.deepEqual(await store.wait(second.id, two.lease, token, 1), { kind: 'taken', owner: first.id })
+                assert.deepEqual(await store.wait(first.id, 'not-the-lease', token, 1), { kind: 'lost' })
+                // A resume during the advance finds the wait; a second one, for a wait that has its value, is only kept.
+                assert.deepEqual(await store.resume(token, '"yes"', at(2)), { kind: 'due', run: first.id })
+                assert.deepEqual(await store.resume(token, '"again"', at(3)), { kind: 'queued', run: first.id })
+                // The release finds the value that arrived during the advance: the run is due at once.
+                assert.equal(released(await store.release(first.id, one.lease, { kind: 'waiting', wakeAt: null }, at(4))), at(4).toString())
+                const found = (await store.find(first.id))!
+                assert.equal(found.status, 'waiting')
+                assert.ok(found.wakeAt?.equals(at(4)))
+                const again = await claimed(store, first.id)
+                assert.deepEqual(await store.wait(first.id, again.lease, token, 1), { kind: 'value', value: '"yes"' })
+                assert.equal(await store.waiting(token), null)
+                // It waits for nothing now, so a release keeps the time it gives.
+                assert.equal(
+                    released(await store.release(first.id, again.lease, { kind: 'waiting', wakeAt: at(60) }, at(5))),
+                    at(60).toString(),
+                )
+            })
+        })
+
+        test('a resume for the value a waiting run waits for makes the run due at once', async () => {
+            await run(async () => {
+                const store = await factory()
+                const token = named('payment')
+                const owner = newRun(named('due'))
+                await store.create(owner)
+                const { lease } = await claimed(store, owner.id)
+                assert.deepEqual(await store.wait(owner.id, lease, token, 1), { kind: 'waiting' })
+                assert.equal(
+                    released(await store.release(owner.id, lease, { kind: 'waiting', wakeAt: at(100) }, at(1))),
+                    at(100).toString(),
+                )
+                assert.deepEqual(await store.resume(token, '{"paid":true}', at(10)), { kind: 'due', run: owner.id })
+                assert.ok((await store.find(owner.id))?.wakeAt?.equals(at(10)))
+                assert.ok((await store.overdue(at(10))).some((record) => record.id === owner.id))
+            })
+        })
+
+        test('stopWaiting: a run whose wait timed out no longer waits, and a later value is kept for its next read', async () => {
+            await run(async () => {
+                const store = await factory()
+                const token = named('reply')
+                const owner = newRun(named('timeout'))
+                await store.create(owner)
+                const { lease } = await claimed(store, owner.id)
+                assert.deepEqual(await store.wait(owner.id, lease, token, 1), { kind: 'waiting' })
+                assert.equal(await store.stopWaiting(owner.id, 'not-the-lease', token), false)
+                assert.equal(await store.stopWaiting(owner.id, lease, token), true)
+                assert.equal(await store.waiting(token), null)
+                assert.deepEqual(await store.resume(token, '"late"', at(2)), { kind: 'queued', run: owner.id })
+                assert.equal(released(await store.release(owner.id, lease, { kind: 'waiting', wakeAt: null }, at(3))), null)
+                const again = await claimed(store, owner.id)
+                assert.deepEqual(await store.wait(owner.id, again.lease, token, 1), { kind: 'value', value: '"late"' })
+            })
+        })
+
+        test('of concurrent resumes for one token, each value gets a number of its own', async () => {
+            await run(async () => {
+                const store = await factory()
+                const token = named('votes')
+                const owner = newRun(named('votes'), { tokens: [token] })
+                await store.create(owner)
+                await Promise.all(Array.from({ length: 5 }, (_, index) => store.resume(token, String(index), at(1))))
+                const { lease } = await claimed(store, owner.id)
+                const values: string[] = []
+                for (let number = 1; number <= 5; number++) {
+                    const waited = await store.wait(owner.id, lease, token, number)
+                    assert.equal(waited.kind, 'value')
+                    values.push((waited as { value: string }).value)
+                }
+                assert.deepEqual(values.sort(), ['0', '1', '2', '3', '4'])
+                assert.deepEqual(await store.wait(owner.id, lease, token, 6), { kind: 'waiting' })
+            })
+        })
+
+        test('a run that ends gives up its tokens: a failed run keeps its values for a retry, a cancelled one loses them', async () => {
+            await run(async () => {
+                const store = await factory()
+                const workflow = named('ending')
+                const token = named('kept')
+                const failing = newRun(workflow, { tokens: [token] })
+                await store.create(failing)
+                assert.deepEqual(await store.resume(token, '"kept"', at(1)), { kind: 'queued', run: failing.id })
+                const { lease } = await claimed(store, failing.id)
+                await store.release(failing.id, lease, { kind: 'failed', error: 'x' }, at(2))
+                assert.deepEqual(await store.resume(token, '"after"', at(3)), { kind: 'not-found' })
+                assert.equal(await store.retry(failing.id, at(4)), true)
+                const again = await claimed(store, failing.id)
+                assert.deepEqual(await store.wait(failing.id, again.lease, token, 1), { kind: 'value', value: '"kept"' })
+
+                const other = named('lost')
+                const cancelled = newRun(workflow, { tokens: [other] })
+                await store.create(cancelled)
+                await store.resume(other, '"gone"', at(5))
+                assert.equal(await store.cancel(cancelled.id, 'stopped', at(6)), true)
+                assert.deepEqual(await store.resume(other, '"after"', at(7)), { kind: 'not-found' })
+                const next = newRun(workflow, { tokens: [other] })
+                assert.deepEqual(await store.create(next), { kind: 'saved' })
+                const nextLease = (await claimed(store, next.id)).lease
+                assert.deepEqual(await store.wait(next.id, nextLease, other, 1), { kind: 'waiting' })
             })
         })
     })

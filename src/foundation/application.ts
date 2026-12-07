@@ -72,7 +72,15 @@ import { isUnauthorizedInput } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { humanize, milliseconds } from '../time/index.ts'
 import { type Catalogue, type HeadData, HeadManager, Translator } from '../view/index.ts'
-import { advanceJob, isWorkflow, WorkflowManager, WorkflowStarter, type WorkflowStoreFactory } from '../workflow/index.ts'
+import {
+    advanceJob,
+    isWorkflow,
+    resumePath,
+    resumeRequest,
+    WorkflowManager,
+    WorkflowStarter,
+    type WorkflowStoreFactory,
+} from '../workflow/index.ts'
 import { Inertia, inertiaOptionsOf } from '../inertia/index.ts'
 import { Vite } from '../vite/index.ts'
 import { builtInCommands } from './commands.ts'
@@ -1162,6 +1170,12 @@ export class Application implements ScopeApplication, Services {
                 route.post('/broadcasting/auth', broadcastingAuth)
             })
         }
+        // Signed resume and webhook URLs: outside the middleware groups, since emails and other services request them.
+        if (this.resolve(WorkflowManager).workflows().length > 0) {
+            this.#routing.routes((route) => {
+                route.match(['GET', 'POST'], resumePath, resumeRequest)
+            })
+        }
 
         // 6. Startup checks: everything that can be verified without I/O, all problems together
         try {
@@ -1335,6 +1349,21 @@ export class Application implements ScopeApplication, Services {
         if (problems.length > 0) {
             if (!lenient) throw new StartupError(problems)
             this.#problems = problems
+        }
+        // A workflow run on a connection that runs jobs as they are sent cannot wait for a later time: it pauses at its
+        // first sleep, wait timeout or step retry until something advances it. Tests advance runs themselves.
+        if (this.environment !== 'testing') {
+            const queueConfig = config.queue
+            const paused = this.resolve(WorkflowManager)
+                .workflows()
+                .filter((workflow) => queueConfig.connections[workflow.connection ?? queueConfig.default]?.driver === 'sync')
+                .map((workflow) => workflow.name)
+            if (paused.length > 0) {
+                this.resolve(LogManager).write(
+                    'warning',
+                    `The workflows ${paused.join(', ')} run their advances on a sync queue connection, which cannot delay a job: a run pauses at its first sleep, wait with a timeout or step retry until something advances it. Use a queue connection that delays jobs, such as database or redis.`,
+                )
+            }
         }
 
         // 7. Managers are built on first use. 8. Providers boot, in a boot scope.

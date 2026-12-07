@@ -3,9 +3,11 @@ export {
     DatabaseWorkflowStore,
     type DatabaseWorkflowStoreOptions,
     workflowAttributeColumns,
+    workflowResumeColumns,
     workflowRunColumns,
     workflowStepColumns,
     workflowTables,
+    workflowWaitColumns,
 } from './database.ts'
 export {
     InvalidWorkflowError,
@@ -13,6 +15,7 @@ export {
     StepFailedError,
     StepResultError,
     StepTimeoutError,
+    TokenTakenError,
     UnknownWorkflowStoreError,
     UnregisteredWorkflowError,
     WorkflowAttributeError,
@@ -22,39 +25,48 @@ export {
 export {
     type AdvancePayload,
     advanceJob,
+    type Resumed,
+    type ResumeUrlOptions,
     type RunInfo,
+    resumePath,
     type StepRecord,
     type WorkflowAdvanceEvent,
     workflowAdvanceChannel,
     WorkflowManager,
     type WorkflowManagerOptions,
 } from './manager.ts'
-export { workflow } from './module.ts'
+export { resumeRequest, workflow } from './module.ts'
 export {
+    type Inbox,
     type Run,
     type StepInfo,
     type StepOptions,
     type Storable,
     type StorableCheck,
+    type WaitOptions,
     type WorkflowStepEvent,
     workflowStepChannel,
 } from './run.ts'
 export {
     type Claim,
     type Created,
+    type Delivery,
     type Entry,
     type EntryKind,
     type EntryStatus,
     MemoryWorkflowStore,
     type NewRun,
     type Outcome,
+    type Released,
     type RunAttributes,
     type RunFilter,
     type RunRecord,
     type RunStatus,
+    type Waited,
     type WorkflowStore,
     type WorkflowStoreFactory,
 } from './store.ts'
+export { defineToken, isToken, type Token, type TokenFactory, type TokenLike } from './token.ts'
 export {
     type AnyWorkflow,
     defineWorkflow,

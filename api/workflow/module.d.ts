@@ -1,10 +1,40 @@
-import { type RunInfo } from './manager.ts';
+import { type HttpRequest, type HttpResponse } from '../http/index.ts';
+import { type Resumed, type ResumeUrlOptions, type RunInfo } from './manager.ts';
+import type { Token, TokenLike } from './token.ts';
 export declare const workflow: Readonly<{
     /**
-     * Makes the tables of the `database` store (`workflow_runs`, `workflow_steps`, `workflow_attributes`) on
-     * DB_WORKFLOW_CONNECTION, or on the migration's connection. Call it in a migration.
+     * Makes the tables of the `database` store (`workflow_runs`, `workflow_steps`, `workflow_attributes`,
+     * `workflow_waits`, `workflow_resumes`) on DB_WORKFLOW_CONNECTION, or on the migration's connection. Call it in a
+     * migration.
      */
     createTables: () => Promise<void>;
     /** The run with this id, with its steps, or null. */
     find: (id: string) => Promise<RunInfo | null>;
+    /**
+     * Gives `value` to the run that owns the token: `'delivered'` when it waits for it (its advance is queued),
+     * `'buffered'` when it keeps it for a later wait, `'not-found'` when no unfinished run owns the token (nothing is
+     * kept), `'pending'` inside a database transaction (the resume happens when it commits).
+     */
+    resume: <T>(token: Token<T> | string, value: NoInfer<T>) => Promise<Resumed>;
+    /**
+     * A signed URL that resumes the token with `value` when it is requested: for an "Approve" link in an email. Its route
+     * answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or has expired.
+     */
+    resumeUrl: <T>(token: Token<T> | string, value: NoInfer<T>, options?: ResumeUrlOptions) => string;
+    /** A signed URL that resumes the token with the JSON body POSTed to it: for a service that calls back. */
+    webhookUrl: (token: TokenLike<unknown>, options?: ResumeUrlOptions) => string;
+    /** The unfinished run that waits for the token now, or null. */
+    waitingFor: (token: TokenLike<unknown>) => Promise<RunInfo | null>;
+    /**
+     * Cancels an unfinished run with an optional reason: no further step starts, and the run gives up its unique key and
+     * its tokens. False when the run does not exist or has ended.
+     */
+    cancel: (id: string, options?: {
+        readonly reason?: string;
+    }) => Promise<boolean>;
 }>;
+/**
+ * GET and POST /_workflow/resume: the route of signed resume and webhook URLs. A resume URL carries its value; a webhook
+ * URL resumes with the JSON body, or null when there is none.
+ */
+export declare function resumeRequest(request: HttpRequest<unknown>): Promise<HttpResponse<null>>;

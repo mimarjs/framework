@@ -1,9 +1,12 @@
 // The replay engine: one drive of a workflow's handler, from the top, against the run's journal.
 //
 // `run.step(name, fn)` gives a recorded result at once and runs `fn` only for a step with none. When the run must stop
-// (a step failed and waits for its next try), the call returns a promise that never settles: the handler is abandoned
-// where it stands and garbage-collected, and the drive ends as suspended. It is never a thrown sentinel, which a
-// `try/catch` in the handler could swallow.
+// (a step failed and waits for its next try, a sleep has not ended, a wait has no value yet), the call returns a promise
+// that never settles: the handler is abandoned where it stands and garbage-collected, and the drive ends as suspended.
+// It is never a thrown sentinel, which a `try/catch` in the handler could swallow.
+//
+// Sleeps and waits keep their wake times in the journal, on the application's clock, so they survive a restart: the
+// next advance finds the time in the entry, not in a timer.
 //
 // The drive ends when the handler returns or throws, or when it is blocked: no step function runs and, after the
 // microtasks have run, it has made no new `run.*` call. Blocked on a suspended call, the run waits; blocked on anything
@@ -23,10 +26,12 @@ import {
     StepFailedError,
     StepResultError,
     StepTimeoutError,
+    TokenTakenError,
     WorkflowAttributeError,
     WorkflowReplayError,
 } from './errors.ts'
-import type { Entry, EntryKind, RunAttributes, RunRecord, WorkflowStore } from './store.ts'
+import type { Entry, EntryKind, RunAttributes, RunRecord, Waited, WorkflowStore } from './store.ts'
+import { type TokenLike, tokenKey } from './token.ts'
 import type { AnyWorkflow } from './workflow.ts'
 
 type TemporalValue =
@@ -85,6 +90,23 @@ export interface StepOptions {
     readonly timeout?: DurationInput
 }
 
+export interface WaitOptions {
+    /** How long to wait: past it, the wait gives null. */
+    readonly timeout?: DurationInput
+}
+
+/** A token that takes many values, read in the order they arrived: `run.inbox(token)`. */
+export interface Inbox<T> {
+    /** The token's key. */
+    readonly token: string
+    /**
+     * Suspends the run until the next value arrives, and gives it; with `timeout`, null when the time passes first. A
+     * value that arrives after a read timed out goes to the next read.
+     */
+    next(): Promise<T>
+    next(options: WaitOptions): Promise<T | null>
+}
+
 /** What a workflow's handler receives: its run. Every `run.*` call is recorded, so a replay gives the same answers. */
 export interface Run {
     readonly id: string
@@ -99,6 +121,23 @@ export interface Run {
      * remaining tries. When the tries run out, throws StepFailedError, now and on every replay.
      */
     step<T>(name: string, work: ((step: StepInfo) => Promise<T> | T) & StorableCheck<NoInfer<T>>, options?: StepOptions): Promise<T>
+    /**
+     * Suspends the run for `duration`, on the application's clock. No worker holds the run meanwhile, and the sleep
+     * survives a restart. Unnamed sleeps are numbered in the order the run reaches them; name a sleep that runs beside
+     * other calls, or one you may move: `run.sleep('3 days', 'cooling off')`.
+     */
+    sleep(duration: DurationInput, name?: string): Promise<void>
+    /** Suspends the run until `time`. A time that has passed goes on at once. */
+    sleepUntil(time: Temporal.Instant | Temporal.ZonedDateTime, name?: string): Promise<void>
+    /**
+     * Suspends the run until `workflow.resume()` gives the token a value, and gives the value. The wait claims the
+     * token: the run owns it until it ends, and a token another unfinished run owns fails the run. A run waits for each
+     * token once; read several values with `run.inbox()`. With `timeout`, gives null when the time passes first.
+     */
+    waitFor<T = unknown>(token: TokenLike<T>): Promise<T>
+    waitFor<T = unknown>(token: TokenLike<T>, options: WaitOptions): Promise<T | null>
+    /** A token that takes many values, such as votes or replies: `const vote = await votes.next({ timeout: '5 days' })`. */
+    inbox<T = unknown>(token: TokenLike<T>): Inbox<T>
     /** The time, read once and recorded. */
     now(): Promise<Temporal.Instant>
     /** A random number from 0 up to 1, made once and recorded. */
@@ -128,8 +167,8 @@ export type Driven =
     | { readonly kind: 'threw'; readonly error: unknown }
     /** Blocked on suspended calls; the earliest wake time among them, or null when only a resume moves it on. */
     | { readonly kind: 'suspended'; readonly wakeAt: Temporal.Instant | null }
-    /** The workflow broke a rule of replay. */
-    | { readonly kind: 'broken'; readonly error: WorkflowReplayError }
+    /** The workflow broke a rule of replay, or waited for a token another run owns. */
+    | { readonly kind: 'broken'; readonly error: WorkflowReplayError | TokenTakenError }
     /** A write under the lease was refused: the lease ran out, or the run was cancelled. */
     | { readonly kind: 'lost' }
     /** The store failed. */
@@ -204,6 +243,20 @@ function stepOptions(workflow: string, step: string, options: StepOptions): { tr
     return { tries, backoff, timeout }
 }
 
+/** A duration a sleep or wait was given, in milliseconds: never negative. */
+function durationOf(workflow: string, call: string, value: DurationInput): number {
+    let ms: number
+    try {
+        ms = milliseconds(value)
+    } catch (error) {
+        throw new InvalidWorkflowError(
+            `${call} of the workflow "${workflow}" was given ${JSON.stringify(String(value))}, which is not a duration: ${(error as Error).message}`,
+        )
+    }
+    if (!(ms >= 0)) throw new InvalidWorkflowError(`${call} of the workflow "${workflow}" was given a negative duration.`)
+    return ms
+}
+
 /** Checks attributes a store can keep: keys of up to 64 characters, values strings, finite numbers or booleans. */
 export function checkAttributes(attributes: unknown): RunAttributes {
     if (attributes === null || typeof attributes !== 'object' || Array.isArray(attributes)) {
@@ -235,7 +288,7 @@ class Drive {
     readonly calls: string[] = []
     /** The kinds and names reached in this drive, to refuse a name used twice. */
     readonly #reached = new Set<string>()
-    readonly #counters = { now: 0, random: 0, uuid: 0 }
+    readonly #counters = { now: 0, random: 0, uuid: 0, sleep: 0 }
     /** Calls handed to the handler that have not settled, by description: running and suspended ones. */
     readonly #pending = new Map<number, string>()
     #nextCall = 0
@@ -605,6 +658,187 @@ class Drive {
         }
     }
 
+    /** `run.sleep()` and `run.sleepUntil()`: `wake` gives the wake time from the time the sleep is first reached. */
+    sleep(call: string, wake: (now: Temporal.Instant) => Temporal.Instant, given: string | undefined): Promise<void> {
+        if (given !== undefined && (typeof given !== 'string' || given === '' || given.length > 255)) {
+            throw new InvalidWorkflowError(
+                `A sleep of the workflow "${this.#workflow}" needs a name of 1 to 255 characters: ${call.slice(0, -1)}'3 days', 'cooling off'), not ${JSON.stringify(given)}.`,
+            )
+        }
+        const nested = this.#nested(call)
+        if (nested !== null) return this.#break('E_WORKFLOW_NESTED_STEP', nested)
+        if (this.#done) return never()
+        const name = given ?? String(++this.#counters.sleep)
+        const description = given === undefined ? `${call} #${name}` : `${call} "${name}"`
+        if (!this.#reach('sleep', name, `sleep "${name}"`)) {
+            return this.#break(
+                'E_WORKFLOW_DUPLICATE_SLEEP',
+                `The workflow "${this.#workflow}" reached the sleep "${name}" twice. A sleep's name is the identity of its stored wake time, so each named sleep needs its own name.`,
+            )
+        }
+        const { journal, clock, check } = this.#options
+        const entry = journal.get(entryKey('sleep', name))
+        if (entry?.status === 'completed') return this.#track(description, Promise.resolve())
+        if (check) return this.#suspend(description, null)
+        const now = clock.now()
+        const wakeAt = entry?.wakeAt ?? wake(now)
+        const due = Temporal.Instant.compare(wakeAt, now) <= 0
+        // A sleep reached before keeps the wake time it was first given; only its end is written.
+        if (entry !== undefined && !due) return this.#suspend(description, wakeAt)
+        const sleeping = this.#nextCall++
+        this.#pending.set(sleeping, description)
+        const written: Entry = {
+            kind: 'sleep',
+            name,
+            status: due ? 'completed' : 'pending',
+            tries: 1,
+            output: null,
+            error: null,
+            wakeAt,
+            startedAt: entry?.startedAt ?? now,
+            finishedAt: due ? now : null,
+        }
+        return this.#busyWith(() => this.#write(written)).then((saved) => {
+            if (!saved) return never<void>()
+            if (!due) {
+                this.#suspended.push(wakeAt)
+                return never<void>()
+            }
+            this.#pending.delete(sleeping)
+            this.#lastPassed = description
+        })
+    }
+
+    /**
+     * A wait for a token's value: `run.waitFor()` (kind `wait`, named by the token, reading value 1) or one read of an
+     * inbox (kind `inbox`, named by the token and the read's number, reading the value after those it received).
+     */
+    wait(
+        kind: 'wait' | 'inbox',
+        name: string,
+        token: string,
+        number: number,
+        timeout: number | null,
+        description: string,
+    ): Promise<unknown> {
+        const nested = this.#nested(description)
+        if (nested !== null) return this.#break('E_WORKFLOW_NESTED_STEP', nested)
+        if (this.#done) return never()
+        if (!this.#reach(kind, name, `${kind} "${name}"`)) {
+            return this.#break(
+                'E_WORKFLOW_DUPLICATE_WAIT',
+                kind === 'wait'
+                    ? `The workflow "${this.#workflow}" waited for the token "${token}" twice. A run waits for each token once: read several values with run.inbox(token).`
+                    : `The workflow "${this.#workflow}" read the inbox "${token}" from two inboxes. Open each token's inbox once, and read it with next().`,
+            )
+        }
+        const entry = this.#options.journal.get(entryKey(kind, name))
+        if (entry?.status === 'completed') {
+            return this.#track(description, Promise.resolve(entry.output === null ? null : readValue(entry.output)))
+        }
+        if (this.#options.check) return this.#suspend(description, null)
+        const call = this.#nextCall++
+        this.#pending.set(call, description)
+        return this.#busyWith(() => this.#waitOnce(kind, name, token, number, timeout, entry ?? null)).then((result) => {
+            if (result.kind === 'suspend') {
+                this.#suspended.push(result.wakeAt)
+                return never<unknown>()
+            }
+            if (result.kind === 'stopped') return never<unknown>()
+            this.#pending.delete(call)
+            this.#lastPassed = description
+            return result.value
+        })
+    }
+
+    async #waitOnce(
+        kind: 'wait' | 'inbox',
+        name: string,
+        token: string,
+        number: number,
+        timeout: number | null,
+        entry: Entry | null,
+    ): Promise<{ kind: 'value'; value: unknown } | { kind: 'suspend'; wakeAt: Temporal.Instant | null } | { kind: 'stopped' }> {
+        const { store, record, lease, clock } = this.#options
+        const now = clock.now()
+        // The deadline is set when the wait is first reached, and kept in its entry.
+        const pending: Entry = entry ?? {
+            kind,
+            name,
+            status: 'pending',
+            tries: 1,
+            output: null,
+            error: null,
+            wakeAt: timeout === null ? null : now.add({ milliseconds: timeout }),
+            startedAt: now,
+            finishedAt: null,
+        }
+        if (entry === null && !(await this.#write(pending))) return { kind: 'stopped' }
+        let waited: Waited
+        try {
+            waited = await store.wait(record.id, lease, token, number)
+        } catch (error) {
+            this.#end({ kind: 'store', error })
+            return { kind: 'stopped' }
+        }
+        if (waited.kind === 'lost') {
+            this.#end({ kind: 'lost' })
+            return { kind: 'stopped' }
+        }
+        if (waited.kind === 'taken') {
+            this.#end({ kind: 'broken', error: new TokenTakenError(this.#workflow, 'waits for', token, waited.owner) })
+            return { kind: 'stopped' }
+        }
+        let output: string | null = null
+        if (waited.kind === 'value') {
+            output = waited.value
+        } else {
+            if (pending.wakeAt === null || Temporal.Instant.compare(pending.wakeAt, now) > 0)
+                return { kind: 'suspend', wakeAt: pending.wakeAt }
+            // The time passed first: the run stops waiting, and a value that arrives later goes to the next read.
+            let stopped: boolean
+            try {
+                stopped = await store.stopWaiting(record.id, lease, token)
+            } catch (error) {
+                this.#end({ kind: 'store', error })
+                return { kind: 'stopped' }
+            }
+            if (!stopped) {
+                this.#end({ kind: 'lost' })
+                return { kind: 'stopped' }
+            }
+        }
+        const saved = await this.#write({ ...pending, status: 'completed', output, finishedAt: clock.now() })
+        return saved ? { kind: 'value', value: output === null ? null : readValue(output) } : { kind: 'stopped' }
+    }
+
+    /** `run.inbox(token)`: reads numbered in order, each reading the value after those the reads before it received. */
+    inbox(token: string): Inbox<unknown> {
+        const state = { reads: 0, received: 0, reading: false }
+        const next = (options?: WaitOptions): Promise<unknown> => {
+            const call = `run.inbox('${token}').next()`
+            const timeout = options?.timeout === undefined ? null : durationOf(this.#workflow, call, options.timeout)
+            if (state.reading) {
+                return this.#break(
+                    'E_WORKFLOW_INBOX_READ',
+                    `The workflow "${this.#workflow}" read the inbox "${token}" again before its last read finished. Await each next() before the next one.`,
+                )
+            }
+            if (state.reads > 0) {
+                const previous = this.#options.journal.get(entryKey('inbox', `${token} #${state.reads}`))
+                if (previous?.status === 'completed' && previous.output !== null) state.received += 1
+            }
+            state.reads += 1
+            state.reading = true
+            const name = `${token} #${state.reads}`
+            return this.wait('inbox', name, token, state.received + 1, timeout, `${call} #${state.reads}`).then((value) => {
+                state.reading = false
+                return value
+            })
+        }
+        return Object.freeze({ token, next }) as Inbox<unknown>
+    }
+
     /** A value made once and recorded: `run.now()`, `run.random()`, `run.uuid()`. */
     #remember<T>(kind: 'now' | 'random' | 'uuid', make: () => T, read: (stored: unknown) => T): Promise<T> {
         const nested = this.#nested(`run.${kind}()`)
@@ -680,6 +914,26 @@ class Drive {
             startedAt: record.createdAt,
             attempt: record.attempt,
             step: <T>(name: string, work: (step: StepInfo) => Promise<T> | T, options?: StepOptions) => this.step(name, work, options),
+            sleep: (duration: DurationInput, name?: string) => {
+                const ms = durationOf(this.#workflow, 'run.sleep()', duration)
+                return this.sleep('run.sleep()', (now) => now.add({ milliseconds: ms }), name)
+            },
+            sleepUntil: (time: Temporal.Instant | Temporal.ZonedDateTime, name?: string) => {
+                if (!(time instanceof Temporal.Instant || time instanceof Temporal.ZonedDateTime)) {
+                    throw new InvalidWorkflowError(
+                        `run.sleepUntil() of the workflow "${this.#workflow}" takes a Temporal.Instant or a Temporal.ZonedDateTime.`,
+                    )
+                }
+                const until = time instanceof Temporal.ZonedDateTime ? time.toInstant() : time
+                return this.sleep('run.sleepUntil()', () => until, name)
+            },
+            waitFor: (token: TokenLike<unknown>, options?: WaitOptions) => {
+                const key = tokenKey(token, `run.waitFor() of the workflow "${this.#workflow}"`)
+                const call = `run.waitFor('${key}')`
+                const timeout = options?.timeout === undefined ? null : durationOf(this.#workflow, call, options.timeout)
+                return this.wait('wait', key, key, 1, timeout, call)
+            },
+            inbox: (token: TokenLike<unknown>) => this.inbox(tokenKey(token, `run.inbox() of the workflow "${this.#workflow}"`)),
             now: () =>
                 this.#remember(
                     'now',

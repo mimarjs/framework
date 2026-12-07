@@ -105,6 +105,23 @@ export class WorkflowReplayError extends MimarError {
     }
 }
 
+/** A token that another unfinished run owns: a run that waits for it, or a start that claims it. */
+export class TokenTakenError extends MimarError {
+    /** The token. */
+    readonly token: string
+    /** The id of the run that owns it. */
+    readonly owner: string
+
+    constructor(workflow: string, did: string, token: string, owner: string) {
+        super(
+            'E_WORKFLOW_TOKEN_TAKEN',
+            `The workflow "${workflow}" ${did} the token "${token}", which the unfinished run ${owner} owns. A token belongs to one run at a time: give each run its own, such as one made from a record's id.`,
+        )
+        this.token = token
+        this.owner = owner
+    }
+}
+
 /** No store of the name WORKFLOW_STORE gives. */
 export class UnknownWorkflowStoreError extends MimarError {
     constructor(name: string, known: readonly string[]) {

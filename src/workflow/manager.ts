@@ -1,5 +1,5 @@
-// The workflow manager: the application's workflows, the store their runs are kept in, starting runs, and the advance,
-// the queued job (`workflow:advance`) that moves a run on.
+// The workflow manager: the application's workflows, the store their runs are kept in, starting runs, resuming the
+// runs that wait for a token, cancelling runs, and the advance, the queued job (`workflow:advance`) that moves a run on.
 //
 // An advance claims the run's lease, restores the context the run started with, drives the handler against the run's
 // journal, and releases the lease with how the drive ended: waiting (with the next advance queued for its wake time),
@@ -10,6 +10,7 @@ import type { WorkflowConfig } from '../config/index.ts'
 import type { Encrypter } from '../crypt/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { MimarError } from '../errors/index.ts'
+import { signUrl } from '../http/index.ts'
 import { defineJob, type JobContext, type QueueManager } from '../queue/index.ts'
 import {
     type ContextKey,
@@ -20,12 +21,22 @@ import {
     refuseOutsideStep,
     type ScopeApplication,
 } from '../scope/index.ts'
+import { url } from '../routing/index.ts'
 import { ulid } from '../str/index.ts'
-import { type Clock, decodePlainData, encodePlainData, type Frozen, type JsonValue, NotPlainDataError } from '../support/index.ts'
+import {
+    type Clock,
+    type DurationInput,
+    decodePlainData,
+    encodePlainData,
+    type Frozen,
+    type JsonValue,
+    NotPlainDataError,
+} from '../support/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { DatabaseWorkflowStore } from './database.ts'
 import {
     InvalidWorkflowError,
+    TokenTakenError,
     UnknownWorkflowStoreError,
     UnregisteredWorkflowError,
     WorkflowInputError,
@@ -34,6 +45,7 @@ import {
 import { checkAttributes, type DriveResult, type Driven, drive, entryKey, errorText } from './run.ts'
 import {
     type Entry,
+    type EntryKind,
     type EntryStatus,
     MemoryWorkflowStore,
     type NewRun,
@@ -44,6 +56,7 @@ import {
     type WorkflowStore,
     type WorkflowStoreFactory,
 } from './store.ts'
+import { type TokenLike, tokenKey } from './token.ts'
 import { type AnyWorkflow, type StartOptions, type Started, WorkflowStarter } from './workflow.ts'
 
 /** How long an advance holds a run: renewed every third of it while the advance runs. */
@@ -97,14 +110,32 @@ export const advanceJob = defineJob({
     },
 })
 
-/** A step of a run, as `workflow.find()` gives it. */
+/** The path of the framework's route that signed resume and webhook URLs point at. */
+export const resumePath = '/_workflow/resume'
+
+/**
+ * What `workflow.resume()` did: gave the value to the run that waits for it (and queued its advance), kept it for the
+ * run that owns the token to read later, found no unfinished run that owns the token (and kept nothing), or waits for
+ * the current database transaction to commit.
+ */
+export type Resumed = 'delivered' | 'buffered' | 'not-found' | 'pending'
+
+/** When a signed resume or webhook URL stops working: a duration from now, or a time. */
+export interface ResumeUrlOptions {
+    readonly expires?: DurationInput | Temporal.Instant
+}
+
+/** A step, sleep or wait of a run, as `workflow.find()` gives it. */
 export interface StepRecord {
+    /** `step`, `sleep`, `wait` (a `run.waitFor()`) or `inbox` (one read of an inbox). */
+    readonly kind: Extract<EntryKind, 'step' | 'sleep' | 'wait' | 'inbox'>
+    /** The step's or sleep's name, the wait's token, or the inbox's token and the read's number: `votes.7 #2`. */
     readonly name: string
     readonly status: EntryStatus
     readonly tries: number
     readonly output: unknown
     readonly error: string | null
-    /** When a step that failed is tried again. */
+    /** When a step that failed is tried again, a sleep ends, or a wait times out. */
     readonly wakeAt: Temporal.Instant | null
     readonly startedAt: Temporal.Instant
     readonly finishedAt: Temporal.Instant | null
@@ -125,6 +156,8 @@ export interface RunInfo {
     readonly startedAt: Temporal.Instant
     readonly finishedAt: Temporal.Instant | null
     readonly steps: readonly StepRecord[]
+    /** The tokens the run waits for now. */
+    readonly waitingFor: readonly string[]
 }
 
 export interface WorkflowManagerOptions {
@@ -213,6 +246,10 @@ export class WorkflowManager extends WorkflowStarter {
             throw error
         }
         const attributes = checkAttributes(options.attributes ?? {})
+        if (options.claim !== undefined && !Array.isArray(options.claim)) {
+            throw new InvalidWorkflowError(`${workflow.name}.start() takes the tokens to claim as a list: { claim: [approval(order.id)] }.`)
+        }
+        const tokens = [...new Set((options.claim ?? []).map((token) => tokenKey(token, `${workflow.name}.start({ claim })`)))]
         const unique = options.unique ?? null
         if (unique !== null && (typeof unique !== 'string' || unique === '' || unique.length > 255)) {
             throw new InvalidWorkflowError(
@@ -238,12 +275,14 @@ export class WorkflowManager extends WorkflowStarter {
             wakeAt: now.add({ milliseconds: delay }),
             attributes,
             unique,
+            tokens,
         }
         // A connection that is not configured fails the start, not the first advance.
         queue.isSync(connection)
         const begin = async (): Promise<Started> => {
             const created = await this.store().create(run)
             if (created.kind === 'existing') return { id: created.id, existing: true, pending: false }
+            if (created.kind === 'taken') throw new TokenTakenError(workflow.name, 'claims', created.token, created.owner)
             await this.#schedule(run, run.wakeAt, now)
             return { id: run.id, existing: false, pending: false }
         }
@@ -320,6 +359,95 @@ export class WorkflowManager extends WorkflowStarter {
             .onQueue(run.queue)
         if (delay > 0) dispatch.delay(Temporal.Duration.from({ milliseconds: delay }))
         await dispatch
+    }
+
+    // ── resuming and cancelling ──────────────────────────────────────────────────────────────────────────────────────
+
+    /** The value as the store keeps it: plain data text, with undefined kept as null. */
+    #resumeValue(token: string, value: unknown): string {
+        try {
+            return encodePlainData(value === undefined ? null : value)
+        } catch (error) {
+            if (!(error instanceof NotPlainDataError)) throw error
+            throw new MimarError(
+                'E_WORKFLOW_RESUME_VALUE',
+                `The value resumed for the token "${token}" is not plain data: ${error.message} A run keeps the values it waits for, so they are JSON values and Temporal values.`,
+            )
+        }
+    }
+
+    /**
+     * Gives `value` to the run that owns the token. Inside a database transaction, the resume happens when it commits,
+     * and never if it rolls back.
+     */
+    async resume(token: TokenLike<unknown>, value: unknown): Promise<Resumed> {
+        const key = tokenKey(token, 'workflow.resume()')
+        refuseOutsideStep(`resumed the token "${key}"`)
+        const encoded = this.#resumeValue(key, value)
+        const deliver = async (): Promise<Resumed> => {
+            const store = this.store()
+            const now = this.#options.clock.now()
+            const delivery = await store.resume(key, encoded, now)
+            if (delivery.kind === 'not-found') return 'not-found'
+            if (delivery.kind === 'queued') return 'buffered'
+            // A run that is advancing now finds the value when it releases; its next advance is queued then.
+            const run = await store.find(delivery.run)
+            if (run !== null && run.status === 'waiting') await this.#schedule(run, now, now)
+            return 'delivered'
+        }
+        const transaction = this.#transaction()
+        if (transaction === null) return deliver()
+        await transaction.afterCommit(() =>
+            deliver().then(
+                () => {},
+                (error: unknown) =>
+                    this.#options.app.report(error, { during: `workflow.resume("${key}") after the transaction committed` }),
+            ),
+        )
+        return 'pending'
+    }
+
+    /**
+     * Cancels an unfinished run: no further step starts, and a step that is running finishes without its result being
+     * kept. The run gives up its unique key and its tokens. False when the run does not exist or has ended.
+     */
+    async cancel(id: string, options: { readonly reason?: string } = {}): Promise<boolean> {
+        refuseOutsideStep(`cancelled the run ${id}`)
+        return this.store().cancel(id, options.reason ?? null, this.#options.clock.now())
+    }
+
+    /** The unfinished run that waits for the token now, or null. */
+    async waitingFor(token: TokenLike<unknown>): Promise<RunInfo | null> {
+        const id = await this.store().waiting(tokenKey(token, 'workflow.waitingFor()'))
+        return id === null ? null : this.find(id)
+    }
+
+    /**
+     * A signed URL that resumes the token with `value` when it is requested (GET or POST): for links in emails. The
+     * route answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or expired.
+     */
+    resumeUrl(token: TokenLike<unknown>, value: unknown, options: ResumeUrlOptions = {}): string {
+        const key = tokenKey(token, 'workflow.resumeUrl()')
+        return this.#signedUrl(key, this.#resumeValue(key, value), options)
+    }
+
+    /** A signed URL that resumes the token with the JSON body POSTed to it: for services that call back. */
+    webhookUrl(token: TokenLike<unknown>, options: ResumeUrlOptions = {}): string {
+        return this.#signedUrl(tokenKey(token, 'workflow.webhookUrl()'), null, options)
+    }
+
+    #signedUrl(token: string, value: string | null, options: ResumeUrlOptions): string {
+        const address = new URL(url.to(resumePath))
+        address.searchParams.set('workflow_token', token)
+        if (value !== null) address.searchParams.set('workflow_value', value)
+        const { expires } = options
+        const at =
+            expires === undefined
+                ? undefined
+                : expires instanceof Temporal.Instant
+                  ? expires
+                  : this.#options.clock.now().add({ milliseconds: milliseconds(expires) })
+        return signUrl(address, at).toString()
     }
 
     // ── advancing ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -441,7 +569,8 @@ export class WorkflowManager extends WorkflowStarter {
     async #release(claimed: Claimed, outcome: Outcome, error: unknown): Promise<Advanced> {
         const { run, lease, store, wokeFor } = claimed
         const now = this.#options.clock.now()
-        if (!(await store.release(run.id, lease, outcome, now))) return { outcome: 'lost', error: null }
+        const released = await store.release(run.id, lease, outcome, now)
+        if (released.kind === 'lost') return { outcome: 'lost', error: null }
         if (outcome.kind === 'failed') {
             const failure = error ?? new MimarError('E_WORKFLOW_FAILED', outcome.error)
             this.#options.app.report(failure, { workflow: run.name, run: run.id })
@@ -449,8 +578,9 @@ export class WorkflowManager extends WorkflowStarter {
         }
         if (outcome.kind === 'completed') return { outcome: 'completed', error: null }
         // An advance that was not the wake-up for its time, and waits for the same time as before, already has its next
-        // advance queued: the one an earlier advance queued for that time.
-        const wakeAt = outcome.wakeAt
+        // advance queued: the one an earlier advance queued for that time. The store gives the time it saved, which is now
+        // when a value the run waits for arrived during the advance.
+        const wakeAt = released.wakeAt
         if (wakeAt === null) return { outcome: 'waiting', error: null }
         const queued =
             run.wakeAt?.equals(wakeAt) === true && Temporal.Instant.compare(wakeAt, now) > 0 && !(wokeFor?.equals(wakeAt) ?? false)
@@ -499,9 +629,10 @@ export class WorkflowManager extends WorkflowStarter {
             startedAt: run.createdAt,
             finishedAt: run.finishedAt,
             steps: entries
-                .filter((entry) => entry.kind === 'step')
+                .filter((entry): entry is Entry & { kind: StepRecord['kind'] } => stepKinds.includes(entry.kind))
                 .map((entry) =>
                     Object.freeze({
+                        kind: entry.kind,
                         name: entry.name,
                         status: entry.status,
                         tries: entry.tries,
@@ -512,6 +643,16 @@ export class WorkflowManager extends WorkflowStarter {
                         finishedAt: entry.finishedAt,
                     }),
                 ),
+            waitingFor: [
+                ...new Set(
+                    entries
+                        .filter((entry) => entry.status === 'pending' && (entry.kind === 'wait' || entry.kind === 'inbox'))
+                        .map((entry) => (entry.kind === 'wait' ? entry.name : entry.name.replace(/ #\d+$/, ''))),
+                ),
+            ],
         })
     }
 }
+
+/** The journal entries `workflow.find()` lists as steps. */
+const stepKinds: readonly EntryKind[] = ['step', 'sleep', 'wait', 'inbox']
