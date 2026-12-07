@@ -37,8 +37,30 @@ export interface DiscoveredModule {
     readonly file: string;
     readonly exports: Readonly<Record<string, unknown>>;
 }
-/** Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system. */
-export declare function discoverModules(basePath: string, folder: string): Promise<DiscoveredModule[]>;
+/** The manifest `mimar optimize` writes, relative to the application root. */
+export declare const manifestFile = "bootstrap/cache/manifest.ts";
+/** The manifest's format; a manifest of another format is written again by `mimar optimize`. */
+export declare const manifestVersion = 1;
+/**
+ * What `mimar optimize` writes: for each discovery folder, its files in the order discovery imports them, each with an
+ * import of a fixed path, so the folders need not be walked and a bundler can follow every import.
+ */
+export interface DiscoveryManifest {
+    readonly version: number;
+    readonly folders: Readonly<Record<string, readonly (readonly [file: string, load: () => Promise<unknown>])[]>>;
+}
+export declare function isDiscoveryManifest(value: unknown): value is DiscoveryManifest;
+/** The files of each folder, relative to the application root, as discovery would import them. */
+export declare function manifestEntries(basePath: string, folders: readonly string[]): Map<string, string[]>;
+/** Writes the manifest of these folders into the application and gives the number of files it lists. */
+export declare function writeManifest(basePath: string, folders: readonly string[]): number;
+/** Removes the manifest; true when there was one. */
+export declare function removeManifest(basePath: string): boolean;
+/**
+ * Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system; with a manifest that
+ * lists the folder, the files it lists.
+ */
+export declare function discoverModules(basePath: string, folder: string, manifest?: DiscoveryManifest | null): Promise<DiscoveredModule[]>;
 /** What discovery found, for `mimar about`: a definition's kind, its name, and where it was found. */
 export interface Discovery {
     readonly kind: 'command' | 'event' | 'factory' | 'feature' | 'job' | 'listener' | 'mail' | 'model' | 'notification' | 'schedule' | 'seeder' | 'tick' | 'workflow';
@@ -47,5 +69,5 @@ export interface Discovery {
     /** The file and export it was found in (`app/jobs/fulfil.ts fulfil`), or `app.add()`. */
     readonly source: string;
 }
-/** Imports every `.ts` file in `folder` and lists its exports. */
-export declare function discover(basePath: string, folder: string): Promise<Discovered[]>;
+/** Imports every `.ts` file in `folder` (or the files the manifest lists for it) and lists its exports. */
+export declare function discover(basePath: string, folder: string, manifest?: DiscoveryManifest | null): Promise<Discovered[]>;

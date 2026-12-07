@@ -1,7 +1,8 @@
 // Discovery: the application's convention folders are walked at boot and every export carrying a known brand is
 // collected. Importing a file registers nothing by itself; this is the only place definitions are gathered.
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+// `mimar optimize` writes the files found into a manifest, which a production boot reads instead of walking the folders.
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 /** The folders discovery walks, relative to the application root. */
@@ -80,9 +81,100 @@ export interface DiscoveredModule {
     readonly exports: Readonly<Record<string, unknown>>
 }
 
-/** Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system. */
-export async function discoverModules(basePath: string, folder: string): Promise<DiscoveredModule[]> {
+/** The manifest `mimar optimize` writes, relative to the application root. */
+export const manifestFile = 'bootstrap/cache/manifest.ts'
+
+/** The manifest's format; a manifest of another format is written again by `mimar optimize`. */
+export const manifestVersion = 1
+
+/**
+ * What `mimar optimize` writes: for each discovery folder, its files in the order discovery imports them, each with an
+ * import of a fixed path, so the folders need not be walked and a bundler can follow every import.
+ */
+export interface DiscoveryManifest {
+    readonly version: number
+    readonly folders: Readonly<Record<string, readonly (readonly [file: string, load: () => Promise<unknown>])[]>>
+}
+
+export function isDiscoveryManifest(value: unknown): value is DiscoveryManifest {
+    if (typeof value !== 'object' || value === null) return false
+    const { version, folders } = value as Partial<DiscoveryManifest>
+    return typeof version === 'number' && typeof folders === 'object' && folders !== null
+}
+
+/** The files of each folder, relative to the application root, as discovery would import them. */
+export function manifestEntries(basePath: string, folders: readonly string[]): Map<string, string[]> {
+    const entries = new Map<string, string[]>()
+    for (const folder of folders) {
+        if (entries.has(folder)) continue
+        entries.set(
+            folder,
+            files(join(basePath, folder)).map((file) => relative(basePath, file).split(sep).join('/')),
+        )
+    }
+    return entries
+}
+
+/** Writes the manifest of these folders into the application and gives the number of files it lists. */
+export function writeManifest(basePath: string, folders: readonly string[]): number {
+    const entries = manifestEntries(basePath, folders)
+    const lines = [
+        '// Written by `mimar optimize`. A production boot (APP_ENV=production) imports what discovery found from here instead',
+        '// of walking the folders, so a file added since is not seen: run `mimar optimize` on every release, and',
+        '// `mimar optimize:clear` to remove this file.',
+        'export default {',
+        `    version: ${manifestVersion},`,
+        '    folders: {',
+    ]
+    let count = 0
+    for (const [folder, list] of entries) {
+        lines.push(`        ${JSON.stringify(folder)}: [`)
+        for (const file of list) {
+            lines.push(`            [${JSON.stringify(file)}, () => import(${JSON.stringify(`../../${file}`)})],`)
+            count++
+        }
+        lines.push('        ],')
+    }
+    lines.push('    },', '}', '')
+    const path = join(basePath, manifestFile)
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(path, lines.join('\n'))
+    return count
+}
+
+/** Removes the manifest; true when there was one. */
+export function removeManifest(basePath: string): boolean {
+    const path = join(basePath, manifestFile)
+    if (!existsSync(path)) return false
+    rmSync(path)
+    return true
+}
+
+/**
+ * Imports every `.ts` file in `folder`, sorted by path so the order is the same on every system; with a manifest that
+ * lists the folder, the files it lists.
+ */
+export async function discoverModules(
+    basePath: string,
+    folder: string,
+    manifest: DiscoveryManifest | null = null,
+): Promise<DiscoveredModule[]> {
     const found: DiscoveredModule[] = []
+    const listed = manifest?.folders[folder]
+    if (listed !== undefined) {
+        for (const [file, load] of listed) {
+            let exports: Record<string, unknown>
+            try {
+                exports = (await load()) as Record<string, unknown>
+            } catch (error) {
+                throw new Error(
+                    `${file}, listed in ${manifestFile}, could not be imported: ${(error as Error).message}. Run \`mimar optimize\` again after adding, moving or deleting a file.`,
+                )
+            }
+            found.push({ file, exports })
+        }
+        return found
+    }
     for (const file of files(join(basePath, folder))) {
         const exports = (await import(pathToFileURL(file).href)) as Record<string, unknown>
         found.push({ file: relative(basePath, file).split(sep).join('/'), exports })
@@ -112,10 +204,10 @@ export interface Discovery {
     readonly source: string
 }
 
-/** Imports every `.ts` file in `folder` and lists its exports. */
-export async function discover(basePath: string, folder: string): Promise<Discovered[]> {
+/** Imports every `.ts` file in `folder` (or the files the manifest lists for it) and lists its exports. */
+export async function discover(basePath: string, folder: string, manifest: DiscoveryManifest | null = null): Promise<Discovered[]> {
     const found: Discovered[] = []
-    for (const { file, exports } of await discoverModules(basePath, folder)) {
+    for (const { file, exports } of await discoverModules(basePath, folder, manifest)) {
         for (const [name, value] of Object.entries(exports)) found.push({ value, source: `${file} ${name}` })
     }
     return found

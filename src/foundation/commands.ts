@@ -1,6 +1,7 @@
 // The built-in commands of this version: list, help, serve, dev, test, about, route:list, types, model:show,
 // model:check, env, key:generate, eval, docs, down, up, the database, cache and queue commands, the make: generators and
 // install:api.
+import cluster from 'node:cluster'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -9,21 +10,24 @@ import { inspect } from 'node:util'
 import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { generateKey } from '../crypt/index.ts'
+import { processEnvironment } from '../env/index.ts'
 import { log } from '../log/index.ts'
 import { compareModels, describeModel, displayName } from '../model/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { studly } from '../str/index.ts'
-import { now } from '../time/index.ts'
+import { milliseconds, now } from '../time/index.ts'
 import { workflowCommands } from '../workflow/index.ts'
 import { aboutCommand } from './about.ts'
 import type { Application } from './application.ts'
 import { cacheCommands } from './cache-commands.ts'
+import { parseWorkers, runWorkers, WorkerStartError, workerCount } from './cluster.ts'
 import { featureCommands } from './feature-commands.ts'
 import { databaseCommands } from './database-commands.ts'
 import { devCommand } from './dev.ts'
 import { generators } from './generators.ts'
 import { installApi } from './install-api.ts'
 import { installReverb } from './install-reverb.ts'
+import { optimizeCommands } from './optimize-commands.ts'
 import { queueCommands } from './queue-commands.ts'
 import { reverbCommands } from './reverb-commands.ts'
 import { scheduleCommands } from './schedule-commands.ts'
@@ -64,14 +68,56 @@ const serve = defineCommand({
     flags: {
         host: flag.string('The address to listen on (SERVER_HOST).').optional(),
         port: flag.number('The port to listen on (SERVER_PORT).').optional(),
+        workers: flag
+            .string('Processes serving the same port, for one machine: a number, or auto for one per CPU core (SERVER_WORKERS).')
+            .optional(),
     },
     async run({ flags, io }) {
         const application = app()
+        let workers = application.config.server.workers
+        if (flags.workers !== undefined) {
+            const parsed = parseWorkers(flags.workers)
+            if (parsed === null) {
+                io.error(`--workers is "${flags.workers}". Give a whole number of at least 1, or auto.`)
+                return 1
+            }
+            workers = parsed
+        }
+        const count = workerCount(workers)
+        const url = (address: { address: string; port: number }) =>
+            `http://${address.address.includes(':') ? `[${address.address}]` : address.address}:${address.port}`
+        // The primary of --workers: it starts the workers, which run this same command and serve. `mimar dev` runs one
+        // process, which it restarts on every change.
+        if (count > 1 && cluster.isPrimary && processEnvironment().MIMAR_DEV !== '1') {
+            try {
+                await runWorkers({
+                    count,
+                    signal: io.signal,
+                    shutdownTimeoutMs: milliseconds(application.config.server.shutdownTimeout),
+                    onListening: (address) =>
+                        io.line(
+                            `Mimar is serving ${application.config.app.name} at ${url(address)} with ${count} workers (Ctrl+C to stop)`,
+                        ),
+                    onReplaced: (pid, code, signal) =>
+                        io.warn(`Worker ${pid} stopped (${signal ?? `exit code ${code}`}); another was started in its place.`),
+                })
+            } catch (error) {
+                if (!(error instanceof WorkerStartError)) throw error
+                io.error(error.message)
+                return 1
+            }
+            return
+        }
         await application.serve({
             signal: io.signal,
             ...(flags.host !== undefined ? { host: flags.host } : {}),
             ...(flags.port !== undefined ? { port: flags.port } : {}),
-            onListening: (url) => io.line(`Mimar is serving ${application.config.app.name} at ${url} (Ctrl+C to stop)`),
+            ...(cluster.isWorker
+                ? {}
+                : {
+                      onListening: (address: string) =>
+                          io.line(`Mimar is serving ${application.config.app.name} at ${address} (Ctrl+C to stop)`),
+                  }),
         })
     },
 })
@@ -366,6 +412,7 @@ export const builtInCommands = Object.freeze([
     up,
     ...databaseCommands,
     ...cacheCommands,
+    ...optimizeCommands,
     ...featureCommands,
     ...queueCommands,
     ...reverbCommands,

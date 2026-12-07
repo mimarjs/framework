@@ -16,7 +16,7 @@ import { type Clock, type Frozen, type Key } from '../support/index.ts';
 import { CommandResult } from './command-result.ts';
 import { type Discovery, type DiscoveryOptions } from './discovery.ts';
 import { Exceptions } from './exceptions.ts';
-import { type AboutValues, type Provider, type Registrar, type Services } from './provider.ts';
+import { type AboutValues, type OptimizeTask, type Provider, type Registrar, type Services } from './provider.ts';
 export type Host = {
     kind: 'server';
 } | {
@@ -99,6 +99,12 @@ export declare class Application implements ScopeApplication, Services {
         section: string;
         values: AboutValues | (() => AboutValues | Promise<AboutValues>);
     }[];
+    /** The folders discovery imports at boot, which `mimar optimize` writes into the manifest. Migrations are not imported. */
+    get discoveryFolders(): string[];
+    /** True when this boot read the files discovery imports from the manifest `mimar optimize` wrote. */
+    get optimized(): boolean;
+    /** The commands providers added to `mimar optimize` and `mimar optimize:clear` with `app.optimizes()`. */
+    get optimizeTasks(): readonly OptimizeTask[];
     /** The seeders found at boot (database/seeders/), in the order of their files. */
     get seeders(): readonly Seeder[];
     /** The models found at boot, in the order of their files. */
