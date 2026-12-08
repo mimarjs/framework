@@ -49,7 +49,7 @@ export type ThrottleOptions = Limit & {
 }
 
 /**
- * Whom a limit by address counts: an IPv4 address (an IPv4-mapped IPv6 address too) as it is, an IPv6 address by its
+ * Whom a limit by address counts: an IPv4 address as it is (also written as IPv6, IPv4-mapped or NAT64), an IPv6 address by its
  * /64, the block one subscriber is given, so that sending from another of its 2^64 addresses is not a new bucket.
  */
 function clientOf(ip: string): string {
@@ -66,7 +66,10 @@ function clientOf(ip: string): string {
     const right = tail === undefined || tail === '' ? [] : tail.split(':')
     const zeros = Array<string>(8 - left.length - right.length).fill('0')
     const groups = [...left, ...zeros, ...right].map((group) => Number.parseInt(group, 16))
-    if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+    // An IPv4 client written as IPv6: IPv4-mapped (::ffff:a.b.c.d), or through a NAT64 gateway (64:ff9b::a.b.c.d).
+    const mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff
+    const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0)
+    if (mapped || nat64) {
         const [high = 0, low = 0] = groups.slice(6)
         return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`
     }

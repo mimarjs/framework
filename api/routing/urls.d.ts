@@ -23,7 +23,8 @@ export declare function temporarySignedRoute<H extends Handler<any>>(handler: H,
 export declare const url: Readonly<{
     /**
      * `url.to('/pricing')`: from the current request's scheme and host, or APP_URL outside a request. A URL on another
-     * site (`//evil.com`, another host or scheme) is refused, so a path taken from input cannot turn into a link elsewhere.
+     * site (`//evil.com`, another host or scheme) is refused, so a path taken from input cannot turn into a link elsewhere,
+     * and so is any URL that is not http or https (`blob:` has the origin of the page that made it).
      */
     to(path: string): string;
     /** The absolute URL of `handler`'s route. */

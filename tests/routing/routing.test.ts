@@ -311,6 +311,12 @@ describe('URL generation', () => {
             message:
                 'url.to() makes URLs on this site, and "//evil.test/x" is on another (https://evil.test). Give it a path such as \'/pricing\'; write a URL to another site out in full.',
         })
+        // A blob: URL has the origin of the page that made it, and is still not a page of this site.
+        assert.throws(() => to('blob:https://shop.test/0b1c'), {
+            code: 'E_EXTERNAL_URL',
+            message:
+                'url.to() makes http and https URLs on this site, and "blob:https://shop.test/0b1c" is a blob: URL. Give it a path such as \'/pricing\'.',
+        })
         // Outside a request, the application URL is the site.
         assert.equal(
             run(table, () => url.to('/pricing')),

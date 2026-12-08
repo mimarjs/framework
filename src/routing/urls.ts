@@ -116,11 +116,18 @@ export function temporarySignedRoute<H extends Handler<any>>(handler: H, lifetim
 export const url = Object.freeze({
     /**
      * `url.to('/pricing')`: from the current request's scheme and host, or APP_URL outside a request. A URL on another
-     * site (`//evil.com`, another host or scheme) is refused, so a path taken from input cannot turn into a link elsewhere.
+     * site (`//evil.com`, another host or scheme) is refused, so a path taken from input cannot turn into a link elsewhere,
+     * and so is any URL that is not http or https (`blob:` has the origin of the page that made it).
      */
     to(path: string): string {
         const site = new URL(base('url.to()'))
         const target = new URL(path, site)
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+            throw new MimarError(
+                'E_EXTERNAL_URL',
+                `url.to() makes http and https URLs on this site, and ${JSON.stringify(path.slice(0, 100))} is a ${target.protocol} URL. Give it a path such as '/pricing'.`,
+            )
+        }
         if (target.origin !== site.origin) {
             throw new MimarError(
                 'E_EXTERNAL_URL',
