@@ -559,6 +559,11 @@ describe('dispatching to the database queue', () => {
                     code: 'E_JOB_TOO_LARGE',
                 })
                 assert.equal(await db.table('job_batches').count(), 0, 'no batch is recorded')
+                // Counted in UTF-8 bytes: 6 MB of characters, each three bytes, is 18 MB stored.
+                await assert.rejects(async () => await Export.dispatch({ rows: '\u20ac'.repeat(6 * 1024 * 1024) }), {
+                    code: 'E_JOB_TOO_LARGE',
+                    message: /^The job "reports\.export" would be stored as 18\.1 MB,/,
+                })
             })
             assert.equal(await size(instance), 0)
             await instance.app.scope(() => Export.dispatch({ rows: 'x'.repeat(15 * 1024 * 1024) }))
