@@ -68,10 +68,6 @@ export const urlAttributes: readonly string[] = Object.freeze([
 /** SVG elements that set another attribute over time: their to, from, by and values can be URLs. */
 export const animationElements: readonly string[] = Object.freeze(['animate', 'set', 'animatemotion', 'animatetransform'])
 
-/** Start tags after which a browser reads what follows in another way: inserted markup with one is read again. */
-const opensReading =
-    /<(?:svg|math|noscript|script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext|template|select)(?![^\t\n\f\r />])/i
-
 /** In HTML, elements whose content is not markup: it ends only at the element's own end tag (<plaintext> never ends). */
 const rawElements: readonly string[] = Object.freeze([
     'script',
@@ -308,20 +304,26 @@ export class Reader {
     // the text being read
     #text = ''
     #index = 0
-    /** Reading markup from a value (an `Html`), checked as HTML in its own template. */
-    #inserting = false
+    /**
+     * Reading markup from a value that was checked by `html` in its own template, read from where that started, and
+     * lands in another state: it is refused where a browser reads it in another way than it was checked.
+     */
+    #strict = false
     #refusal: string | null = null
 
-    /** Reads static text; returns why the markup cannot go here when `inserted` markup from a value is read. */
-    read(text: string, inserted = false): string | null {
+    /**
+     * Reads static text; returns why the markup cannot go here when `inserted` markup from a value is read (`strict`:
+     * markup checked in another state, see `#strict`).
+     */
+    read(text: string, inserted = false, strict = false): string | null {
         if (text === '') return null
         this.#last = text
         this.#text = text
-        this.#inserting = inserted
+        this.#strict = strict
         this.#refusal = null
         this.#from = 0
-        // markup from a value was checked from its start as HTML text: it must not leave raw text or CDATA it lands in
-        const within = inserted && (this.#mode === 'raw' || this.#mode === 'cdata') ? this.#mode : null
+        // checked markup was read from its start as HTML text: it must not leave raw text or CDATA it lands in
+        const within = strict && (this.#mode === 'raw' || this.#mode === 'cdata') ? this.#mode : null
         for (let index = 0; index < text.length; index++) {
             this.#index = index
             const character = text[index]!
@@ -352,7 +354,7 @@ export class Reader {
                             this.#unsure(
                                 'A value cannot follow <![CDATA[ with a > before its ]]> inside <svg> or <math>, after elements that were not closed in order: a browser may read it as a comment that ends at the first >.',
                             )
-                        else if (inserted)
+                        else if (strict)
                             this.#refusal =
                                 'Markup with <![CDATA[ … > … ]]> cannot go inside <svg> or <math>: it was checked as HTML, where it ends at the first >, and a browser reads it as SVG or MathML, where it ends at ]]>. Write it in the same template as the <svg>.'
                     }
@@ -442,19 +444,24 @@ export class Reader {
     }
 
     /**
-     * Markup from a value, inserted as it is: read as static text where how a browser reads it decides how it reads the
-     * rest (inside <svg>, <math> and <noscript>, markup that opens them or an element whose content is not markup, and
-     * markup that may end inside a tag or a comment). `closed` says it is known to end outside any tag or comment.
-     * Returns why it cannot go here, if so.
+     * Markup from a value, inserted as it is: read as static text, to know how a browser reads the rest of the template.
+     * `checked` says `html` checked its values in its own template, read from the state a reader starts in, and
+     * `settled` that the reader ended there too: such markup is not read again where it lands in that state, and is
+     * refused where it lands in another one and a browser reads it in another way there. Markup that holds no value
+     * (from `html.raw()`) is read where it lands, and not refused. Returns why the markup cannot go here, if so.
      */
-    insert(markup: string, closed: boolean): string | null {
-        if (closed && this.#stack.length === 0 && !this.#noscript && !opensReading.test(markup)) return null
-        return this.read(markup, true)
+    insert(markup: string, settled: boolean, checked: boolean): string | null {
+        const start = this.settled()
+        if (start && settled) return null
+        return this.read(markup, true, checked && !start)
     }
 
-    /** Whether the text read so far ends outside any tag, comment or element whose content is not markup. */
-    closed(): boolean {
-        return this.#mode === 'text'
+    /**
+     * Whether the reader is in the state it starts in: in element text, outside SVG, MathML, <noscript> and <select>,
+     * and with no doubt about the rest of the template.
+     */
+    settled(): boolean {
+        return this.#mode === 'text' && this.#stack.length === 0 && !this.#noscript && !this.#select && this.#doubt === null
     }
 
     /** Where the next value lands. `next` is the static text after it. */
@@ -651,7 +658,7 @@ export class Reader {
             // only inside SVG and MathML; in HTML it is a comment up to `>`
             this.#mode = 'cdata'
             const region = this.#region()
-            this.#cdata = region >= 0 && this.#stack[region]!.inexact ? 'unsure' : this.#inserting ? 'inserted' : 'sure'
+            this.#cdata = region >= 0 && this.#stack[region]!.inexact ? 'unsure' : this.#strict ? 'inserted' : 'sure'
             return index + 8
         }
         if (next === '!' || next === '?') {
@@ -831,7 +838,7 @@ export class Reader {
                 return this.#htmlStart(name, selfClosing)
             }
             const namespace = this.#current()!.namespace as 'svg' | 'math'
-            if (this.#inserting && rawElements.includes(name)) this.#checkInserted(name)
+            if (this.#strict && rawElements.includes(name)) this.#checkInserted(name)
             if (!selfClosing) stack.push({ name, namespace, point: this.#point(name, namespace), inexact: false })
             return 'text'
         }
@@ -891,7 +898,7 @@ export class Reader {
      */
     #foreignInSelect(name: string): void {
         const content = name === 'svg' ? 'SVG' : 'MathML'
-        if (this.#inserting) {
+        if (this.#strict) {
             this.#refusal = `Markup with <${name}> cannot go inside <select>: browsers differ on whether it starts ${content} content there. Put the <${name}> outside the <select>.`
         } else {
             this.#unsure(

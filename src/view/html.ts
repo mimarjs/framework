@@ -30,23 +30,28 @@ export function isHtml(value: unknown): value is Html {
     return value instanceof Html
 }
 
-/** Markup made by `html` from a template, which knows whether it ends outside any tag or comment, where it started. */
-class Rendered extends Html {
-    readonly #closed: boolean
+/** Passed by `render` alone: markup made in another way, such as by `new` on `Rendered`, is read as `html.raw()` markup. */
+const made: unique symbol = Symbol('made')
 
-    constructor(text: string, closed: boolean) {
+/** Markup made by `html` from a template, which knows whether its reader ended in the state it started in. */
+class Rendered extends Html {
+    /** Made by `render`: its values were checked in its own template. */
+    readonly #made: boolean
+    readonly #settled: boolean
+
+    constructor(text: string, settled: boolean, token?: symbol) {
         super(text)
-        this.#closed = closed
+        this.#made = token === made
+        this.#settled = this.#made && settled
     }
 
     /**
-     * Whether a value's markup is known to end outside any tag or comment: text, and markup made by `html` from a
-     * template that does. Other markup, such as from `html.raw()`, is read where it lands.
+     * Reads a value's markup where it lands, a piece at a time: `text` is how it is written. Markup made by `html` is
+     * read as markup whose values were checked; text and markup from `html.raw()` hold no value.
      */
-    static closed(value: unknown): boolean {
-        if (value instanceof Rendered) return value.#closed
-        if (isHtml(value)) return false
-        return !Array.isArray(value) || value.every((item) => Rendered.closed(item))
+    static insert(reader: Reader, value: unknown, text: string): string | null {
+        if (isHtml(value) && #made in value) return reader.insert(text, value.#settled, value.#made)
+        return reader.insert(text, !isHtml(value), false)
     }
 }
 
@@ -188,6 +193,18 @@ function holdsHtml(value: unknown): boolean {
     return isHtml(value) || (Array.isArray(value) && value.some(holdsHtml))
 }
 
+/**
+ * A value that holds markup, in element text: each piece is read where it lands, to know how a browser reads the rest
+ * of the template. Throws if a piece cannot go there.
+ */
+function insertValue(reader: Reader, value: unknown): string {
+    if (Array.isArray(value)) return value.map((item) => insertValue(reader, item)).join('')
+    const text = textValue(value)
+    const refusal = Rendered.insert(reader, value, text)
+    if (refusal !== null) throw new UnsafeInterpolationError(refusal)
+    return text
+}
+
 function render(strings: readonly string[], values: readonly unknown[]): Html {
     if (values.length === 0) return new Html(strings[0]!)
     const reader = new Reader()
@@ -206,12 +223,7 @@ function render(strings: readonly string[], values: readonly unknown[]): Html {
         const value = values[index]
         switch (place.kind) {
             case 'text': {
-                const text = textValue(value)
-                output += text
-                if (holdsHtml(value)) {
-                    const refusal = reader.insert(text, Rendered.closed(value))
-                    if (refusal !== null) throw new UnsafeInterpolationError(refusal)
-                }
+                output += holdsHtml(value) ? insertValue(reader, value) : textValue(value)
                 break
             }
             case 'attribute':
@@ -248,7 +260,7 @@ function render(strings: readonly string[], values: readonly unknown[]): Html {
             output = output.slice(0, start) + unsafeUrl + output.slice(end)
         }
     }
-    return new Rendered(output, reader.closed())
+    return new Rendered(output, reader.settled(), made)
 }
 
 /**
