@@ -1,9 +1,11 @@
 // Encryption and signing with the application key (APP_KEY), with rotation through APP_PREVIOUS_KEYS.
 //
-// Encryption is AES-256-GCM with a random 96-bit nonce. The payload is base64url(JSON { v, k, n, c, t }) where `k` is the
-// key id (the first 8 hex characters of the key's SHA-256), so decryption picks the right key without trying each one.
-// Every use gets its own sub-key, derived from APP_KEY with HKDF and a fixed label, so a value made for one use can
-// never be replayed as another.
+// Encryption is AES-256-GCM with a random 96-bit nonce. The payload is base64url(JSON { v: 2, k, s, n, c, t }) where `k`
+// is the key id (the first 8 hex characters of the key's SHA-256), so decryption picks the right key without trying each
+// one. Every use gets its own sub-key, derived from APP_KEY with HKDF and a fixed label, so a value made for one use can
+// never be replayed as another. Every value gets its own key too, derived from that sub-key with HKDF and the random
+// 16-byte salt `s`, so the limit AES-GCM puts on the number of values one key encrypts (about 2^32 with random nonces)
+// never comes near. Payloads of the first version ({ v: 1, k, n, c, t }, encrypted with the sub-key itself) still decrypt.
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { MimarError } from '../errors/index.ts'
 import { scope } from '../scope/index.ts'
@@ -56,6 +58,21 @@ function derive(master: Key, label: string): Key {
 }
 
 const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url')
+
+/** The key of one value: derived from the purpose's sub-key and the value's own random salt. */
+function messageKey(key: Key, salt: Buffer): Buffer {
+    return Buffer.from(hkdfSync('sha256', key.bytes, salt, 'mimar message', 32))
+}
+
+/** The payload's fields, or null when it is not a payload's JSON at all. */
+function fieldsOf(payload: string): { v?: unknown; k?: unknown; s?: unknown; n?: unknown; c?: unknown; t?: unknown } | null {
+    try {
+        const parsed: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+        return parsed !== null && typeof parsed === 'object' ? parsed : null
+    } catch {
+        return null
+    }
+}
 
 /**
  * The bytes of `text`, or null when `text` is not exactly what base64url() writes. Node's decoder skips characters
@@ -114,44 +131,66 @@ export class Encrypter {
 
     encryptString(text: string): string {
         const key = this.#encryption[0]!
+        const salt = randomBytes(16)
         const nonce = randomBytes(12)
-        const cipher = createCipheriv('aes-256-gcm', key.bytes, nonce)
-        cipher.setAAD(Buffer.from(`v1:${key.id}`))
+        const cipher = createCipheriv('aes-256-gcm', messageKey(key, salt), nonce)
+        cipher.setAAD(Buffer.from(`v2:${key.id}`))
         const ciphertext = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()])
         return base64url(
             Buffer.from(
-                JSON.stringify({ v: 1, k: key.id, n: base64url(nonce), c: base64url(ciphertext), t: base64url(cipher.getAuthTag()) }),
+                JSON.stringify({
+                    v: 2,
+                    k: key.id,
+                    s: base64url(salt),
+                    n: base64url(nonce),
+                    c: base64url(ciphertext),
+                    t: base64url(cipher.getAuthTag()),
+                }),
             ),
         )
     }
 
     decryptString(payload: string): string {
-        let parsed: { v?: unknown; k?: unknown; n?: unknown; c?: unknown; t?: unknown }
-        try {
-            parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
-        } catch {
-            throw new DecryptError()
-        }
-        if (parsed === null || typeof parsed !== 'object' || parsed.v !== 1) throw new DecryptError()
-        const { k, n, c, t } = parsed
+        const fields = fieldsOf(payload)
+        if (fields === null) throw new DecryptError()
+        const { v, k, s, n, c, t } = fields
         if (typeof k !== 'string' || typeof n !== 'string' || typeof c !== 'string' || typeof t !== 'string') throw new DecryptError()
-        // A payload is accepted only as encryptString() writes it: these five fields in this order, nothing else, and
+        // A payload is accepted only as encryptString() writes it: its version's fields in this order, nothing else, and
         // each value spelled exactly. Otherwise many strings would decrypt to the same value.
-        if (base64url(Buffer.from(JSON.stringify({ v: 1, k, n, c, t }))) !== payload) throw new DecryptError()
+        let written: string
+        if (v === 2 && typeof s === 'string') written = JSON.stringify({ v: 2, k, s, n, c, t })
+        else if (v === 1) written = JSON.stringify({ v: 1, k, n, c, t })
+        else throw new DecryptError()
+        if (base64url(Buffer.from(written)) !== payload) throw new DecryptError()
         const key = this.#encryption.find((candidate) => candidate.id === k)
         if (key === undefined) throw new DecryptError()
         const nonce = decodeExactly(n)
         const ciphertext = decodeExactly(c)
         const tag = decodeExactly(t)
         if (nonce === null || ciphertext === null || tag === null || nonce.length !== 12 || tag.length !== 16) throw new DecryptError()
+        let cipherKey = key.bytes
+        if (v === 2) {
+            const salt = decodeExactly(s as string)
+            if (salt === null || salt.length !== 16) throw new DecryptError()
+            cipherKey = messageKey(key, salt)
+        }
         try {
-            const decipher = createDecipheriv('aes-256-gcm', key.bytes, nonce)
-            decipher.setAAD(Buffer.from(`v1:${key.id}`))
+            const decipher = createDecipheriv('aes-256-gcm', cipherKey, nonce)
+            decipher.setAAD(Buffer.from(`v${v}:${key.id}`))
             decipher.setAuthTag(tag)
             return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
         } catch {
             throw new DecryptError()
         }
+    }
+
+    /**
+     * Whether `payload` is written in the current format with the current key. A value that decrypts and is current
+     * need not be encrypted again; one made with a previous key, or by an earlier release, should be.
+     */
+    isCurrent(payload: string): boolean {
+        const fields = fieldsOf(payload)
+        return fields !== null && fields.v === 2 && fields.k === this.#encryption[0]!.id
     }
 
     encrypt(value: JsonValue): string {
