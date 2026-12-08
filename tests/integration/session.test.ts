@@ -30,6 +30,16 @@ const application = setup
             route.get('/status', () => json({ status: flash.get('status') ?? null }))
             route.get('/sign-up', () => json({ errors: errors.all(), email: old('email') ?? null, password: old('password') ?? null }))
             route.post('/sign-up', async (request: HttpRequest) => json(await request.validate(SignUp)))
+            route.get('/errors', () =>
+                json(
+                    ['constructor', 'toString', 'email'].map((field) => ({
+                        has: errors.has(field),
+                        get: errors.get(field),
+                        first: errors.first(field),
+                        inAll: typeof errors.all()[field],
+                    })),
+                ),
+            )
             route.get('/old', () =>
                 json(
                     Object.fromEntries(
@@ -107,6 +117,18 @@ describe('sessions over HTTP', () => {
         form.assertJson({ email: 'nope', password: null })
         assert.deepEqual(Object.keys(form.json<{ errors: object }>().errors).sort(), ['email', 'password'])
         ;(await instance.get('/sign-up')).assertJson({ errors: {}, email: null })
+        await instance.app.close()
+    })
+
+    test('errors gives the messages of the fields that failed, and nothing an object inherits', async () => {
+        const instance = await app()
+        const none = { has: false, get: [], first: null, inAll: 'undefined' }
+        ;(await instance.get('/errors')).assertJson([none, none, none])
+        await instance.post('/sign-up', { form: { email: 'nope', password: 'long enough' }, headers: { accept: 'text/html' } })
+        const email = (await instance.get('/errors')).json<{ has: boolean; first: string; inAll: string }[]>()[2]!
+        assert.deepEqual([email.has, email.inAll], [true, 'object'])
+        assert.match(email.first, /valid email/)
+        ;(await instance.get('/errors')).assertJson([none, none, none])
         await instance.app.close()
     })
 
