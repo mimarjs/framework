@@ -2,7 +2,7 @@
 // is compiled from them once, at boot.
 import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
-import { defaultLimits, file, type Handler, type Limits, type Method, type Middleware, redirect } from '../http/index.ts'
+import { defaultLimits, defaultTimeout, file, type Handler, type Limits, type Method, type Middleware, redirect } from '../http/index.ts'
 import type { DurationInput } from '../support/index.ts'
 import { joinPaths, type PathParams, parsePath } from './paths.ts'
 import type { HeadData } from '../view/index.ts'
@@ -283,7 +283,7 @@ export class RouterRecorder implements Router {
         const without: unknown[] = []
         const constraints: Record<string, Constraint> = {}
         let limits: Limits = { ...defaultLimits }
-        let timeout: DurationInput | false = '30s'
+        let timeout: DurationInput | false = defaultTimeout
         for (const options of this.#stack) {
             if (options.prefix) prefix = joinPaths(prefix, options.prefix)
             middleware.push(...(options.middleware ?? []))

@@ -437,6 +437,29 @@ describe('safety limits', () => {
         assert.equal(reached, false)
     })
 
+    test('a form read before routing at a path without routes keeps to the default route timeout', async (t) => {
+        const { call } = kernel((route) => route.get('/page', () => text('page')), {
+            middleware: { global: [spoofMethod()], web: [], api: [] },
+        })
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const answer = call('/nowhere', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            // a body that never arrives
+            body: new ReadableStream({ pull: () => new Promise(() => {}) }),
+            duplex: 'half',
+        } as RequestInit).then((response) => response.status)
+        const settled = async () => {
+            for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve))
+            return Promise.race([answer, 'waiting'])
+        }
+        assert.equal(await settled(), 'waiting')
+        t.mock.timers.tick(29_000)
+        assert.equal(await settled(), 'waiting')
+        t.mock.timers.tick(1_000)
+        assert.equal(await settled(), 503)
+    })
+
     test('a handler does not start once its route has run out of time in middleware', async () => {
         let started = false
         const slow: Middleware = async (request, next) => {

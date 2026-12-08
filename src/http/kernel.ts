@@ -31,7 +31,7 @@ import {
 } from './request.ts'
 import { renderError, renderOwn } from './render.ts'
 import { file, fromWebResponse, HttpResponse } from './response.ts'
-import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
+import { defaultLimits, defaultTimeout, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
 
 /** The request as the kernel receives it from a Node server, `app.fetch` or the test client. */
@@ -509,7 +509,8 @@ export class HttpKernel {
             if (timeout === null || (timeout !== false && (allowed === false || milliseconds(allowed) > milliseconds(timeout))))
                 timeout = allowed
         }
-        return { body: body ?? defaultLimits.body, timeout: timeout ?? false }
+        // A path without such routes keeps to the defaults: it is answered 404 or 405 once the form is read.
+        return { body: body ?? defaultLimits.body, timeout: timeout ?? defaultTimeout }
     }
 
     #pipeline(route: ResolvedRoute): (request: HttpRequest) => Promise<HttpResponse> {
