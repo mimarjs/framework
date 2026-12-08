@@ -13,7 +13,7 @@ import type { DiskConfig, DiskDriver, DiskStat, TemporaryUploadUrl } from './dri
 import { FileNotFoundError, StorageError } from './errors.ts'
 import { urlPath } from './local.ts'
 import { mimeTypeOf } from './mime.ts'
-import { directoryPath, filePath, joinPath } from './path.ts'
+import { directoryPath, filePath, joinPath, UnsafePathError } from './path.ts'
 
 /** What `mimar:storage.operation` publishes for each operation on a disk. */
 export interface StorageOperationEvent {
@@ -52,8 +52,15 @@ export interface DiskOptions {
     readonly appUrl: string
 }
 
-/** Types a browser may run script in: served from a disk, they are sandboxed so an uploaded page cannot act as the site. */
-const scriptable = /^(text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/xml|application\/xml)\b/i
+/**
+ * Types a browser may run script in: served from a disk, they are sandboxed so an uploaded page cannot act as the site.
+ * Every XML type counts (`text/xml`, `image/svg+xml`, `application/atom+xml`…): a browser reads any of them as a document
+ * and runs the XHTML scripts in it. A browser reads a list of types (`text/plain, text/html`) by its last valid one, so
+ * each is checked.
+ */
+function scriptable(type: string): boolean {
+    return type.split(',').some((part) => /^text\/html\b|[/+]xml\b/i.test(part.trim()))
+}
 
 function contentDisposition(kind: 'inline' | 'attachment', name: string): string {
     const plain = name.replace(/[^\x20-\x7e]|["\\]/g, '_')
@@ -276,9 +283,13 @@ export class Disk {
         return this.#trace('makeDirectory', folder, () => this.driver.makeDirectory(folder))
     }
 
-    /** Removes a folder and everything in it. */
+    /**
+     * Removes a folder and everything in it. The root (`''`, `.`, `./`) is refused: a folder name built from data that
+     * turns out empty must not empty the whole disk.
+     */
     async deleteDirectory(path: string): Promise<void> {
         const folder = directoryPath(path)
+        if (folder === '') throw new UnsafePathError(path, 'it names the root of the disk, and deleteDirectory() removes a folder in it')
         return this.#trace('deleteDirectory', folder, () => this.driver.deleteDirectory(folder))
     }
 
@@ -364,7 +375,7 @@ export class Disk {
                     ? contentDisposition('inline', file.slice(file.lastIndexOf('/') + 1))
                     : contentDisposition('attachment', options.download),
         }
-        if (scriptable.test(type)) headers['content-security-policy'] = 'sandbox'
+        if (scriptable(type)) headers['content-security-policy'] = 'sandbox'
         if (range !== null) headers['content-range'] = `bytes ${range.start}-${range.end}/${stat.size}`
         const driver = this.driver
         const produce = async (write: (chunk: Uint8Array) => Promise<void>) => {

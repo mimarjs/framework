@@ -1,4 +1,5 @@
 // Maintenance mode (`mimar down` / `mimar up`) and form method spoofing: global middleware that runs before routing.
+import { timingSafeEqual } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { Encrypter } from '../crypt/index.ts'
@@ -6,7 +7,7 @@ import { HttpError } from '../errors/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import { matches } from '../str/index.ts'
 import { defineMiddleware } from './middleware.ts'
-import { HttpRequest } from './request.ts'
+import { HttpRequest, mediaTypeOf } from './request.ts'
 import { redirect } from './response.ts'
 import type { Middleware } from './types.ts'
 
@@ -92,6 +93,13 @@ export class MaintenanceMode {
 
 const bypassCookie = 'mimar_maintenance'
 
+/** Compares in time that does not depend on where the two differ, so the secret cannot be guessed a character at a time. */
+function same(given: string, expected: string): boolean {
+    const a = Buffer.from(given)
+    const b = Buffer.from(expected)
+    return a.length === b.length && timingSafeEqual(a, b)
+}
+
 /**
  * Answers 503 while the application is down (the file `mimar down` writes exists), except for paths in `except` and for
  * browsers that visited /<secret>. The health route is answered before this runs. Given the application's
@@ -103,13 +111,17 @@ export const maintenance = defineMiddleware(
         return async (request, next) => {
             const state = mode.data()
             if (state === null || matches(options.except ?? [], request.path)) return next(request)
-            if (state.secret !== null) {
+            // An empty secret is none: its path would be `/`, the home page every visitor asks for.
+            if (state.secret) {
                 const encrypter = currentApplication('maintenance()').resolve(Encrypter).forPurpose('maintenance')
-                if (request.path === `/${state.secret}`) {
-                    return redirect('/').cookie(bypassCookie, encrypter.sign(state.secret), { maxAge: 12 * 3600, raw: true })
+                // The cookie is for this time down only: one handed out during an earlier one does not let a browser in
+                // later, even with the same secret.
+                const pass = `${state.time}:${state.secret}`
+                if (same(request.path, `/${state.secret}`)) {
+                    return redirect('/').cookie(bypassCookie, encrypter.sign(pass), { maxAge: 12 * 3600, raw: true })
                 }
                 const cookie = HttpRequest.rawCookie(request, bypassCookie)
-                if (cookie !== null && encrypter.verify(state.secret, cookie)) return next(request)
+                if (cookie !== null && encrypter.verify(pass, cookie)) return next(request)
             }
             throw new HttpError(503, 'Service Unavailable', state.retry === null ? {} : { 'retry-after': String(state.retry) })
         }
@@ -125,7 +137,7 @@ export const spoofMethod = defineMiddleware(
     (): Middleware => async (request, next) => {
         if (request.method === 'POST') {
             let wanted = request.url.searchParams.get('_method')
-            if (wanted === null && /application\/x-www-form-urlencoded/i.test(request.header('content-type') ?? '')) {
+            if (wanted === null && mediaTypeOf(request.header('content-type')) === 'application/x-www-form-urlencoded') {
                 wanted = new URLSearchParams(await request.text()).get('_method')
             }
             const method = wanted?.toUpperCase()

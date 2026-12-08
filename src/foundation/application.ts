@@ -527,11 +527,11 @@ export class Application implements ScopeApplication, Services {
         const problem = (code: string, message: string, extra: Partial<StartupProblem> = {}) => problems.push({ code, message, ...extra })
 
         // 1. Environment
-        const { values } = resolveEnvironment({
+        const { values, problems: fileProblems } = resolveEnvironment({
             basePath: this.basePath,
             ...(this.#overrides.env ? { overrides: this.#overrides.env } : {}),
         })
-        const env = createEnv(values)
+        const env = createEnv(values, fileProblems)
 
         // 2. Configuration: environment defaults → providers' config hooks → the application's config/ files
         const built = frameworkConfig(env)

@@ -97,7 +97,10 @@ export declare class Disk {
     allDirectories(directory?: string): Promise<string[]>;
     /** Makes a folder. On S3, where folders are only prefixes, it writes an empty marker. */
     makeDirectory(path: string): Promise<void>;
-    /** Removes a folder and everything in it. */
+    /**
+     * Removes a folder and everything in it. The root (`''`, `.`, `./`) is refused: a folder name built from data that
+     * turns out empty must not empty the whole disk.
+     */
     deleteDirectory(path: string): Promise<void>;
     /** The file's public URL. A disk whose files are private has none: give a temporary URL instead. */
     url(path: string): string;

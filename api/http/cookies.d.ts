@@ -17,7 +17,10 @@ export interface ResponseCookie {
     readonly value: string;
     readonly options: Readonly<CookieOptions>;
 }
-/** The Set-Cookie header for a cookie. `secure` is the default for Secure when the options do not say. */
+/**
+ * The Set-Cookie header for a cookie. `secure` is the default for Secure when the options do not say. Throws
+ * E_INVALID_COOKIE for a cookie a browser would misread or silently refuse.
+ */
 export declare function serializeCookie(cookie: ResponseCookie, secure: boolean): string;
 /**
  * Encrypts a cookie's value for encryptCookies(). The name is sealed in with the value, so a value cannot be moved to

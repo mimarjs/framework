@@ -91,6 +91,8 @@ async function startDev(
         APP_ENV: 'local',
         APP_KEY: key,
         LOG_CHANNEL: 'null',
+        // Sessions in the cookie: the application has no sessions table for the default driver.
+        SESSION_DRIVER: 'cookie',
         VITE_PORT: String(await freePort()),
         ...env,
     }

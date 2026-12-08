@@ -247,6 +247,27 @@ describe('URL generation', () => {
         })
     })
 
+    test('a parameter cannot change the path: empty, "." and ".." are refused', () => {
+        run(table, () => {
+            // `/posts/..` is `/` to a browser and to the router, and a signature would be made for that path.
+            for (const post of ['', '.', '..']) {
+                assert.throws(() => route(posts.show, { post }), { code: 'E_INVALID_ROUTE_PARAMETER' }, JSON.stringify(post))
+                assert.throws(() => signedRoute(posts.show, { post }), { code: 'E_INVALID_ROUTE_PARAMETER' })
+            }
+            for (const path of ['../../admin', 'a/../b', 'a//b', '/a', 'a/', 'a/.']) {
+                assert.throws(() => route(files.show, { path }), { code: 'E_INVALID_ROUTE_PARAMETER' }, path)
+            }
+            assert.throws(() => route(files.show, { path: '..' }), {
+                message:
+                    'route(): the parameter `path` is "..", which would change the path. A parameter, or a segment of the rest of the path, cannot be empty, "." or "..".',
+            })
+            // Dots inside a segment are only characters.
+            assert.equal(route(files.show, { path: '.well-known/a..b/c.' }), '/files/.well-known/a..b/c.')
+            assert.equal(route(posts.show, { post: '...' }), '/posts/...')
+            assert.equal(route(posts.show, { post: 'a/b' }), '/posts/a%2Fb')
+        })
+    })
+
     test('absolute URLs use the current request, or the application URL', () => {
         run(table, () => assert.equal(url.route(posts.show, { post: 1 }), 'http://localhost:8000/posts/1'))
         const request = {
@@ -266,6 +287,24 @@ describe('URL generation', () => {
         )
     })
 
+    test('url.previous() is the Referer only when it is a web page of this site', () => {
+        const previous = (referer: string) => {
+            const request = { url: new URL('https://shop.test/posts'), method: 'GET', header: () => referer } as unknown as HttpRequest
+            return run(table, () => requestSlot.with(request, () => url.previous('/home')))
+        }
+        assert.equal(previous('https://shop.test/cart?x=1'), 'https://shop.test/cart?x=1')
+        for (const referer of [
+            'https://evil.test/cart',
+            'https://shop.test.evil.test/cart',
+            'https://evil.test/https://shop.test/',
+            'javascript://shop.test/%0aalert(1)',
+            'data://shop.test/x',
+            'not a url',
+        ]) {
+            assert.equal(previous(referer), 'https://shop.test/home', referer)
+        }
+    })
+
     test('signed URLs verify, expire, and refuse changes', async () => {
         const { verifySignedUrl } = await import('../../src/http/index.ts')
         run(table, () => {
@@ -274,6 +313,12 @@ describe('URL generation', () => {
             const changed = new URL(signed)
             changed.searchParams.set('ref', 'other')
             assert.equal(verifySignedUrl(changed), false)
+            // The path is signed: the signature for post 5 is no signature for post 6, nor for another route.
+            for (const pathname of ['/posts/6', '/posts/5/edit', '/files/posts/5', '/posts/5/']) {
+                const moved = new URL(signed)
+                moved.pathname = pathname
+                assert.equal(verifySignedUrl(moved), false, pathname)
+            }
             const temporary = new URL(temporarySignedRoute(posts.show, '30 minutes', { post: 5 }))
             assert.equal(
                 temporary.searchParams.get('expires'),

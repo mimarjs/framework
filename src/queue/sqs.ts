@@ -24,6 +24,8 @@ const spillAbove = 256 * 1024 - 4096
 const attemptsAttribute = 'mimar_attempts'
 const dueAttribute = 'mimar_due'
 const spilledAttribute = 'mimar_spilled'
+/** The cache keys envelopes spill into: `#message` writes `mimar:queue:sqs:` and a random UUID. */
+const spilledKey = /^mimar:queue:sqs:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** An error SQS answered with. */
 export class SqsError extends MimarError {
@@ -298,9 +300,12 @@ export class SqsQueueDriver implements QueueDriver {
             await this.#request('DeleteMessage', queue, { QueueUrl: url, ReceiptHandle: message.ReceiptHandle })
             return null
         }
-        const spilled = attribute(spilledAttribute) ?? null
+        // The attribute is the message's to say, and sending to a queue is a narrower right than using the cache: a key
+        // this driver did not write is never read (and so never forgotten); its job is unreadable, like a key gone.
+        const named = attribute(spilledAttribute) ?? null
+        const spilled = named !== null && spilledKey.test(named) ? named : null
         let envelope = message.Body
-        if (spilled !== null) envelope = (await this.#options.cache().get<string>(spilled)) ?? ''
+        if (named !== null) envelope = spilled === null ? '' : ((await this.#options.cache().get<string>(spilled)) ?? '')
         const job: ReservedJob = {
             id: message.MessageId,
             queue,

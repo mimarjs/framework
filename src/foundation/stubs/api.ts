@@ -78,12 +78,10 @@ export const apiToken = authVia(async function apiToken(request) {
 })
 `
 
-export const tokensHandlerStub = `import { randomBytes } from 'node:crypto'
-import { hash, Password, type PasswordHash } from 'mimarjs/hash'
+export const tokensHandlerStub = `import { auth } from 'mimarjs/auth'
 import { created, type HttpRequest, noContent, rateLimit } from 'mimarjs/http'
 import { anyone, input, v, ValidationError } from 'mimarjs/validation'
 import { ApiToken } from 'app/models/api-token'
-import { User } from 'app/models/user'
 
 const IssueToken = input({
     email: v.string().required().email().max(255).lowercase(),
@@ -92,9 +90,6 @@ const IssueToken = input({
     // What the token is for, such as "Ada's phone": a list of the user's tokens shows it.
     deviceName: v.string().required().max(80),
 }).authorize(anyone)
-
-/** A hash to check when no account has the address, so an unknown address takes as long as a wrong password. */
-const unknownAccount: { hash?: Promise<PasswordHash> } = {}
 
 /**
  * Signs in with an address and a password, and answers with a new token. Five wrong tries a minute for one address
@@ -107,10 +102,9 @@ export async function store(request: HttpRequest) {
     if (!attempt.allowed) {
         throw ValidationError.withMessages({ email: \`Too many attempts. Try again in \${attempt.retryAfter} seconds.\` })
     }
-    const user = await User.query().where('email', form.email).first()
-    unknownAccount.hash ??= hash.make(new Password(randomBytes(16).toString('hex')))
-    const valid = await hash.check(form.password, user?.password ?? (await unknownAccount.hash))
-    if (user === null || !valid) {
+    // An unknown address, a wrong password and an account without a usable one take the same time and get one answer.
+    const user = await auth.validate({ email: form.email, password: form.password })
+    if (user === null) {
         throw ValidationError.withMessages({ email: 'These credentials do not match our records.' })
     }
     await rateLimit.clear(key)
@@ -153,7 +147,7 @@ export default (route: Router) => {
 `
 
 export const tokensTestStub = `import assert from 'node:assert/strict'
-import { Password } from 'mimarjs/hash'
+import { Password, type PasswordHash } from 'mimarjs/hash'
 import { users } from 'app/database/factories/user'
 import { ApiToken } from 'app/models/api-token'
 import { test } from 'app/tests/setup'
@@ -177,11 +171,15 @@ test('the right password gets a token; only its hash is kept, and its use is rec
     assert.equal((await ApiToken.findOrFail(token.id)).lastUsedAt?.epochMilliseconds, now.add({ hours: 1 }).epochMilliseconds)
 })
 
-test('a wrong password and an unknown address get the same answer', async (app) => {
+test('a wrong password, an unknown address and an account without a usable password get the same answer', async (app) => {
     await app.create(users, { email: 'ada@example.com', password: new Password('password') })
+    // A bcrypt hash, as an account imported from another application keeps until its owner sets a new password.
+    const imported = '$2y$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW' as PasswordHash
+    await app.create(users, { email: 'grace@example.com', password: imported })
     const message = { email: 'These credentials do not match our records.' }
     ;(await app.post('/api/tokens', { json: { ...signIn, password: 'wrong-password' } })).assertUnprocessable().assertInvalid(message)
     ;(await app.post('/api/tokens', { json: { ...signIn, email: 'nobody@example.com' } })).assertUnprocessable().assertInvalid(message)
+    ;(await app.post('/api/tokens', { json: { ...signIn, email: 'grace@example.com' } })).assertUnprocessable().assertInvalid(message)
     ;(await app.post('/api/tokens', { json: { email: 'ada@example.com' } })).assertInvalid(['password', 'deviceName'])
     await app.assertDatabaseEmpty(ApiToken)
 })

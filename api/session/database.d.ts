@@ -1,4 +1,4 @@
-import type { DatabaseConnection } from '../db/index.ts';
+import { type DatabaseConnection } from '../db/index.ts';
 import type { Blueprint } from '../schema/index.ts';
 import type { Clock } from '../support/index.ts';
 import { type SessionData } from './session.ts';

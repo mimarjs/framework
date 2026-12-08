@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { compareSnapshot, updateSnapshot } from './api-snapshot.ts'
+import { auditedPackages } from './audit.ts'
 import { checkDocs, extractSamples } from './check-docs.ts'
 import { checkExports } from './check-exports.ts'
 import { checkLayers, findImports } from './check-layers.ts'
@@ -183,6 +184,20 @@ describe('check-exports', () => {
     test('a source directory that is not a module fails', () => {
         const root = makeRepository({ 'src/stray/thing.ts': 'export {}\n' })
         assert.match(checkExports(root).join('\n'), /src\/stray\/ is not a module listed in tools\/layers\.json/)
+    })
+})
+
+describe('audit', () => {
+    test('audits the runtime dependencies and every optional peer, not the development tools', () => {
+        const root = makeRepository(
+            {},
+            {
+                dependencies: { busboy: '^1.6.0' },
+                peerDependencies: { pg: '^8.23.0' },
+                devDependencies: { typescript: '^7.0.0' },
+            },
+        )
+        assert.deepEqual(auditedPackages(root), { busboy: '^1.6.0', pg: '^8.23.0' })
     })
 })
 

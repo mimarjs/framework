@@ -19,11 +19,13 @@ function check(path: unknown, kind: 'file' | 'directory'): string {
     if (/[\u0000-\u001f\u007f]/.test(path)) throw new UnsafePathError(path, 'it contains a control character such as NUL or a line break')
     if (path.includes('\\')) throw new UnsafePathError(path, 'it contains a backslash; separate folders with /')
     if (path.startsWith('/')) throw new UnsafePathError(path, 'it starts with /, but paths are relative to the disk; leave the / out')
-    if (/^[a-z]:/i.test(path)) throw new UnsafePathError(path, 'it starts with a drive letter')
     if (new TextEncoder().encode(path).byteLength > maxBytes) throw new UnsafePathError(path, `it is longer than ${maxBytes} bytes`)
     const segments = path.split('/')
     if (segments.includes('..')) throw new UnsafePathError(path, 'it contains a .. segment')
-    return segments.filter((segment) => segment !== '' && segment !== '.').join('/')
+    const normalized = segments.filter((segment) => segment !== '' && segment !== '.').join('/')
+    // Checked once `.` segments are gone, so that `./c:` is refused as `c:` is.
+    if (/^[a-z]:/i.test(normalized)) throw new UnsafePathError(path, 'it starts with a drive letter')
+    return normalized
 }
 
 /** A file's path on a disk: `reports/2026.csv`. `.` segments and repeated slashes are dropped. */

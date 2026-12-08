@@ -164,7 +164,9 @@ export interface TestOverrides {
 }
 /**
  * A fresh, booted copy of `app` for one test: its own container, configuration, routes and clock. APP_ENV is `testing`,
- * and APP_KEY is generated when neither the overrides nor .env set one.
+ * and APP_KEY is generated when neither the overrides nor .env set one. Sessions are kept in the test application's
+ * memory, as Laravel's phpunit.xml sets SESSION_DRIVER=array, unless the overrides name a driver (undefined for the
+ * application's own).
  */
 export declare function createTestApp(app: Application, overrides?: TestOverrides): Promise<TestApplication>;
 export interface TestSetup extends TestOverrides {

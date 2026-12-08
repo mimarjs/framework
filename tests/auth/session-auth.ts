@@ -7,6 +7,7 @@ import { auth } from 'mimarjs/auth'
 import { db } from 'mimarjs/db'
 import { Hasher, Password, type PasswordHash } from 'mimarjs/hash'
 import { rateLimit } from 'mimarjs/http'
+import { log } from 'mimarjs/log'
 import { schema } from 'mimarjs/schema'
 import { createTestApp, TestApplication, type TestResponse } from 'mimarjs/testing'
 import { application, createUsersTable, User } from './fixture.ts'
@@ -14,11 +15,13 @@ import { application, createUsersTable, User } from './fixture.ts'
 const password = 'correct-horse-battery'
 const rememberCookie = 'mimar-session-remember'
 
-/** A hasher that counts its checks. */
+/** A hasher that counts its checks and keeps the hashes it checked against. */
 class CountingHasher extends Hasher {
     checks = 0
+    readonly checked: string[] = []
     override check(given: Password, hashed: PasswordHash | string): Promise<boolean> {
         this.checks++
+        this.checked.push(hashed)
         return super.check(given, hashed)
     }
 }
@@ -91,6 +94,53 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 await client.assertGuest()
             })
 
+            test('an account whose stored password is not a hash fails like a wrong password, checking the stand-in, reported once', async () => {
+                const user = await createUser('ada@example.com')
+                const logged = await unit(async () => log.fake())
+                const hasher = instance.swap(Hasher, new CountingHasher('low'))
+                // An IP of its own, so these failures do not count against the other tests' sign-ins.
+                const client = browser().withIp('10.0.0.3')
+                const message = 'These credentials do not match our records.'
+                const unknown = await client.post('/login', { json: { email: 'nobody@example.com', password } })
+                unknown.assertUnprocessable().assertInvalid({ email: message })
+                const standIn = hasher.checked[0]
+                // Empty, a placeholder, a bcrypt hash imported from another application, and the right password each time.
+                const stored = ['', '!', '$2y$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW', '$2y$12$R9h/cIPz0gi.URNNX3kh2O']
+                for (const value of stored) {
+                    await unit(() => db.table('auth_users').where('id', user.id).update({ password: value }))
+                    const response = await client.post('/login', { json: { email: 'ada@example.com', password } })
+                    response.assertUnprocessable().assertInvalid({ email: message })
+                    assert.deepEqual(response.json(), unknown.json())
+                }
+                assert.equal(hasher.checks, 1 + stored.length)
+                assert.deepEqual(hasher.checked, Array(1 + stored.length).fill(standIn))
+                await client.assertGuest()
+                const reports = logged.records.filter((record) => record.level === 'error')
+                assert.equal(reports.length, 1, 'reported once for the account')
+                assert.match(
+                    reports[0]!.message,
+                    new RegExp(`^User ${user.id} cannot sign in with a password: its stored password is not an Argon2 hash`),
+                )
+                assert.equal((reports[0]!.context.error as { code?: string }).code, 'E_INVALID_HASH')
+            })
+
+            test('auth.validate() returns the user the credentials name, or null, and signs nobody in', async () => {
+                const user = await createUser('ada@example.com')
+                const hasher = instance.swap(Hasher, new CountingHasher('low'))
+                const validate = (email: string, given: string) => unit(() => auth.validate({ email, password: new Password(given) }))
+                assert.equal((await validate('ada@example.com', password))?.id, user.id)
+                assert.equal(await validate('ada@example.com', 'not-the-password'), null)
+                assert.equal(await validate('nobody@example.com', password), null)
+                await unit(() => db.table('auth_users').where('id', user.id).update({ password: '' }))
+                assert.equal(await validate('ada@example.com', password), null)
+                assert.equal(hasher.checks, 4)
+                await assert.rejects(
+                    unit(() => auth.validate({ email: 'ada@example.com', password } as never)),
+                    /auth\.validate\(\) takes the password as a Password, which v\.password\(\) gives: auth\.validate\(\{ email, password \}\)\./,
+                )
+                await browser().assertGuest()
+            })
+
             test('a hash made at an older cost is rehashed on sign-in', async () => {
                 const user = await createUser('ada@example.com')
                 instance.swap(Hasher, new Hasher('standard'))
@@ -160,6 +210,19 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 ;(await later.get('/whoami')).assertJson({ check: true, email: 'ada@example.com' })
                 await later.assertAuthenticated(await reload(user))
                 assert.equal((await reload(user)).rememberToken, token, 'signing in from the cookie keeps the token')
+            })
+
+            test('signing in from the cookie gives a session someone else planted a new id', async () => {
+                await createUser('ada@example.com')
+                const cookie = wireCookie(await signIn(browser(), 'ada@example.com', { remember: true }), rememberCookie)
+                // A session started before sign-in, whose id another person may know.
+                const client = browser()
+                const planted = (await client.get('/session-id')).text
+                const remembered = client.withUnencryptedCookie(rememberCookie, cookie)
+                const after = (await remembered.get('/session-id')).text
+                assert.notEqual(after, planted)
+                ;(await remembered.get('/whoami')).assertJson({ check: true, email: 'ada@example.com' })
+                assert.equal((await remembered.get('/session-id')).text, after)
             })
 
             test('the cookie lasts AUTH_REMEMBER_LIFETIME and is HttpOnly', async () => {
@@ -236,6 +299,15 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 // The password itself still works.
                 await signIn(browser(), 'ada@example.com')
             })
+
+            test('logoutOtherDevices() takes no password for an account whose stored one is not a hash', async () => {
+                const user = await createUser('ada@example.com')
+                await unit(() => db.table('auth_users').where('id', user.id).update({ password: '' }))
+                ;(await instance.actingAs(await reload(user)).post('/logout-other-devices', { json: { password } }))
+                    .assertUnprocessable()
+                    .assertInvalid({ password: 'The password is incorrect.' })
+                assert.equal((await reload(user)).password, '')
+            })
         })
 
         describe('middleware', () => {
@@ -245,6 +317,16 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 ;(await client.get('/dashboard?tab=posts')).assertRedirect('/login').assertSessionHas('_intended', '/dashboard?tab=posts')
                 await signIn(client, 'ada@example.com', { to: '/dashboard?tab=posts' })
                 ;(await client.get('/dashboard')).assertOk()
+            })
+
+            test('redirectIntended() goes only to a path on this site, else to the home page', async () => {
+                await createUser('ada@example.com')
+                for (const intended of ['//evil.example/x', '/\\evil.example/x', 'https://evil.example/x', 'dashboard']) {
+                    await signIn(browser().withSession({ _intended: intended }), 'ada@example.com', { to: '/home' })
+                }
+                await signIn(browser().withSession({ _intended: '/dashboard?tab=posts' }), 'ada@example.com', {
+                    to: '/dashboard?tab=posts',
+                })
             })
 
             test('authenticate() answers a JSON client with 401', async () => {

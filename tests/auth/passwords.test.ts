@@ -3,14 +3,17 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { type Application, StartupError } from 'mimarjs'
+import { passwords } from 'mimarjs/auth'
+import { MemoryCacheStore } from 'mimarjs/cache'
 import { generateKey } from 'mimarjs/crypt'
 import { Hasher, Password } from 'mimarjs/hash'
 import { log } from 'mimarjs/log'
 import { defineMail, type MailFake, mail, ResetPasswordMail } from 'mimarjs/mail'
 import { createTestApp, TestApplication, type TestOverrides } from 'mimarjs/testing'
+import { TestClock } from 'mimarjs/time'
 import { html } from 'mimarjs/view'
 import { setup } from '../fixtures/app/bootstrap.ts'
-import { application, createUsersTable, home, showLogin, User, verificationNotice, web } from './fixture.ts'
+import { application, createUsersTable, home, showLogin, showResetPassword, User, verificationNotice, web } from './fixture.ts'
 
 const password = 'correct-horse-battery'
 const env = { DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:', LOG_CHANNEL: 'null', HASH_COST: 'low', APP_URL: 'https://shop.test' }
@@ -140,6 +143,23 @@ describe('password reset', () => {
         })
     })
 
+    test('changing the password from the profile, or signing out other devices, ends the reset link', async () => {
+        await withApp(async ({ app, sent }) => {
+            const invalid = { email: 'This password reset token is invalid.' }
+            const first = await requestLink(app, sent)
+            assert.ok(await signsIn(app, 'ada@example.com', password))
+            ;(await app.post('/password', { json: { password: 'changed-on-the-profile' } })).assertOk()
+            ;(await resetWith(browser(app), first)).assertUnprocessable().assertInvalid(invalid)
+            assert.ok(await signsIn(browser(app), 'ada@example.com', 'changed-on-the-profile'))
+
+            app.travel('61 seconds')
+            const second = await requestLink(browser(app), sent)
+            ;(await app.post('/logout-other-devices', { json: { password: 'changed-on-the-profile' } })).assertOk()
+            ;(await resetWith(browser(app), second)).assertUnprocessable().assertInvalid(invalid)
+            assert.ok(await signsIn(browser(app), 'ada@example.com', 'changed-on-the-profile'))
+        })
+    })
+
     test('of two resets with one token at the same moment, one succeeds', async () => {
         await withApp(async ({ app, sent }) => {
             const token = await requestLink(app, sent)
@@ -176,6 +196,70 @@ describe('password reset', () => {
             ;(await app.get(`/reset-password/${token}?email=ada%40example.com`)).assertJson({ valid: true })
             ;(await resetWith(app, token)).assertOk()
         })
+    })
+
+    test("a token's age is checked on the application's clock, even when the cache keeps it longer", async () => {
+        // A store that expires entries by a clock of its own, as Redis does: travelling in the test does not move it.
+        const own = new TestClock()
+        own.freeze(Temporal.Instant.from('2026-12-05T10:00:00.250Z'))
+        const register: TestOverrides['register'] = (registrar) => registrar.cache().extend('own-clock', () => new MemoryCacheStore(own))
+        await withApp(
+            async ({ app, sent }) => {
+                const token = await requestLink(app, sent)
+                app.travel('59 minutes')
+                ;(await app.get(`/reset-password/${token}?email=ada%40example.com`)).assertJson({ valid: true })
+                app.travel('2 minutes')
+                ;(await app.get(`/reset-password/${token}?email=ada%40example.com`)).assertJson({ valid: false })
+                ;(await resetWith(app, token)).assertUnprocessable().assertInvalid({ email: 'This password reset token is invalid.' })
+            },
+            { env: { CACHE_STORE: 'own-clock' }, register },
+        )
+    })
+
+    test('before it resolves, a known and an unknown address do the same cache work; the token is kept with the mail, after', async () => {
+        const operations: string[] = []
+        class RecordingStore extends MemoryCacheStore {
+            override get(key: string) {
+                operations.push('get')
+                return super.get(key)
+            }
+            override put(key: string, value: string, ttl: number | null) {
+                operations.push('put')
+                return super.put(key, value, ttl)
+            }
+            override add(key: string, value: string, ttl: number | null) {
+                operations.push('add')
+                return super.add(key, value, ttl)
+            }
+            override increment(key: string, by: number) {
+                operations.push('increment')
+                return super.increment(key, by)
+            }
+            override forget(key: string) {
+                operations.push('forget')
+                return super.forget(key)
+            }
+        }
+        const register: TestOverrides['register'] = (registrar) =>
+            registrar.cache().extend('recording', (context) => new RecordingStore(context.clock))
+        await withApp(
+            async ({ app, sent }) => {
+                const send = async (email: string) => {
+                    const before = await app.app.scope(async () => {
+                        await passwords.sendResetLink(email, showResetPassword)
+                        return operations.splice(0)
+                    })
+                    return { before, after: operations.splice(0) }
+                }
+                const known = await send('ada@example.com')
+                const unknown = await send('nobody@example.com')
+                assert.deepEqual(known.before, unknown.before)
+                assert.deepEqual(known.after, ['add', 'put'])
+                assert.deepEqual(unknown.after, [])
+                sent.assertSentTimes(ResetPasswordMail, 1)
+            },
+            { env: { CACHE_STORE: 'recording' }, register },
+        )
     })
 
     test('one link a minute per address; a new link replaces the last', async () => {

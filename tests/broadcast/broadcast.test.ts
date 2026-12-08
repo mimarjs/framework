@@ -292,6 +292,38 @@ describe('the auth endpoint', () => {
         )
     })
 
+    test('refuses a name that cannot be a channel before any pattern or callback sees it', async () => {
+        await withApp(
+            async (app, { ada }) => {
+                const seen: string[] = []
+                app.resolve(BroadcastManager).channels.private('probe.{name}', (_user, { name }) => {
+                    seen.push(name)
+                    return true
+                })
+                const odd = [
+                    // A colon and JSON would sign the text of another channel with channel data.
+                    'presence-rooms.5:{"user_id":1,"user_info":{"id":1,"name":"Ada"},"x"',
+                    'private-orders.100:{"user_id":"forged"}',
+                    'presence-rooms.lobby\u0000',
+                    'presence-rooms.a b',
+                    'presence-rooms.lobby\n',
+                    'presence-rooms.\u2603',
+                    `presence-rooms.${'x'.repeat(5000)}`,
+                    `private-probe.${'x'.repeat(151)}`,
+                    'private-probe.a:b',
+                    'private-probe.<script>',
+                ]
+                for (const name of odd) (await auth(app, ada, name)).assertForbidden()
+                assert.deepEqual(seen, [])
+                ;(await auth(app, ada, `private-probe.${'x'.repeat(150)}`)).assertOk()
+                ;(await auth(app, ada, 'private-probe.a_b-c=d@e,f;g')).assertOk()
+                ;(await auth(app, ada, 'presence-rooms.lobby')).assertOk()
+                assert.deepEqual(seen, ['x'.repeat(150), 'a_b-c=d@e,f;g'])
+            },
+            { env: reverb },
+        )
+    })
+
     test('in local, a channel no pattern matches is logged with the patterns; without a signing driver the answer is {}', async () => {
         await withApp(
             async (app, { ada }) => {

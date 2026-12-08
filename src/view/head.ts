@@ -70,7 +70,8 @@ interface Tag {
 }
 
 function tags(data: HeadData, url: URL | null): Tag[] {
-    const title = data.title === undefined ? undefined : (data.titleTemplate ?? '%s').replace('%s', data.title)
+    // A function, so `$&` and `$'` in a title are text rather than replacement patterns.
+    const title = data.title === undefined ? undefined : (data.titleTemplate ?? '%s').replace('%s', () => data.title!)
     const canonical = data.canonical === true ? (url === null ? undefined : `${url.origin}${url.pathname}`) : data.canonical || undefined
     const og = { title, description: data.description, url: canonical, ...data.og }
     const list: Tag[] = []

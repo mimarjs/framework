@@ -16,6 +16,12 @@ export declare class InvalidChannelError extends MimarError {
 }
 /** The longest channel name, prefix included, that Pusher accepts. */
 export declare const maxChannelName = 164;
+/**
+ * Whether `name`, prefix included, can name a channel: letters, digits and `_ - = @ , . ;`, at most 164 characters. The
+ * auth endpoint and the WebSocket server refuse any other name, so none carries a colon into the signed text of a
+ * subscription, or into the WebSocket server's Redis keys.
+ */
+export declare function isChannelName(name: string): boolean;
 /** A public channel, which anyone may subscribe to: `channel('announcements')`. */
 export declare function channel(name: string): BroadcastChannel;
 /** A private channel, which a user subscribes to when `routes/channels.ts` lets them: `privateChannel('orders.1')`. */

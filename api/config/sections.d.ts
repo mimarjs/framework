@@ -73,8 +73,9 @@ export interface MailConfig {
 }
 export interface SessionConfig {
     /**
-     * `cookie` (the default: no storage needed), `database`, `file`, `memory`, or a driver registered with
-     * `app.session().extend()`.
+     * `database` (the default: the table `session.createTable()` makes), `file`, `redis`, `cookie`, `memory`, or a driver
+     * registered with `app.session().extend()`. With `cookie` the whole session is in the cookie, so signing out cannot
+     * end a copy of it.
      */
     driver: string;
     /** How long an idle session lives. */
@@ -202,6 +203,8 @@ export interface ReverbAppConfig {
     maxMessageSize: number;
     /** How many connections the application may hold open at once (REVERB_APP_MAX_CONNECTIONS); null for no limit. */
     maxConnections: number | null;
+    /** How many channels one connection may subscribe to at once (REVERB_APP_MAX_SUBSCRIPTIONS). Default 100. */
+    maxSubscriptions?: number;
     /**
      * Who may send client events, such as Echo's whispers, on private and presence channels
      * (REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM): `members`, the connections subscribed to the channel; `all`, any

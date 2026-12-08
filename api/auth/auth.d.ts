@@ -45,6 +45,7 @@ declare function login(user: object, options?: {
 declare function attempt(credentials: Credentials, options?: {
     remember?: boolean;
 }): Promise<AuthUser>;
+declare function validate(credentials: Credentials): Promise<AuthUser | null>;
 declare function logout(): Promise<void>;
 declare function logoutOtherDevices(password: Password): Promise<void>;
 export declare function updatePassword(user: object, password: Password): Promise<void>;
@@ -71,6 +72,11 @@ export declare const auth: Readonly<{
      * otherwise, with the same message for an unknown user and a wrong password.
      */
     attempt: typeof attempt;
+    /**
+     * The user the credentials name when the password matches, else null, without signing anyone in: Laravel's
+     * Auth::validate(), returning the user. For routes without a session, such as one that issues API tokens.
+     */
+    validate: typeof validate;
     /** Signs `user` in: a new session id, and with `remember` a "remember me" cookie. */
     login: typeof login;
     /** Signs out: the session is emptied and gets a new id and CSRF token; the "remember me" cookie ends. */

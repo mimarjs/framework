@@ -24,8 +24,11 @@ export interface Env {
     has(key: string): boolean;
 }
 export type EnvValues = Readonly<Record<string, string | undefined>>;
-/** An `Env` over a fixed set of values, collecting problems instead of throwing. */
-export declare function createEnv(values: EnvValues): Env & {
+/**
+ * An `Env` over a fixed set of values, collecting problems instead of throwing. `found` are problems already found in
+ * the values' sources (an .env file that could not be read as it was meant), reported with the rest.
+ */
+export declare function createEnv(values: EnvValues, found?: readonly EnvProblem[]): Env & {
     problems(): readonly EnvProblem[];
 };
 /**
@@ -52,6 +55,8 @@ export interface ResolvedEnvironment {
     readonly values: EnvValues;
     /** The .env file that was read, if any. */
     readonly file: string | null;
+    /** What is wrong with that file, for `createEnv` to report with the rest. */
+    readonly problems: readonly EnvProblem[];
 }
 /**
  * Merges the sources, lowest priority first: `.env` (or `.env.testing` when APP_ENV is `testing` and that file exists),

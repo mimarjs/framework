@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { openScope, type ScopeApplication } from '../../src/scope/index.ts'
+import { systemClock } from '../../src/support/index.ts'
+import { HeadManager, head } from '../../src/view/head.ts'
 import { Html, html, safeUrl, UnsafeInterpolationError } from '../../src/view/html.ts'
 import { Translator } from '../../src/view/translate.ts'
 
@@ -102,6 +105,110 @@ describe('html: escaping by context', () => {
 
     test('several values in one attribute, and attributes after quoted ones', () => {
         assert.equal(html`<a class="${'a'} ${'b"'}" href="${'/x'}" ${{ id: 'y' }}>`.toString(), '<a class="a b&quot;" href="/x" id="y">')
+    })
+
+    test('a value cannot be a tag name', () => {
+        const refused = { code: 'E_UNSAFE_INTERPOLATION', message: /^A value cannot be a tag name\./ }
+        assert.throws(() => html`<${'img src=x onerror=alert(1)'}>`, refused)
+        assert.throws(() => html`<${'a'} href="${'javascript:alert(1)'}">x</a>`, refused)
+        assert.throws(() => html`<${'a'} onclick="${'alert(1)'}">x</a>`, refused)
+        assert.throws(() => html`<p>x</${'p'}>`, refused)
+        assert.throws(() => html`<h${1}>title</h1>`, refused)
+        // inside <title> and <textarea> a value after < could end the element
+        assert.throws(() => html`<textarea></${'textarea'}><a href="${'javascript:alert(1)'}">x</a></textarea>`, refused)
+        assert.throws(() => html`<title><${'/title'}></title>`, refused)
+        // a < followed by a space is text
+        assert.equal(html`<p>1 < ${2}</p>`.toString(), '<p>1 < 2</p>')
+    })
+
+    test('URL attributes: the whole value is checked, static text and values together', () => {
+        const js = 'javascript:alert(1)'
+        const unsafe = '<a href="about:invalid#unsafe">x</a>'
+        assert.equal(html`<a href="${''}${js}">x</a>`.toString(), unsafe)
+        assert.equal(html`<a href=" ${js}">x</a>`.toString(), unsafe)
+        assert.equal(html`<a href="${'java'}${'script:alert(1)'}">x</a>`.toString(), unsafe)
+        assert.equal(html`<a href="java${'script:alert(1)'}">x</a>`.toString(), unsafe)
+        assert.equal(html`<a href="${'javascript'}:${'alert(1)'}">x</a>`.toString(), unsafe)
+        assert.equal(html`<a href='${''}${js}'>x</a>`.toString(), `<a href='about:invalid#unsafe'>x</a>`)
+        // character references in the static text are read as the browser reads them
+        assert.equal(html`<a href="&${'#106;avascript:alert(1)'}">x</a>`.toString(), unsafe)
+        assert.equal(html`<a href="${'javascript'}&colon;${'alert(1)'}">x</a>`.toString(), unsafe)
+        // a value's own & is escaped, so it cannot start a reference
+        assert.equal(html`<a href="${'&#106;avascript:alert(1)'}">x</a>`.toString(), '<a href="&amp;#106;avascript:alert(1)">x</a>')
+        // safe URLs keep their static text
+        assert.equal(html`<a href="${'/posts'}/${1}?q=${'a&b'}">x</a>`.toString(), '<a href="/posts/1?q=a&amp;b">x</a>')
+        assert.equal(html`<img src="https://${'cdn.example'}/${'a.png'}">`.toString(), '<img src="https://cdn.example/a.png">')
+    })
+
+    test('scripts: a value between quotes is refused, since it brings its own', () => {
+        const refused = { code: 'E_UNSAFE_INTERPOLATION', message: /complete JSON literal/ }
+        assert.throws(() => html`<script>var a = "${';alert(1);//'}"</script>`, refused)
+        assert.throws(() => html`<script>var a = '${'x'}'</script>`, refused)
+        assert.throws(() => html`<script>var a = \`${'x'}\`</script>`, refused)
+        assert.throws(() => html`<script>var a = "x ${'y'}"</script>`, refused)
+        assert.equal(html`<script>var a = ${'x'}, b = [${1}]</script>`.toString(), '<script>var a = "x", b = [1]</script>')
+    })
+
+    test('scripts: the element ends where the browser ends it', () => {
+        // inside <!-- … <script>, a </script> does not end the element
+        assert.equal(
+            html`<script><!--<script></script>${'</script>'}--></script><p>${'<'}</p>`.toString(),
+            '<script><!--<script></script>"\\u003c/script\\u003e"--></script><p>&lt;</p>',
+        )
+        // </scripts> is not the end tag
+        assert.equal(html`<script>"</scripts>"; ${'<'}</script>`.toString(), '<script>"</scripts>"; "\\u003c"</script>')
+        assert.throws(() => html`<script>x <!-${-1}</script>`, { code: 'E_UNSAFE_INTERPOLATION' })
+    })
+
+    test('srcdoc is refused; a refresh is checked like a URL', () => {
+        assert.throws(() => html`<iframe srcdoc="${'<script>alert(1)</script>'}"></iframe>`, {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message: /srcdoc/,
+        })
+        assert.throws(() => html`<iframe ${{ srcdoc: '<script>alert(1)</script>' }}></iframe>`, { message: /srcdoc/ })
+        const js = 'javascript:alert(1)'
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta content="5; URL='${'data:text/html,x'}'" http-equiv="Refresh">`.toString(),
+            '<meta content="about:invalid#unsafe" http-equiv="Refresh">',
+        )
+        assert.equal(
+            html`<meta ${{ 'http-equiv': 'refresh', content: `0; ${js}` }}>`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta http-equiv="refresh" content="${5}; url=${'/next?a=1&b=2'}">`.toString(),
+            '<meta http-equiv="refresh" content="5; url=/next?a=1&amp;b=2">',
+        )
+        // other meta tags are not refreshes
+        assert.equal(
+            html`<meta name="description" content="${'3 steps: easy'}">`.toString(),
+            '<meta name="description" content="3 steps: easy">',
+        )
+    })
+
+    test('two attribute objects in a row do not run together', () => {
+        assert.equal(html`<a ${{ o: true }}${{ nclick: 'x' }}>`.toString(), '<a o nclick="x">')
+        assert.equal(html`<a ${{ id: 'y' }}class="z">`.toString(), '<a id="y" class="z">')
+    })
+})
+
+describe('head()', () => {
+    test("a title goes into the title template as it is, $' and $& included", () => {
+        const heads = new HeadManager()
+        heads.defaults({ titleTemplate: '%s · Acme', title: "Prices in $' and $&" })
+        const app: ScopeApplication = {
+            environment: 'testing',
+            clock: systemClock,
+            timeZone: 'UTC',
+            resolve: <T>() => heads as T,
+            report: () => {},
+        }
+        const output = openScope(app, 'test').run(() => head().toString())
+        assert.ok(output.includes('<title>Prices in $&#39; and $&amp; · Acme</title>'), output)
     })
 })
 

@@ -20,13 +20,13 @@ export {
     errorFrame,
     frame,
     type Member,
-    maxChannelName,
     type PusherError,
     parseMessage,
     pusherErrors,
 } from './protocol.ts'
-export { Backplane, type BackplaneMessage, type Departure, type Joined, type ReverbScaling } from './scaling.ts'
+export { Backplane, type BackplaneMessage, type Departure, type Joined, type ReverbScaling, readBackplaneMessage } from './scaling.ts'
 export {
+    defaultMaxSubscriptions,
     originAllowed,
     ReverbConfigError,
     ReverbServer,

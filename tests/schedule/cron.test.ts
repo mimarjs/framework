@@ -4,10 +4,16 @@
 // every hour follows the clock.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import vm from 'node:vm'
 import { CronExpression } from 'mimarjs/schedule'
 
 const wall = (text: string) => Temporal.PlainDateTime.from(text)
 const instant = (text: string) => Temporal.Instant.from(text)
+
+/** `work()`, stopped with ERR_SCRIPT_EXECUTION_TIMEOUT after `milliseconds`: a loop that does not end fails, not hangs. */
+function within<T>(milliseconds: number, work: () => T): T {
+    return vm.runInNewContext('work()', { work }, { timeout: milliseconds }) as T
+}
 
 describe('matching', () => {
     const cases: [string, string, boolean][] = [
@@ -65,6 +71,17 @@ describe('the next minute', () => {
         assert.equal(new CronExpression('0 0 30 2 *').next(instant('2026-01-01T00:00Z'), 'UTC'), null)
     })
 
+    test('gives up on a day that never comes within five years, quickly', () => {
+        for (const expression of ['* * 31 2 *', '0 0 30 2 *', '0 0 31 4,6,9,11 *']) {
+            const cron = new CronExpression(expression)
+            assert.equal(
+                within(250, () => cron.next(instant('2026-01-01T00:00Z'), 'Europe/Paris')),
+                null,
+                expression,
+            )
+        }
+    })
+
     test('is read in the time zone given', () => {
         assert.equal(
             new CronExpression('0 8 * * 1-5').next(instant('2026-12-06T12:00Z'), 'Asia/Tokyo')?.toString(),
@@ -83,12 +100,18 @@ describe('refused expressions', () => {
         ['* * * * 8', /has 8 in its day of week field, outside 0–7/],
         ['*/0 * * * *', /has the step "0" in its minute field\. A step is a whole number above 0/],
         ['20-10 * * * *', /has the range "20-10" in its minute field, which runs backwards/],
+        ['1-2-3 * * * *', /has the range "1-2-3" in its minute field\. A range is two values joined by -, such as 1-5/],
+        ['* * * * MON-TUE-WED', /has the range "MON-TUE-WED" in its day of week field\. A range is two values joined by -/],
         ['* * * FOO *', /has "FOO" in its month field, which is not a number or a name \(JAN…\)/],
         ['1,,2 * * * *', /has an empty item in its minute field/],
+        // Not nicknames: names of Object.prototype.
+        ['__proto__', /has 1 field\./],
+        ['constructor', /has 1 field\./],
     ]
     for (const [expression, message] of cases) {
         test(expression, () => {
-            assert.throws(() => new CronExpression(expression), { code: 'E_CRON_EXPRESSION', message })
+            // Within a time limit: a step of 0 that got through would loop for ever.
+            assert.throws(() => within(1000, () => new CronExpression(expression)), { code: 'E_CRON_EXPRESSION', message })
         })
     }
 })

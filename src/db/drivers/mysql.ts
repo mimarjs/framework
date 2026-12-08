@@ -55,6 +55,23 @@ interface MysqlClient {
 
 const style: BindStyle = { booleans: 'integer', bigints: 'text', instants: 'text', binary: 'buffer' }
 
+/**
+ * The text a statement is prepared under: the statement, then the kind of each bound value in a comment. MySQL keeps
+ * the type a parameter had when the statement first ran, so once a number is compared with a text column, every later
+ * string is converted to a number too ('wrong' becomes 0, which equals any text that does not start with a digit).
+ * mysql2 keeps one prepared statement per text on each connection; with the kinds in the text, values of other kinds
+ * never reuse it. The cache stays bounded: mysql2 closes the least recently used past `maxPreparedStatements`.
+ */
+function preparedText(sql: string, values: readonly unknown[]): string {
+    let kinds = ''
+    for (const value of values) {
+        // Bound values are null, numbers (booleans as 1 and 0), strings (bigints, times and JSON as text) or bytes.
+        kinds += value === null ? 'z' : typeof value === 'number' ? 'n' : typeof value === 'string' ? 's' : 'b'
+    }
+    // After the statement, so that the server's process list and logs still start with what the statement does.
+    return `${sql}\n/* ${kinds} */`
+}
+
 /** The binary character set: a string column with it holds bytes. */
 const binaryCharset = 63
 
@@ -123,7 +140,7 @@ const sqlModes = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO
 
 /** Opens a connection with the connection's TLS mode. `prefer` tries TLS first and falls back when the server has none. */
 async function open(config: ResolvedConnection, mysql: MysqlModule, mariadb: boolean): Promise<MysqlClient> {
-    const attempt = async (ssl: { rejectUnauthorized: boolean } | undefined) => {
+    const attempt = async (ssl: { rejectUnauthorized: boolean; verifyIdentity?: boolean } | undefined) => {
         const client = await mysql.createConnection({
             host: config.host,
             port: config.port,
@@ -160,7 +177,9 @@ async function open(config: ResolvedConnection, mysql: MysqlModule, mariadb: boo
             case 'require':
                 return await attempt({ rejectUnauthorized: false })
             case 'verify-full':
-                return await attempt({ rejectUnauthorized: true })
+                // mysql2 checks the host name on the certificate only when asked to; without it, a certificate any
+                // trusted authority issued, for any name, would pass.
+                return await attempt({ rejectUnauthorized: true, verifyIdentity: true })
             case 'prefer':
                 try {
                     return await attempt({ rejectUnauthorized: false })
@@ -216,7 +235,9 @@ class MysqlConnection implements Connection {
         let outcome: { response: Response } | { error: unknown }
         try {
             // Statements without values use the text protocol: some (transaction control, a few DDL forms) cannot be prepared.
-            outcome = { response: values.length > 0 ? await this.#client.execute(sql, values) : await this.#client.query(sql) }
+            outcome = {
+                response: values.length > 0 ? await this.#client.execute(preparedText(sql, values), values) : await this.#client.query(sql),
+            }
         } catch (error) {
             outcome = { error }
         }
@@ -245,7 +266,8 @@ class MysqlConnection implements Connection {
         const { signal } = options
         signal?.throwIfAborted()
         const values = bindings.map((value, index) => bindValue(value, index, style))
-        const command = values.length > 0 ? this.#client.connection.execute(sql, values) : this.#client.connection.query(sql)
+        const command =
+            values.length > 0 ? this.#client.connection.execute(preparedText(sql, values), values) : this.#client.connection.query(sql)
         let convert: ((row: Row) => Row) | null = null
         command.once('fields', (fields) => {
             convert = converter(fields)

@@ -3,7 +3,8 @@
 // from the row's `last_activity`, so shortening the lifetime applies to sessions already stored. Saves from several
 // processes are serialized with a lock on the session's row.
 import { ConfigRepository } from '../config/index.ts'
-import type { DatabaseConnection } from '../db/index.ts'
+import { type DatabaseConnection, QueryError } from '../db/index.ts'
+import { MimarError } from '../errors/index.ts'
 import { requestSlot } from '../http/index.ts'
 import type { Blueprint } from '../schema/index.ts'
 import { schema } from '../schema/index.ts'
@@ -54,12 +55,28 @@ export class DatabaseSessionStore implements SessionStore {
         return Math.floor(this.#clock.now().epochMilliseconds / 1000)
     }
 
+    /** Runs statements on the table; when the table does not exist, the error says how to make it. */
+    async #run<R>(work: () => Promise<R>): Promise<R> {
+        try {
+            return await work()
+        } catch (error) {
+            if (!(error instanceof QueryError) || error.kind !== 'unknownTable') throw error
+            throw new MimarError(
+                'E_NO_SESSION_TABLE',
+                `The database session driver keeps sessions in the table "${this.#table}", which does not exist. Make it with a migration that calls await session.createTable() (session from mimarjs/session), then run npx mimar migrate; or keep sessions elsewhere: SESSION_DRIVER=file.`,
+                { cause: error },
+            )
+        }
+    }
+
     async read(id: string): Promise<SessionData | null> {
-        const row = await this.#rows()
-            .select('payload')
-            .where('id', id)
-            .where('last_activity', '>', this.#now() - this.#lifetime)
-            .first()
+        const row = await this.#run(() =>
+            this.#rows()
+                .select('payload')
+                .where('id', id)
+                .where('last_activity', '>', this.#now() - this.#lifetime)
+                .first(),
+        )
         if (row === null || row === undefined) return null
         try {
             const data: unknown = JSON.parse(String(row.payload))
@@ -79,25 +96,27 @@ export class DatabaseSessionStore implements SessionStore {
             ip_address: request?.ip ?? null,
             user_agent: request?.header('user-agent')?.slice(0, userAgentLimit) ?? null,
         }
-        await this.#rows().upsert(values, 'id', ['user_id', 'payload', 'last_activity', 'ip_address', 'user_agent'])
+        await this.#run(() => this.#rows().upsert(values, 'id', ['user_id', 'payload', 'last_activity', 'ip_address', 'user_agent']))
     }
 
     async destroy(id: string): Promise<void> {
-        await this.#rows().where('id', id).delete()
+        await this.#run(() => this.#rows().where('id', id).delete())
     }
 
     /** Runs `work` in a transaction that holds the session's row, so a save from another process waits for this one. */
     lock<R>(id: string, work: () => Promise<R>): Promise<R> {
         return this.#connection().transaction(async () => {
-            await this.#rows().select('id').where('id', id).lockForUpdate().first()
+            await this.#run(() => this.#rows().select('id').where('id', id).lockForUpdate().first())
             return work()
         })
     }
 
-    async prune(): Promise<number> {
-        return this.#rows()
-            .where('last_activity', '<=', this.#now() - this.#lifetime)
-            .delete()
+    prune(): Promise<number> {
+        return this.#run(() =>
+            this.#rows()
+                .where('last_activity', '<=', this.#now() - this.#lifetime)
+                .delete(),
+        )
     }
 }
 

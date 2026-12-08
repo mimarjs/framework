@@ -84,8 +84,10 @@ test('register, verify, sign out and in, move with Inertia, see a field error, s
     await page.waitForURL(`${url}/verify-email`)
     await page.getByText('Verify your email address').waitFor()
 
-    // The log mailer writes the message to the application's output, link included.
-    const [link] = await waitForOutput(new RegExp(`${url.replaceAll('.', '\\.')}/verify-email/[^\\s"\\\\]+`), 'verification mail')
+    // The log mailer writes the message to the application's output, link included. The text part puts the link in
+    // brackets after the button's label, and the closing bracket is not part of it: a signature with a character
+    // added is refused.
+    const [link] = await waitForOutput(new RegExp(`${url.replaceAll('.', '\\.')}/verify-email/[^\\s"\\\\)]+`), 'verification mail')
     await page.goto(link)
     await page.waitForURL(`${url}/dashboard`)
     await page.getByText('Your email address is verified.').waitFor()

@@ -186,6 +186,3 @@ export function channelKind(name: string): ChannelKind {
 export function channelCaches(name: string): boolean {
     return /^(?:private-(?:encrypted-)?|presence-)?cache-/.test(name)
 }
-
-/** The longest channel name a connection may subscribe to, Pusher's limit. */
-export const maxChannelName = 164

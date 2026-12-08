@@ -63,6 +63,21 @@ jobs:
                   MIMAR_DOCS_PATH: .docs
             - run: pnpm test
 
+    # What an application installs with the framework, its runtime dependencies and optional peers, against the
+    # advisory database. The framework's own development tools are left out: no application installs them.
+    audit:
+        name: Dependency audit
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  check-latest: true
+                  # The job installs nothing with pnpm, and setup-node caches the packageManager's store by default.
+                  package-manager-cache: false
+            - run: node tools/audit.ts
+
     # The performance budgets in benchmarks/budgets.json, measured on the runner. Servers compared with each other run in
     # turn on the same runner, so the ratios hold on a shared machine; the absolute figures have room for its noise.
     benchmarks:

@@ -222,14 +222,34 @@ export function html(body: string | { toString(): string }, status = 200): HttpR
     return new HttpResponse(status, { kind: 'text', text: String(body) }, htmlHeaders)
 }
 
-function sameOriginTarget(to: string): void {
-    if (!/^[a-z][a-z0-9+.-]*:|^\/\//i.test(to)) return
-    const request = requestSlot.get()
-    const target = new URL(to, request?.url ?? 'http://localhost')
-    if (request !== undefined && target.host === request.url.host) return
+/** Stands in for the site outside a request: a name that is never a real host (`.invalid` is reserved). */
+const noRequestOrigin = new URL('http://site.invalid')
+
+/**
+ * Where a browser goes for `to` on this site, or null when that is another site. The target is resolved the way a
+ * browser resolves it (the URL parser drops tabs, line breaks and leading spaces, and reads `\` as `/`), and the
+ * resolved URL is what is sent, never `to` as written: a path, or the whole URL when only the scheme changes.
+ */
+function siteTarget(to: string): string | null {
+    const base = requestSlot.get()?.url ?? noRequestOrigin
+    let target: URL
+    try {
+        target = new URL(to, base)
+    } catch {
+        return null
+    }
+    if ((target.protocol !== 'http:' && target.protocol !== 'https:') || target.host !== base.host) return null
+    if (target.origin !== base.origin) return base === noRequestOrigin ? null : target.href
+    // `/.//evil.com` resolves to the path `//evil.com`, which a browser reads as another site: one slash is kept.
+    return `/${target.pathname.replace(/^\/+/, '')}${target.search}${target.hash}`
+}
+
+function sameSiteTarget(to: string): string {
+    const target = siteTarget(to)
+    if (target !== null) return target
     throw new MimarError(
         'E_EXTERNAL_REDIRECT',
-        `redirect() refuses to send the client to another site (${target.host}), so an attacker cannot use your links to redirect people. If you mean it, use redirect.away(url).`,
+        `redirect() refuses to send the client to another site (${JSON.stringify(to.slice(0, 100))}), so an attacker cannot use your links to redirect people. If you mean it, use redirect.away(url).`,
     )
 }
 
@@ -247,9 +267,9 @@ export const redirect: {
     away(to: string, status?: number): HttpResponse<null>
 } = Object.assign(
     (to: string, status?: number) => {
-        sameOriginTarget(to)
+        const target = sameSiteTarget(to)
         const method = currentScope() === undefined ? 'GET' : (requestSlot.get()?.method ?? 'GET')
-        return redirectTo(to, status ?? (method === 'GET' || method === 'HEAD' ? 302 : 303))
+        return redirectTo(target, status ?? (method === 'GET' || method === 'HEAD' ? 302 : 303))
     },
     { away: (to: string, status = 302) => redirectTo(to, status) },
 )
@@ -261,12 +281,15 @@ export const redirect: {
 export function back(fallback = '/'): HttpResponse<null> {
     const request = requestSlot.get()
     const referer = request?.header('referer')
+    // A Referer or a remembered page that would leave the site (a path such as `//evil.com/x`) is passed over, not an error.
     if (request !== undefined && referer && URL.canParse(referer)) {
         const target = new URL(referer)
-        if (target.host === request.url.host) return redirect(`${target.pathname}${target.search}`)
+        const path = target.host === request.url.host ? siteTarget(`${target.pathname}${target.search}`) : null
+        if (path !== null) return redirect(path)
     }
     const previous = sessionBridgeSlot.get()?.previousUrl()
-    if (previous) return redirect(previous)
+    const remembered = previous ? siteTarget(previous) : null
+    if (remembered !== null) return redirect(remembered)
     return redirect(fallback)
 }
 

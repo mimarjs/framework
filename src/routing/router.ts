@@ -253,12 +253,9 @@ export class RouterRecorder implements Router {
         const root = normalize(directory)
         const cache = `public, max-age=${options.maxAge ?? 3600}${options.immutable ? ', immutable' : ''}`
         const handler: Handler<{ path: string }> = (request) => {
-            let relative: string
-            try {
-                relative = decodeURIComponent(request.params.path)
-            } catch {
-                throw new HttpError(404)
-            }
+            // The router has decoded the path already: decoding again would make `%2525` a `%`, and a file named with a
+            // `%` could not be served.
+            const relative = request.params.path
             const target = normalize(join(root, relative))
             if (relative.includes('\0') || !target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) throw new HttpError(404)
             return file(target).header('cache-control', cache)

@@ -15,7 +15,8 @@ export interface CsrfOptions {
  * 1. GET, HEAD and OPTIONS pass.
  * 2. A request the browser marks `Sec-Fetch-Site: same-origin` passes.
  * 3. Any other request carries the session's token: the `_token` form field, the X-CSRF-TOKEN header, or the
- *    X-XSRF-TOKEN header (the XSRF-TOKEN cookie this middleware sets, which Axios-style clients send back).
+ *    X-XSRF-TOKEN header (the XSRF-TOKEN cookie this middleware sets, which Axios-style clients send back). A request
+ *    the browser marks `cross-site` or `same-site` carries it in a header: its body is not read.
  * 4. Otherwise it fails with TokenMismatchError, 419.
  *
  * In the web group, after startSession().

@@ -11,19 +11,11 @@ import type { AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import type { ReverbAppConfig, ReverbConfig } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
+import { isChannelName, maxChannelName } from '../events/index.ts'
 import type { Frozen } from '../support/index.ts'
 import { answerApi } from './api.ts'
 import { Connection, type ReverbActivity, ReverbApp } from './app.ts'
-import {
-    type ClientMessage,
-    channelKind,
-    errorFrame,
-    frame,
-    maxChannelName,
-    type PusherError,
-    parseMessage,
-    pusherErrors,
-} from './protocol.ts'
+import { type ClientMessage, channelKind, errorFrame, frame, type PusherError, parseMessage, pusherErrors } from './protocol.ts'
 import { Backplane, type ReverbScaling } from './scaling.ts'
 import type { WsModule, WsServer, WsSocket } from './ws.ts'
 
@@ -32,6 +24,9 @@ import type { WsModule, WsServer, WsSocket } from './ws.ts'
  * `diagnostics.subscribe('mimar:reverb.activity', listener)`.
  */
 export const reverbActivityChannel = diagnostics.channel('mimar:reverb.activity')
+
+/** How many channels one connection may subscribe to at once when its application does not say. */
+export const defaultMaxSubscriptions = 100
 
 /** Thrown when the server's settings cannot work, before it starts. */
 export class ReverbConfigError extends MimarError {
@@ -74,6 +69,8 @@ export function reverbProblems(apps: readonly Frozen<ReverbAppConfig>[]): string
         if (apps.findIndex((other) => other.key === app.key) !== index) problems.push(`Two applications have the key "${app.key}".`)
         if (app.maxMessageSize < 1)
             problems.push(`${which} has REVERB_APP_MAX_MESSAGE_SIZE ${app.maxMessageSize}; it takes at least 1 byte.`)
+        if (app.maxSubscriptions !== undefined && !(app.maxSubscriptions >= 1))
+            problems.push(`${which} has REVERB_APP_MAX_SUBSCRIPTIONS ${app.maxSubscriptions}; it takes at least 1 channel.`)
     })
     return problems
 }
@@ -396,15 +393,30 @@ export class ReverbServer {
      * Subscribes a connection to a channel: a public one at once; a private or presence one when its `auth` is the
      * application's signature, which /broadcasting/auth gave the browser. A wrong one is answered with 4009 and the
      * connection stays open, as Laravel Reverb answers it.
+     *
+     * A name with other characters than a channel's is refused: one with a colon would make the signed text
+     * `socket:channel:channel_data` ambiguous, and with scaling would share Redis keys with another channel. So is a
+     * subscription past the application's limit, so one connection cannot make the server hold any number of channels.
      */
     async #subscribe(connection: Connection, message: Extract<ClientMessage, { kind: 'subscribe' }>): Promise<void> {
         const name = message.channel
-        if (name === '' || name.length > maxChannelName) {
-            const reason = name === '' ? 'Channel name is empty' : 'Channel name is too long'
+        if (!isChannelName(name)) {
+            const reason =
+                name === ''
+                    ? 'Channel name is empty'
+                    : name.length > maxChannelName
+                      ? 'Channel name is too long'
+                      : 'Channel name is invalid'
             connection.send(frame('pusher:subscription_error', { type: 'InvalidChannelName', error: reason, status: 4300 }, name))
             return
         }
         const { app } = connection
+        const limit = app.config.maxSubscriptions ?? defaultMaxSubscriptions
+        if (!connection.channels.has(name) && connection.channels.size >= limit) {
+            const error = `Subscription limit reached: a connection subscribes to ${limit} channels at most`
+            connection.send(frame('pusher:subscription_error', { type: 'LimitReached', error, status: 4300 }, name))
+            return
+        }
         if (channelKind(name) !== 'public' && !app.authorizes(connection, name, message.auth, message.channelData)) {
             this.#fail(connection, pusherErrors.unauthorized)
             return

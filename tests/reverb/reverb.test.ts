@@ -137,6 +137,22 @@ describe('the connection', () => {
         })
     })
 
+    test("each application's own message size limit holds when the server serves another with a larger one", async () => {
+        const config = settings([app({ maxMessageSize: 100 }), app({ id: 'roomy-id', key: 'roomy-key', maxMessageSize: 10_000 })])
+        await withServer(config, async ({ ws: base }) => {
+            const message = { event: 'pusher:ping', data: { padding: 'x'.repeat(200) } }
+            const roomy = await Client.connect(base, 'roomy-key')
+            roomy.client.send(message)
+            await roomy.client.next('pusher:pong')
+            const { client } = await Client.connect(base)
+            client.send(message)
+            const closed = await Promise.race([client.closed, delay(1000, null, { ref: false })])
+            assert.equal(closed?.code, 1009)
+            assert.equal(roomy.client.socket.readyState, WebSocket.OPEN)
+            roomy.client.close()
+        })
+    })
+
     test('a message that is not a Pusher message is answered with 4200, and the connection stays open', async () => {
         await withServer(settings(), async ({ ws: base }) => {
             const { client } = await Client.connect(base)
@@ -230,6 +246,60 @@ describe('public channels', () => {
             await client.subscribe('x'.repeat(164))
             const { body } = await api(http, 'GET', '/apps/app-id/channels')
             assert.deepEqual(Object.keys((body as { channels: object }).channels), ['x'.repeat(164)])
+            client.close()
+        })
+    })
+
+    test('a name with characters a channel cannot have gets a subscription_error, signed or not, and no subscription', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const { client, socketId } = await Client.connect(base)
+            const invalid = { type: 'InvalidChannelName', error: 'Channel name is invalid', status: 4300 }
+            // A colon would make `socket:channel:channel_data` ambiguous: this name signed is `private-x` with channel data.
+            const colon = 'private-x:{"user_id":"admin"}'
+            client.send({ event: 'pusher:subscribe', data: signed(socketId, colon) })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', colon)), invalid)
+            for (const name of ['foo:users', 'news\u0000', 'news room', 'news\n', '\u2603', '<b>']) {
+                client.send({ event: 'pusher:subscribe', data: { channel: name } })
+                assert.deepEqual(decode(await client.next('pusher:subscription_error', name)), invalid, JSON.stringify(name))
+            }
+            const long = 'x'.repeat(5000)
+            client.send({ event: 'pusher:subscribe', data: { channel: long } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', long)), {
+                ...invalid,
+                error: 'Channel name is too long',
+            })
+            assert.deepEqual((await api(http, 'GET', '/apps/app-id/channels')).body, { channels: {} })
+            await client.subscribe('a_b-c=d@e,f;g.h')
+            client.close()
+        })
+    })
+
+    test('a connection subscribes to REVERB_APP_MAX_SUBSCRIPTIONS channels at most, 100 by default', async () => {
+        await withServer(settings([app({ maxSubscriptions: 3 })]), async ({ ws: base, http }) => {
+            const { client } = await Client.connect(base)
+            for (const name of ['a', 'b', 'c']) await client.subscribe(name)
+            client.send({ event: 'pusher:subscribe', data: { channel: 'd' } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'd')), {
+                type: 'LimitReached',
+                error: 'Subscription limit reached: a connection subscribes to 3 channels at most',
+                status: 4300,
+            })
+            await client.subscribe('a')
+            client.send({ event: 'pusher:unsubscribe', data: { channel: 'a' } })
+            await client.subscribe('d')
+            const other = await Client.connect(base)
+            await other.client.subscribe('e')
+            const { body } = await api(http, 'GET', '/apps/app-id/channels')
+            assert.deepEqual(Object.keys((body as { channels: object }).channels), ['b', 'c', 'd', 'e'])
+            client.close()
+            other.client.close()
+        })
+        await withServer(settings(), async ({ ws: base }) => {
+            const { client } = await Client.connect(base)
+            for (let index = 0; index < 100; index++) client.send({ event: 'pusher:subscribe', data: { channel: `c${index}` } })
+            for (let index = 0; index < 100; index++) await client.next('pusher_internal:subscription_succeeded', `c${index}`)
+            client.send({ event: 'pusher:subscribe', data: { channel: 'c100' } })
+            assert.equal((decode(await client.next('pusher:subscription_error', 'c100')) as { type: string }).type, 'LimitReached')
             client.close()
         })
     })
@@ -588,6 +658,36 @@ describe('the HTTP API', () => {
                     'batch.1.channel': ['The batch.1.channel field must be a string.'],
                 },
             })
+        })
+    })
+
+    test('a channel the API names must have a channel name: events, batches and channel queries refuse any other', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const { client } = await Client.connect(base)
+            await client.subscribe('foo')
+            const post = (path: string, body: unknown) => api(http, 'POST', `/apps/app-id/${path}`, { body })
+            assert.deepEqual(await post('events', { name: 'E', data: '{}', channel: 'foo:users' }), {
+                status: 422,
+                body: { channel: ['The channel field format is invalid.'] },
+            })
+            assert.deepEqual(await post('events', { name: 'E', data: '{}', channels: ['foo', 'foo bar', 'x'.repeat(5000)] }), {
+                status: 422,
+                body: {
+                    'channels.1': ['The channels.1 field format is invalid.'],
+                    'channels.2': ['The channels.2 field format is invalid.'],
+                },
+            })
+            assert.deepEqual(await post('batch_events', { batch: [{ name: 'E', data: '{}', channel: 'foo\u0000' }] }), {
+                status: 422,
+                body: { 'batch.0.channel': ['The batch.0.channel field format is invalid.'] },
+            })
+            assert.equal(await client.quiet('E'), true, 'nothing was published')
+            const refused = { status: 400, body: 'The channel name is invalid.' }
+            assert.deepEqual(await api(http, 'GET', '/apps/app-id/channels/foo:users'), refused)
+            assert.deepEqual(await api(http, 'GET', '/apps/app-id/channels/foo%20bar'), refused)
+            assert.deepEqual(await api(http, 'GET', '/apps/app-id/channels/presence-room:users/users'), refused)
+            assert.deepEqual((await api(http, 'GET', '/apps/app-id/channels/foo')).body, { occupied: true })
+            client.close()
         })
     })
 
@@ -979,6 +1079,8 @@ describe('the settings and the command', () => {
         assert.equal(only.pingInterval.total('seconds'), 120)
         assert.equal(only.activityTimeout.total('seconds'), 30)
         assert.equal(only.maxMessageSize, 10_000)
+        assert.equal(only.maxSubscriptions, 100)
+        assert.equal(read({ REVERB_APP_ID: 'id', REVERB_APP_MAX_SUBSCRIPTIONS: '500' }).apps[0]!.maxSubscriptions, 500)
         assert.equal(only.acceptClientEventsFrom, 'members')
         assert.equal(read({ REVERB_APP_ID: 'id', REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM: 'none' }).apps[0]!.acceptClientEventsFrom, 'none')
         assert.equal(read({ REVERB_APP_ID: 'id', REVERB_APP_ALLOWED_ORIGINS: '*' }).apps[0]!.allowedOrigins[0], '*')
@@ -993,6 +1095,10 @@ describe('the settings and the command', () => {
         assert.throws(
             () => new ReverbServer({ config: settings([app(), app({ key: 'other' })]), ws }),
             /Two applications have the id "app-id"/,
+        )
+        assert.throws(
+            () => new ReverbServer({ config: settings([app({ maxSubscriptions: 0 })]), ws }),
+            /has REVERB_APP_MAX_SUBSCRIPTIONS 0; it takes at least 1 channel/,
         )
     })
 

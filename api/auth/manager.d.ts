@@ -91,6 +91,11 @@ export declare class AuthManager {
      * matches, so an unknown email takes as long as a wrong password.
      */
     dummyHash(hasher: Hasher): Promise<PasswordHash>;
+    /**
+     * Reports, once per user, a stored password the hasher cannot read (empty, a placeholder, another algorithm's hash):
+     * nobody can sign in to that account with a password until it gets a new one.
+     */
+    reportUnreadableHash(guard: SessionGuard, id: string | number, cause: unknown): void;
 }
 /** A short digest of a password hash, kept in the session and the "remember me" cookie: a new password ends both. */
 export declare function passwordDigest(hash: string): string;
