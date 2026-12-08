@@ -145,22 +145,61 @@ const insideScript = `A value inside <script> is inserted as a complete JSON lit
 const noscriptEnd =
     'A value cannot follow a </noscript that does not end the <noscript> element as markup: with scripting on, a browser ends the element there, and reads the rest of the template in another way than html does. Keep </noscript out of attributes, comments and elements such as <style> inside <noscript>.'
 
-/** The named character references that make characters a scheme check must see. No other one makes ASCII letters. */
+/**
+ * The named character references that make ASCII characters: all of them, from the HTML standard's table. The checks
+ * look only at ASCII (schemes, refresh syntax, types, encodings), so any other reference may stay as it is written.
+ */
 const references: Readonly<Record<string, string>> = Object.freeze({
-    Tab: '\t',
+    AMP: '&',
+    DiacriticalGrave: '`',
+    GT: '>',
+    Hat: '^',
+    LT: '<',
     NewLine: '\n',
-    colon: ':',
-    plus: '+',
-    period: '.',
-    fjlig: 'fj',
-    // a refresh drops the quotes around its URL
-    quot: '"',
-    apos: "'",
+    QUOT: '"',
+    Tab: '\t',
+    UnderBar: '_',
+    VerticalLine: '|',
     amp: '&',
+    apos: "'",
+    ast: '*',
+    bsol: '\\',
+    colon: ':',
+    comma: ',',
+    commat: '@',
+    dollar: '$',
+    equals: '=',
+    excl: '!',
+    fjlig: 'fj',
+    grave: '`',
+    gt: '>',
+    lbrace: '{',
+    lbrack: '[',
+    lcub: '{',
+    lowbar: '_',
+    lpar: '(',
+    lsqb: '[',
+    lt: '<',
+    midast: '*',
+    num: '#',
+    percnt: '%',
+    period: '.',
+    plus: '+',
+    quest: '?',
+    quot: '"',
+    rbrace: '}',
+    rbrack: ']',
+    rcub: '}',
+    rpar: ')',
+    rsqb: ']',
+    semi: ';',
+    sol: '/',
+    verbar: '|',
+    vert: '|',
 })
 
-/** References a browser reads without their `;`, in an attribute unless a letter, a digit or `=` follows. */
-const legacy: readonly string[] = Object.freeze(['quot', 'amp'])
+/** Of those, the ones a browser reads without their `;`, in an attribute unless a letter, a digit or `=` follows. */
+const legacy: readonly string[] = Object.freeze(['AMP', 'GT', 'LT', 'QUOT', 'amp', 'gt', 'lt', 'quot'])
 
 /** An attribute value as written in markup, with the character references a scheme check needs read. */
 export function decodeReferences(text: string): string {

@@ -222,6 +222,20 @@ describe('html: escaping by context', () => {
             html`<meta http-equiv="refresh" content="0;url=&quot ${js}">`.toString(),
             '<meta http-equiv="refresh" content="about:invalid#unsafe">',
         )
+        // every named reference that makes an ASCII character is read
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0&semi;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0;url&equals;${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        // names are case-sensitive: &EQUALS; is not one, and a browser reads this URL as a relative one
+        assert.equal(
+            html`<meta http-equiv="&#x52;efresh" content="0;URL&EQUALS;${js}">`.toString(),
+            '<meta http-equiv="&#x52;efresh" content="0;URL&EQUALS;javascript:alert(1)">',
+        )
         // other meta tags are not refreshes
         assert.equal(
             html`<meta name="description" content="${'3 steps: easy'}">`.toString(),
@@ -311,6 +325,11 @@ describe('html: SVG and MathML', () => {
             `<svg><font><title><a href="${unsafe}">x</a></title></font></svg>`,
         )
         assert.throws(() => html`<svg><font ${{ color: 'red' }}><title></title></font></svg>`, refused)
+        // an encoding written with references is read
+        assert.throws(
+            () => html`<math><annotation-xml encoding="text&sol;html"><textarea><a title="</textarea><img src=x onerror='${'alert(1)'}'>"></textarea></annotation-xml></math>`,
+            { ...refused, message: /event handler attribute onerror/ },
+        )
         // </svg> and </foreignObject> end their elements
         assert.equal(html`<svg></svg><title>${'</title>'}</title>`.toString(), '<svg></svg><title>&lt;/title&gt;</title>')
         assert.equal(
@@ -394,6 +413,8 @@ describe('html: JavaScript in <script>', () => {
         assert.throws(() => html`<script>var a = b <!-- ${'y'}\n</script>`, json)
         assert.throws(() => html`<script type="module">var a = "x ${'y'}"</script>`, json)
         assert.throws(() => html`<script type="application/json">{"a": "x ${'y'}"}</script>`, json)
+        // a type written with references is read
+        assert.throws(() => html`<script type="text&sol;javascript">var a = "x ${'y'} z"</script>`, json)
         // a regular expression after export default
         assert.throws(() => html`<script type="module">export default /"/; window.x = "a ${';alert(1);'} b"; //"</script>`, json)
     })
