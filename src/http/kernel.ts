@@ -536,18 +536,7 @@ export class HttpKernel {
         // The route ran out of time in its middleware: the handler does not start.
         const expired = deadline?.expired() ?? null
         if (expired !== null) throw expired
-        if (route.kind === 'mount') {
-            const headers = new Headers(request.headers)
-            const body = request.method === 'GET' || request.method === 'HEAD' ? null : request.stream()
-            const web = new Request(request.url, {
-                method: request.method,
-                headers,
-                body,
-                duplex: 'half',
-                signal: request.signal,
-            } as RequestInit)
-            return fromWebResponse(await (route.handler as unknown as (request: Request) => Promise<Response>)(web))
-        }
+        if (route.kind === 'mount') return this.#mounted(route, request, deadline)
         if (route.kind === 'handler' && request.method !== 'GET' && request.method !== 'HEAD') {
             // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
             // A body still arriving when the route's time runs out stops being read: the request's signal aborts.
@@ -568,6 +557,54 @@ export class HttpKernel {
         } finally {
             deadline.stop()
         }
+    }
+
+    /**
+     * Calls a mounted web-standard handler with the route's limits: its body stream fails past the body limit, and the
+     * answer is then 413 whatever the handler made of that; a body declared larger is refused before it runs. The
+     * route's timeout holds as for any handler.
+     */
+    async #mounted(route: ResolvedRoute, request: HttpRequest, deadline: Deadline | undefined): Promise<HttpResponse> {
+        const declared = Number(request.header('content-length') ?? Number.NaN)
+        if (Number.isFinite(declared) && declared > sizeBytes(route.limits.body))
+            throw new HttpError(413, `The request body is larger than the ${route.limits.body} limit.`)
+        let refused: unknown = null
+        let body: ReadableStream<Uint8Array> | null = null
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+            const reader = request.stream().getReader()
+            body = new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    try {
+                        const { done, value } = await reader.read()
+                        if (done) controller.close()
+                        else controller.enqueue(value)
+                    } catch (error) {
+                        refused = error
+                        controller.error(error)
+                    }
+                },
+                cancel: (reason) => reader.cancel(reason),
+            })
+        }
+        const web = new Request(request.url, {
+            method: request.method,
+            headers: new Headers(request.headers),
+            body,
+            duplex: 'half',
+            signal: request.signal,
+        } as RequestInit)
+        const answered = Promise.resolve((route.handler as unknown as (request: Request) => Response | Promise<Response>)(web))
+        let response: Response
+        if (deadline === undefined) response = await answered
+        else {
+            try {
+                response = await Promise.race([answered, deadline.reached])
+            } finally {
+                deadline.stop()
+            }
+        }
+        if (refused instanceof HttpError) throw refused
+        return fromWebResponse(response)
     }
 
     #checked(response: unknown, route: ResolvedRoute): HttpResponse {

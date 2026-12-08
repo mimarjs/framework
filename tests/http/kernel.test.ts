@@ -389,6 +389,96 @@ describe('safety limits', () => {
         assert.equal(aborted, true)
     })
 
+    test('a mounted handler gets the route body limit and timeout', async () => {
+        let aborted = false
+        let reached = false
+        // A mounted app that answers its own errors, as most do: the kernel's answer wins for a body over the limit.
+        const echo = async (request: Request) => {
+            reached = true
+            try {
+                return new Response(await request.text())
+            } catch {
+                return new Response('bad body', { status: 400 })
+            }
+        }
+        const { call } = kernel(
+            (route) => {
+                route.mount('/echo', echo).limits({ body: '1kb' })
+                route
+                    .mount('/slow', async (request) => {
+                        request.signal.addEventListener('abort', () => (aborted = true))
+                        await wait(300)
+                        return new Response('late')
+                    })
+                    .timeout('50ms')
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const chunks = (count: number) =>
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (let index = 0; index < count; index++) controller.enqueue(new Uint8Array(400).fill(0x61))
+                    controller.close()
+                },
+            })
+        const post = (path: string, init: RequestInit) => call(path, { method: 'POST', duplex: 'half', ...init } as RequestInit)
+        assert.equal(await (await post('/echo/x', { body: 'hello' })).text(), 'hello')
+        assert.equal((await post('/echo/x', { body: chunks(2) })).status, 200)
+        // over the limit while it streams, and by its Content-Length (refused before the mounted handler runs)
+        assert.equal((await post('/echo/x', { body: chunks(5) })).status, 413)
+        reached = false
+        assert.equal((await post('/echo/x', { headers: { 'content-length': '2000' }, body: 'x'.repeat(2000) })).status, 413)
+        assert.equal(reached, false)
+        // a form body spoofMethod read before routing still reaches the mounted handler
+        const form = await post('/echo/x', { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=1' })
+        assert.equal(await form.text(), 'a=1')
+        const slow = await call('/slow')
+        assert.equal(slow.status, 503)
+        assert.equal(aborted, true)
+    })
+
+    test('request.stream() keeps to the route body limit, and gives the body once', async () => {
+        const { call } = kernel((route) =>
+            route
+                .post('/proxy', async (request) => {
+                    let size = 0
+                    for await (const chunk of request.stream()) size += chunk.byteLength
+                    return text(String(size))
+                })
+                .limits({ body: '1kb' }),
+        )
+        const body = (count: number) =>
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (let index = 0; index < count; index++) controller.enqueue(new Uint8Array(400))
+                    controller.close()
+                },
+            })
+        const post = (path: string, count: number) =>
+            call(path, { method: 'POST', headers: { accept: 'application/json' }, body: body(count), duplex: 'half' } as RequestInit)
+        assert.equal(await (await post('/proxy', 2)).text(), '800')
+        const over = await post('/proxy', 5)
+        assert.equal(over.status, 413)
+        assert.deepEqual(await over.json(), { message: 'The request body is larger than the 1kb limit.' })
+        assert.throws(
+            () => {
+                const request = new HttpRequest({
+                    method: 'POST',
+                    url: new URL('http://app.test/'),
+                    headers: new Headers(),
+                    ip: '127.0.0.1',
+                    id: 'x',
+                    signal: new AbortController().signal,
+                    body: body(1),
+                    raw: null,
+                })
+                request.stream()
+                request.stream()
+            },
+            { code: 'E_BODY_READ', message: 'The request body was already read; it can be streamed or read once.' },
+        )
+    })
+
     test('handlers that answer at once, throw at once or answer in time are handled as any other', async () => {
         const { call, reported } = kernel((route) => {
             route.get('/now', () => text('now'))

@@ -105,7 +105,11 @@ export declare class HttpRequest<Params = {}> {
     text(): Promise<string>;
     /** The raw parsed JSON body, unvalidated: for webhooks. Objects have no prototype; prototype keys are refused. */
     json<T = unknown>(): Promise<T>;
-    /** The body as a stream, for proxies. Can be read once, instead of the other body methods. */
+    /**
+     * The body as a stream, for proxies, within the route's size limit (past it, the stream fails with the 413) and its
+     * timeout. Can be read once, instead of the other body methods; a body middleware has read already (spoofMethod
+     * reads a form's) comes from memory.
+     */
     stream(): ReadableStream<Uint8Array>;
 }
 /** The current request, for helpers that need it (`url.current()`, `redirectRoute`). */

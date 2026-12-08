@@ -139,6 +139,7 @@ export class HttpRequest<Params = {}> {
     #beforeRouting: ((request: HttpRequest<unknown>) => BodyLimitBeforeRouting) | null = null
     #body: BodySource
     #bytes: Promise<Uint8Array> | null = null
+    #streamed = false
     #cookies: Map<string, string> | null = null
     #input: Promise<{ data: unknown; source: 'form' | 'json' }> | null = null
     readonly #finished: (() => void | Promise<void>)[] = []
@@ -341,7 +342,8 @@ export class HttpRequest<Params = {}> {
         }
         if (type === 'multipart/form-data') {
             const { parseMultipart } = await import('./multipart.ts')
-            return { data: await parseMultipart(this, this.#limits), source: 'form' }
+            // The parser keeps to the form's own limits (fields, files, uploads), not to the body limit as a whole.
+            return { data: await parseMultipart(this, this.#limits, this.#take()), source: 'form' }
         }
         return { data: {}, source: 'form' }
     }
@@ -367,10 +369,24 @@ export class HttpRequest<Params = {}> {
         return parseJsonBody(await this.text(), this.#limits.jsonDepth) as T
     }
 
-    /** The body as a stream, for proxies. Can be read once, instead of the other body methods. */
+    /**
+     * The body as a stream, for proxies, within the route's size limit (past it, the stream fails with the 413) and its
+     * timeout. Can be read once, instead of the other body methods; a body middleware has read already (spoofMethod
+     * reads a form's) comes from memory.
+     */
     stream(): ReadableStream<Uint8Array> {
+        if (this.#bytes !== null && !this.#streamed) {
+            this.#streamed = true
+            const bytes = this.bytes()
+            return ReadableStream.from(
+                (async function* () {
+                    yield await bytes
+                })(),
+            )
+        }
         const source = this.#take()
-        return ReadableStream.from(source ?? [])
+        this.#streamed = true
+        return ReadableStream.from(source === null ? [] : this.#chunks(source))
     }
 
     #take(): BodySource {

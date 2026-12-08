@@ -13,7 +13,7 @@ import busboy from 'busboy'
 import { HttpError } from '../errors/index.ts'
 import { parseSizeBytes } from '../support/index.ts'
 import { buildForm } from './form.ts'
-import type { HttpRequest } from './request.ts'
+import type { BodySource, HttpRequest } from './request.ts'
 import type { Limits } from './types.ts'
 import { UploadedFile } from './uploads.ts'
 
@@ -53,7 +53,11 @@ function malformed(): HttpError {
     return new HttpError(400, 'The multipart body is malformed.')
 }
 
-export async function parseMultipart(request: HttpRequest<unknown>, limits: Readonly<Limits>): Promise<Record<string, unknown>> {
+export async function parseMultipart(
+    request: HttpRequest<unknown>,
+    limits: Readonly<Limits>,
+    body: BodySource,
+): Promise<Record<string, unknown>> {
     const uploadLimit = bytes(limits.uploads)
     const fieldLimit = bytes(limits.body)
     const headers = Object.fromEntries(request.headers.entries())
@@ -166,7 +170,8 @@ export async function parseMultipart(request: HttpRequest<unknown>, limits: Read
     parser.on('partsLimit', () => fail(new HttpError(413, 'The form has too many parts.')))
 
     try {
-        await pipeline(Readable.fromWeb(request.stream() as import('node:stream/web').ReadableStream<Uint8Array>), parser, { signal })
+        const source = ReadableStream.from(body ?? []) as import('node:stream/web').ReadableStream<Uint8Array>
+        await pipeline(Readable.fromWeb(source), parser, { signal })
     } catch (error) {
         // The route's timeout aborts the request with its own answer.
         const reason: unknown = request.signal.aborted ? request.signal.reason : error
