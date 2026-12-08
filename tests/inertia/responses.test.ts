@@ -57,8 +57,17 @@ describe('the page object', () => {
         assert.match(response.header('content-type') ?? '', /^text\/html/)
         assert.ok(response.text.startsWith('<!doctype html>'))
         response.assertSee(
-            '<script data-page="app" type="application/json">{"component":"Users/Show","props":{"errors":{},"user":{"id":1,"name":"Ada"}},"url":"/users/1","version":"","sharedProps":["errors"]}</script><div id="app"></div>',
+            '<script data-page="app" type="application/json">{"component":"Users\\/Show","props":{"errors":{},"user":{"id":1,"name":"Ada"}},"url":"\\/users\\/1","version":"","sharedProps":["errors"]}</script><div id="app"></div>',
         )
+        // the client parses it back as it was
+        const embedded = /<script data-page="app" type="application\/json">(.*?)<\/script>/.exec(response.text)![1]!
+        assert.deepEqual(JSON.parse(embedded), {
+            component: 'Users/Show',
+            props: { errors: {}, user: ada },
+            url: '/users/1',
+            version: '',
+            sharedProps: ['errors'],
+        })
     })
 
     test('an Inertia visit gets the page object as JSON, marked with X-Inertia', async () => {

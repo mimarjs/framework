@@ -69,7 +69,7 @@ describe('html: escaping by context', () => {
         const output = html`<script>const data = ${{ name: '</script><script>alert(1)</script>', line: '\u2028' }}</script>`.toString()
         assert.equal(
             output,
-            '<script>const data = {"name":"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e","line":"\\u2028"}</script>',
+            '<script>const data = {"name":"\\u003c\\/script\\u003e\\u003cscript\\u003ealert(1)\\u003c\\/script\\u003e","line":"\\u2028"}</script>',
         )
         assert.equal(html`<script>${undefined}</script>`.toString(), '<script>null</script>')
         assert.equal(html`<script>x</script><p>${'<'}</p>`.toString(), '<script>x</script><p>&lt;</p>')
@@ -157,8 +157,8 @@ describe('html: escaping by context', () => {
     test('scripts: the element ends where the browser ends it', () => {
         // inside <!-- … <script>, a </script> does not end the element
         assert.equal(
-            html`<script><!--<script></script>${'</script>'}--></script><p>${'<'}</p>`.toString(),
-            '<script><!--<script></script>"\\u003c/script\\u003e"--></script><p>&lt;</p>',
+            html`<script><!--<script></script>\n${'</script>'}--></script><p>${'<'}</p>`.toString(),
+            '<script><!--<script></script>\n"\\u003c\\/script\\u003e"--></script><p>&lt;</p>',
         )
         // </scripts> is not the end tag
         assert.equal(html`<script>"</scripts>"; ${'<'}</script>`.toString(), '<script>"</scripts>"; "\\u003c"</script>')
@@ -240,7 +240,7 @@ describe('html: SVG and MathML', () => {
         // a script in the HTML content of an SVG is an HTML script
         assert.equal(
             html`<svg><foreignObject><script>var a = ${'</script>'}</script></foreignObject></svg>`.toString(),
-            '<svg><foreignObject><script>var a = "\\u003c/script\\u003e"</script></foreignObject></svg>',
+            '<svg><foreignObject><script>var a = "\\u003c\\/script\\u003e"</script></foreignObject></svg>',
         )
     })
 
@@ -340,6 +340,52 @@ describe('html: SVG and MathML', () => {
             html`<div>${html.raw('<svg>')}<title><a href="${js}">x</a></title></div>`.toString(),
             `<div><svg><title><a href="${unsafe}">x</a></title></div>`,
         )
+    })
+})
+
+describe('html: JavaScript in <script>', () => {
+    const json = { code: 'E_UNSAFE_INTERPOLATION', message: /^A value inside <script> is inserted as a complete JSON literal/ }
+
+    test('a value inside a JavaScript string, template literal, comment or regular expression is refused', () => {
+        assert.throws(() => html`<script>var a = "x ${';alert(1);//'} y"</script>`, {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message: `A value inside <script> is inserted as a complete JSON literal, so it cannot go inside a string, template literal, comment or regular expression. Put it in the code and join it there: "Hello, " + \${…}.`,
+        })
+        assert.throws(() => html`<script>var a = 'x ${'y'} z'</script>`, json)
+        assert.throws(() => html`<script>var a = \`x ${'y'} z\`</script>`, json)
+        assert.throws(() => html`<script>var a = \`\${b} ${'y'}\`</script>`, json)
+        assert.throws(() => html`<script>// note ${'y'}\n</script>`, json)
+        assert.throws(() => html`<script>/* ${'y'} */</script>`, json)
+        assert.throws(() => html`<script>var a = /x ${'y'}/</script>`, json)
+        assert.throws(() => html`<script>var a = b <!-- ${'y'}\n</script>`, json)
+        assert.throws(() => html`<script type="module">var a = "x ${'y'}"</script>`, json)
+        assert.throws(() => html`<script type="application/json">{"a": "x ${'y'}"}</script>`, json)
+    })
+
+    test('a value in code is allowed, also inside the substitutions of a template literal and after a regular expression', () => {
+        assert.equal(html`<script>var a = \`x\${ ${'y'} }z\`</script>`.toString(), `<script>var a = \`x\${ "y" }z\`</script>`)
+        assert.equal(html`<script>if (a) /"/.test(b); var c = ${1}</script>`.toString(), '<script>if (a) /"/.test(b); var c = 1</script>')
+        assert.equal(
+            html`<script>var a = (b) / 2; var c = "/"; var d = ${1}</script>`.toString(),
+            '<script>var a = (b) / 2; var c = "/"; var d = 1</script>',
+        )
+        assert.equal(
+            html`<script>var a = ${2} / 2, b = '/'; f(${'x'})</script>`.toString(),
+            `<script>var a = 2 / 2, b = '/'; f("x")</script>`,
+        )
+        assert.equal(html`<script>var a = /'/g; // it's\nf(${1})</script>`.toString(), `<script>var a = /'/g; // it's\nf(1)</script>`)
+        // a script that is neither JavaScript nor JSON is not read as JavaScript
+        assert.equal(
+            html`<script type="text/x-template"><p>It's ${'x'}</p></script>`.toString(),
+            `<script type="text/x-template"><p>It's "x"</p></script>`,
+        )
+    })
+
+    test('quotes, backticks, $ and / in a script value are escaped', () => {
+        const value = { text: `'\`\${x}</` }
+        const output = html`<script>var a = ${value}</script>`.toString()
+        assert.equal(output, '<script>var a = {"text":"\\u0027\\u0060\\u0024{x}\\u003c\\/"}</script>')
+        assert.deepEqual(JSON.parse(output.slice('<script>var a = '.length, -'</script>'.length)), value)
     })
 })
 

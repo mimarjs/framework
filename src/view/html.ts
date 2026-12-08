@@ -1,8 +1,8 @@
 // The `html` tagged template. Each interpolated value is escaped for the place it lands in: element text, a quoted
-// attribute (the whole value of href, src, action and the like is checked as a URL), a <script> (inserted as JSON), or
-// an attribute list (an object of attributes). Places where no escaping is safe (tag names, event handler attributes,
-// srcdoc, unquoted attributes, comments, <style>) refuse values with an error that says what to do instead.
-// `html.raw()` is the only way around the escaping.
+// attribute (the whole value of href, src, action and the like is checked as a URL), a <script> (inserted as JSON, in
+// code only), or an attribute list (an object of attributes). Places where no escaping is safe (tag names, event handler
+// attributes, srcdoc, unquoted attributes, comments, <style>, a JavaScript string) refuse values with an error that says
+// what to do instead. `html.raw()` is the only way around the escaping.
 //
 // To know where each value lands, the static parts are read as a browser's parser reads them (reader.ts).
 import { MimarError } from '../errors/index.ts'
@@ -79,7 +79,10 @@ function passes(check: 'url' | 'urls' | 'refresh', value: string): boolean {
     return url === null || hasSafeScheme(url)
 }
 
-/** A value as a JavaScript literal that cannot end the <script> element it is in. */
+/**
+ * A value as a JavaScript literal that cannot end the <script> element it is in. Quotes, backticks, `$` and `/` are
+ * escaped too, so that a value that lands in a string, template literal or regular expression all the same cannot end it.
+ */
 function scriptValue(value: unknown): string {
     if (isHtml(value))
         throw new UnsafeInterpolationError('Markup cannot go inside <script>. Interpolate the data itself; it is inserted as JSON.')
@@ -87,6 +90,10 @@ function scriptValue(value: unknown): string {
         .replace(/</g, '\\u003c')
         .replace(/>/g, '\\u003e')
         .replace(/&/g, '\\u0026')
+        .replace(/'/g, '\\u0027')
+        .replace(/`/g, '\\u0060')
+        .replace(/\$/g, '\\u0024')
+        .replace(/\//g, '\\/')
         .replace(/\u2028/g, '\\u2028')
         .replace(/\u2029/g, '\\u2029')
 }
@@ -191,6 +198,7 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
             case 'refused':
                 throw new UnsafeInterpolationError(place.reason)
         }
+        reader.wrote(place)
         const at = output.length
         reader.read(next)
         if (place.kind === 'attribute' && place.after !== null) written.push({ start, end: at + place.after, place })

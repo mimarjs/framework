@@ -3,9 +3,10 @@
 // add no element, give no event handler or srcdoc its value, and leave no URL with an unsafe scheme; inside a script each
 // value is one JSON literal. The output is read by a tokenizer and tree builder written from the HTML standard (SVG and
 // MathML content included), with scripting on and off, and compared with the same template rendered with every value
-// null.
+// null. Scripts are parsed as JavaScript by the parser vite uses.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { parseAst } from 'vite'
 import { html, UnsafeInterpolationError } from '../../src/view/html.ts'
 import { ascii, forAll, hostile, type Random } from '../fixtures/fuzz.ts'
 
@@ -672,6 +673,7 @@ const fragments: readonly string[] = [
     ...['<mi>', '</mi>', '<mtext>', '<mglyph>', '<annotation-xml encoding="text/html">', '<annotation-xml>', '</annotation-xml>'],
     ...['<font color=red>', '<font>', '</font>', '<i>', '</i>', '</a>', '<li>', '<ul>', '<span>', '</span>', '<g/>', '<svg/>'],
     ...['<animate attributeName="href" ', '<set ', 'values="', 'to="', 'from="', 'by="', '<script type="application/json">'],
+    ...['"; ', 'f(', ')', '(', '{', '}', '}`', '+', 'if (a) ', 'return ', '/x/', '\\', '\\"', '\n'],
 ]
 
 /** Templates people write: a value in text, in a URL, in a list of attributes, in a script, in a refresh. */
@@ -732,6 +734,16 @@ const shapes: readonly (readonly Piece[])[] = [
     ['<noscript><a title="', gap, '"></a></noscript><a href="', gap, '">'],
     ['<noscript><style></noscript><a title="', gap, '">'],
     ['<noscript><!--</noscript><a href="', gap, '">-->'],
+    // scripts: a value is one JSON literal, never inside a string, a comment or a regular expression
+    ['<script>var s = "', gap, '"</script>'],
+    ['<script>f(', gap, ', `a${', gap, '}b`)</script>'],
+    ['<script>if (a) /', gap, '/.test(b)</script>'],
+    ['<script>a = b\n/', gap, '/g.exec(c)</script>'],
+    ['<script>x = a++ / ', gap, ' / 2</script>'],
+    ['<script>// ', gap, '\nf(', gap, ')</script>'],
+    ['<script type="application/json">', gap, '</script>'],
+    ['<script type="module">import x from "y"; x(', gap, ')</script>'],
+    ['<script type="text/x-template"><a href="', gap, '"></script>'],
 ]
 
 const valuePieces: readonly string[] = [
@@ -815,6 +827,36 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
     return html(Object.assign([...strings], { raw: [...strings] }), ...values).toString()
 }
 
+/** How a browser runs a script of this type: as a classic script, a module, JSON, or not at all (a data block). */
+function scriptKind(type: string | undefined): 'script' | 'module' | 'json' | null {
+    const read = lower((type ?? '').replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, ''))
+    if (read === '' || ['text/javascript', 'application/javascript', 'text/ecmascript', 'module'].includes(read))
+        return read === 'module' ? 'module' : 'script'
+    if (['importmap', 'speculationrules', 'application/json', 'application/ld+json'].includes(read)) return 'json'
+    return null
+}
+
+/** The offsets at which an object literal starts in a script, or null when the script is not valid JavaScript. */
+function objectStarts(text: string, kind: 'script' | 'module' | 'json'): Set<number> | null {
+    const source = kind === 'json' ? `(${text}\n)` : text
+    let program: unknown
+    try {
+        program = parseAst(source, { sourceType: kind === 'module' ? 'module' : 'script', lang: 'js' } as never)
+    } catch {
+        return null
+    }
+    const starts = new Set<number>()
+    const shift = kind === 'json' ? 1 : 0
+    const visit = (node: unknown): void => {
+        if (node === null || typeof node !== 'object') return
+        const record = node as { type?: unknown; start?: unknown }
+        if (record.type === 'ObjectExpression' && typeof record.start === 'number') starts.add(record.start - shift)
+        for (const item of Object.values(node)) visit(item)
+    }
+    visit(program)
+    return starts
+}
+
 const readings = [true, false]
 const shape = (list: Tag[]) => list.map((tag) => `${tag.end ? '/' : ''}${tag.name}`)
 
@@ -883,6 +925,7 @@ describe('html tag', () => {
                 return 'zq'
             }
         }
+        let parsed = 0
         await forAll(template, ({ strings, values }) => {
             let output: string
             try {
@@ -899,10 +942,19 @@ describe('html tag', () => {
                 for (const script of scripts) {
                     const where = `<script>${script.text}</script> of\n  ${output}`
                     assert.ok(!script.text.replaceAll('{"zq":true}', '').includes('zq'), `a value is not JSON in ${where}`)
+                    const kind = scriptKind(script.type)
+                    if (kind === null || !script.text.includes('zq')) continue
+                    const starts = objectStarts(script.text, kind)
+                    if (starts === null) continue
+                    parsed++
+                    for (let at = script.text.indexOf('{"zq":true}'); at !== -1; at = script.text.indexOf('{"zq":true}', at + 1)) {
+                        assert.ok(starts.has(at), `a value is not an object literal in the JavaScript of ${where}`)
+                    }
                 }
                 for (const text of foreign)
                     assert.ok(!text.includes('zq'), `a value reached an SVG or MathML script or style: ${text} in\n  ${output}`)
             }
         })
+        assert.ok(parsed > 0, 'no script with a value parsed')
     })
 })

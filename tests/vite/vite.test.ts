@@ -241,7 +241,7 @@ describe('tags from the development server', () => {
         const preamble = String(tags(project({ hot: 'http://localhost:5173' })).reactRefresh('n0nce'))
         assert.ok(
             preamble.startsWith(
-                '<script type="module" nonce="n0nce">\nimport RefreshRuntime from "http://localhost:5173/@react-refresh"\n',
+                '<script type="module" nonce="n0nce">\nimport RefreshRuntime from "http:\\/\\/localhost:5173\\/@react-refresh"\n',
             ),
             preamble,
         )

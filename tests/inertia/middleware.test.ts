@@ -343,7 +343,7 @@ describe('history', () => {
         assert.equal((await app.get('/', { headers: visit() })).inertiaPage().clearHistory, true)
         await app.post('/logout', { headers: visit() })
         ;(await app.get('/users')).assertSee(
-            '{"component":"Users/Index","props":{"errors":{},"users":[]},"url":"/users","version":"","sharedProps":["errors"],"clearHistory":true}',
+            '{"component":"Users\\/Index","props":{"errors":{},"users":[]},"url":"\\/users","version":"","sharedProps":["errors"],"clearHistory":true}',
         )
         assert.equal((await app.get('/users', { headers: visit() })).inertiaPage().clearHistory, undefined)
     })

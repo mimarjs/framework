@@ -7,6 +7,7 @@
 // So while inside them the reader keeps a stack of the open elements, with the HTML elements inside an integration
 // point (<foreignObject>, <desc>, <title>, <mi> and the like), where HTML rules apply again. Where the reader cannot be
 // sure how a browser reads what follows, every later value is refused.
+import { ScriptLexer } from './javascript.ts'
 
 /** A value in a quoted attribute. */
 export interface AttributePlace {
@@ -139,6 +140,8 @@ const foreignScript =
 export const srcdoc =
     'A value cannot go in srcdoc: its text is a whole page, which escaping cannot make safe. Serve the page at its own URL and use src="…".'
 
+const insideScript = `A value inside <script> is inserted as a complete JSON literal, so it cannot go inside a string, template literal, comment or regular expression. Put it in the code and join it there: "Hello, " + \${…}.`
+
 const noscriptEnd =
     'A value cannot follow a </noscript that does not end the <noscript> element as markup: with scripting on, a browser ends the element there, and reads the rest of the template in another way than html does. Keep </noscript out of attributes, comments and elements such as <style> inside <noscript>.'
 
@@ -170,6 +173,21 @@ function tagAt(text: string, index: number, tag: string, followed = false): bool
     if (text.slice(index, index + tag.length).toLowerCase() !== tag) return false
     const next = text[index + tag.length]
     return next === undefined ? !followed : space.test(next) || next === '/' || next === '>'
+}
+
+/** Whether a <script> with this type attribute holds JavaScript or JSON (else it is a data block, which is not run). */
+function readsAsScript(type: string | null | undefined): boolean {
+    // absent, or holding a value: JavaScript
+    if (type === undefined || type === null) return true
+    const essence = type.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '').toLowerCase()
+    return (
+        essence === '' ||
+        essence === 'module' ||
+        /^(?:(?:application|text)\/(?:x-)?(?:ecmascript|javascript)|text\/javascript1\.[0-5]|text\/(?:jscript|livescript))$/.test(
+            essence,
+        ) ||
+        /^(?:importmap|speculationrules|(?:application|text)\/json|[\w.-]+\/[\w.+-]+\+json)$/.test(essence)
+    )
 }
 
 /** Follows a template's static parts (and the markup of the values that need it) to say where each value lands. */
@@ -204,6 +222,9 @@ export class Reader {
     #raw = ''
     /** Inside <script>: after `<!--`, and after `<!-- … <script>`, where a </script> does not end the element. */
     #escaping: 'none' | 'escaped' | 'double' = 'none'
+    /** Inside a <script> of JavaScript or JSON: its lexer, and where its unread text starts in the current text. */
+    #lexer: ScriptLexer | null = null
+    #from = 0
     /** Inside <![CDATA[: whether a `>` before `]]>` makes the reading doubtful (or refuses the inserted markup). */
     #cdata: 'sure' | 'unsure' | 'inserted' = 'sure'
     /** Inside an HTML <noscript>, read as markup (as a browser with scripting off reads it). */
@@ -229,6 +250,7 @@ export class Reader {
         this.#text = text
         this.#inserting = inserted
         this.#refusal = null
+        this.#from = 0
         // markup from a value was checked from its start as HTML text: it must not leave raw text or CDATA it lands in
         const within = inserted && (this.#mode === 'raw' || this.#mode === 'cdata') ? this.#mode : null
         for (let index = 0; index < text.length; index++) {
@@ -335,6 +357,7 @@ export class Reader {
                     : `Markup inserted inside <${this.#raw}> cannot hold its end tag: it was checked as markup of its own, and a browser reads it as text up to there. Write it in the same template.`
             }
         }
+        if (this.#mode === 'raw' && this.#lexer !== null) this.#lexer.read(text.slice(this.#from))
         if (
             inserted &&
             this.#mode !== 'text' &&
@@ -463,6 +486,14 @@ export class Reader {
                         }
                     }
                     if (text.endsWith('<!-')) return { kind: 'refused', reason: 'A value cannot follow "<!-" inside <script>.' }
+                    const lexed = this.#lexer?.place() ?? 'code'
+                    if (lexed === 'inside') return { kind: 'refused', reason: insideScript }
+                    if (lexed === 'unreadable') {
+                        return {
+                            kind: 'refused',
+                            reason: 'A value inside <script> is inserted as a complete JSON literal, and html cannot read the JavaScript before it as code: a string or regular expression runs past the end of its line. Check the script.',
+                        }
+                    }
                     return { kind: 'script' }
                 }
                 if (this.#raw === 'style') {
@@ -472,6 +503,11 @@ export class Reader {
                 if (/<(\/[a-zA-Z]*)?$/.test(text)) return { kind: 'refused', reason: tagName }
                 return { kind: 'text' }
         }
+    }
+
+    /** A value was written at `place`. */
+    wrote(place: Place): void {
+        if (place.kind === 'script') this.#lexer?.value()
     }
 
     /** The template ended. Returns the attribute place whose quote is still open, if any: its value runs to the end. */
@@ -541,6 +577,8 @@ export class Reader {
             this.#escaping = 'escaped'
             return index + 3
         } else if (this.#escaping !== 'double' && tagAt(text, index, '</script')) {
+            this.#lexer?.read(text.slice(this.#from, index))
+            this.#lexer = null
             this.#openTag('script', true)
             return index + 7
         } else if (this.#escaping === 'escaped' && tagAt(text, index, '<script', true)) {
@@ -713,6 +751,12 @@ export class Reader {
         if (!rawElements.includes(name)) return 'text'
         this.#raw = name
         this.#escaping = 'none'
+        if (name === 'script') {
+            this.#lexer = readsAsScript(this.#objects ? (this.#values.get('type') ?? null) : this.#values.get('type'))
+                ? new ScriptLexer()
+                : null
+            this.#from = this.#index + 1
+        }
         return 'raw'
     }
 
