@@ -464,6 +464,20 @@ describe('resume URLs', () => {
         assert.deepEqual((await find(instance, second.id)).output, { approved: false })
     })
 
+    test("a URL made in the workflow's own code, outside a step, is bound to its run as well", async () => {
+        const urls: string[] = []
+        const Ask = defineWorkflow('orders.ask-in-body', async (run, input: { orderId: number }) => {
+            urls.push(workflow.resumeUrl(approval(input.orderId), { approved: true }))
+            return run.waitFor(approval(input.orderId))
+        })
+        const instance = await boot([Ask])
+        const first = await instance.app.scope(() => Ask.start({ orderId: 34 }))
+        assert.ok(urls.length > 0)
+        for (const link of urls) assert.equal(new URL(link).searchParams.get('workflow_run'), first.id)
+        ;(await instance.get(urls[0]!)).assertStatus(202)
+        assert.deepEqual((await find(instance, first.id)).output, { approved: true })
+    })
+
     test('outside a workflow, { run } binds a URL to a run; a run id that is not text is refused', async () => {
         const Scan = defineWorkflow('scan.bound', async (run) => run.waitFor<{ clean: boolean }>('scans.2'))
         const instance = await boot([Approve, Scan])
