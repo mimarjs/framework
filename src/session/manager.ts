@@ -55,6 +55,11 @@ export class SessionManager {
     readonly #dontFlash: () => readonly string[]
     readonly #database: ((name: string | null) => DatabaseConnection) | undefined
     readonly #redis: (() => RedisManager) | undefined
+    /**
+     * The cookie a session of a server-side driver came with, and the id it names: while the id stays, the same cookie
+     * is sent back rather than encrypted again.
+     */
+    readonly #cookies = new WeakMap<Session, { readonly id: string; readonly cookie: string }>()
     #store: SessionStore | null | undefined
 
     constructor(options: {
@@ -156,7 +161,10 @@ export class SessionManager {
         if (sealed === null) return new Session(newSessionId(), null)
         // An id the store does not know is not adopted: a new session gets a new id (no session fixation).
         const data = await store.read(sealed.i)
-        return data === null ? new Session(newSessionId(), null) : new Session(sealed.i, data)
+        if (data === null) return new Session(newSessionId(), null)
+        const session = new Session(sealed.i, data)
+        if (this.#encrypter.isCurrent(cookie!)) this.#cookies.set(session, { id: sealed.i, cookie: cookie! })
+        return session
     }
 
     /** Saves the session and sets its cookie on the response. */
@@ -170,7 +178,10 @@ export class SessionManager {
             value = this.#encrypter.encrypt({ n: name, i: changes.id, d: changes.data, e: expiresAt.epochMilliseconds })
         } else {
             await this.#write(store, changes, expiresAt)
-            value = this.#encrypter.encrypt({ n: name, i: changes.id })
+            const incoming = this.#cookies.get(session)
+            value =
+                incoming !== undefined && incoming.id === changes.id ? incoming.cookie : this.#encrypter.encrypt({ n: name, i: changes.id })
+            this.#cookies.set(session, { id: changes.id, cookie: value })
         }
         Session.saved(session)
         const cookie = { name, value, options: this.cookieOptions() }

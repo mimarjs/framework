@@ -129,6 +129,20 @@ describe('sessions over HTTP', () => {
         await instance.app.close()
     })
 
+    test('the session cookie stays the same while its id does, until the key changes', async () => {
+        const wire = (response: TestResponse) => response.cookies().find((item) => item.name === 'mimar-session')!.value
+        const instance = await app({ SESSION_DRIVER: 'file' })
+        const cookie = wire(await instance.post('/cart'))
+        assert.equal(wire(await instance.post('/cart')), cookie)
+        const rotated = await app({ SESSION_DRIVER: 'file', APP_KEY: generateKey(), APP_PREVIOUS_KEYS: instance.config.app.key })
+        const moved = await rotated.withUnencryptedCookie('mimar-session', cookie).get('/cart')
+        moved.assertJson([1, 1])
+        assert.notEqual(wire(moved), cookie)
+        assert.equal(rotated.app.resolve(Encrypter).forPurpose('session').isCurrent(wire(moved)), true)
+        await instance.app.close()
+        await rotated.app.close()
+    })
+
     test('withSession() starts the request with values', async () => {
         const instance = await app()
         ;(await instance.withSession({ cart: [4, 5] }).get('/cart')).assertJson([4, 5])

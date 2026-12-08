@@ -134,6 +134,16 @@ export function testSessionDriver(name: string, driver: SessionStoreFactory | 'c
             assert.equal((await read(sessionEncrypter.encrypt(unnamed))).secret, undefined)
         })
 
+        test('a session that keeps its id keeps its cookie', {
+            skip: driver === 'cookie' && 'the cookie holds the session itself',
+        }, async () => {
+            const { request } = build()
+            const cookie = await request(null, (session) => session.put('a', 1))
+            assert.equal(await request(cookie), cookie)
+            assert.equal(await request(cookie, (session) => session.put('b', 2)), cookie)
+            assert.notEqual(await request(cookie, (session) => session.regenerate()), cookie)
+        })
+
         test('flashed values last for exactly one more request', async () => {
             const { request, read } = build()
             let cookie = await request(null, (session) => session.flash('status', 'Saved.'))
