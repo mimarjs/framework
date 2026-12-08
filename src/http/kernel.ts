@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import diagnostics from 'node:diagnostics_channel'
 import { existsSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { BlockList, isIP } from 'node:net'
+import { BlockList, isIP, type Socket } from 'node:net'
 import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
@@ -32,7 +32,7 @@ import {
 } from './request.ts'
 import { declaredStatus, renderError, renderOwn } from './render.ts'
 import { file, fromWebResponse, HttpResponse, withFrameworkHeaders } from './response.ts'
-import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
+import { defaultLimits, defaultTimeout, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
 
 /** The request as the kernel receives it from a Node server, `app.fetch` or the test client. */
@@ -165,12 +165,12 @@ const lingerMilliseconds = 1000
 /**
  * Closes the connection once the answer is written, as `Connection: close` does, but first reads and drops what the
  * client still sends, for a second at most. Closing a connection with unread data makes the operating system reset it,
- * and a client still sending may then lose the answer it was sent.
+ * and a client still sending may then lose the answer it was sent. The connection joins `closing`, whose requests are
+ * never handled: Node goes on reading requests from it until it is gone.
  */
-function closeAfterAnswer(outgoing: ServerResponse): void {
+function closeAfterAnswer(socket: Socket, outgoing: ServerResponse, closing: WeakSet<Socket>): void {
     outgoing.setHeader('connection', 'close')
-    const socket = outgoing.socket
-    if (socket === null) return
+    closing.add(socket)
     // Node ends a `Connection: close` connection with destroySoon() once the answer is written.
     socket.destroySoon = () => {
         socket.end()
@@ -191,6 +191,8 @@ export class HttpKernel {
     readonly #aborts = new WeakMap<HttpRequest, AbortController>()
     /** Each routed request's clock, for routes with a timeout. */
     readonly #deadlines = new WeakMap<HttpRequest, Deadline>()
+    /** Connections that close after refusing a body that was still arriving. */
+    readonly #closing = new WeakSet<Socket>()
 
     constructor(options: KernelOptions) {
         this.#options = options
@@ -214,6 +216,14 @@ export class HttpKernel {
 
     /** A Node request listener. */
     readonly listener = (incoming: IncomingMessage, outgoing: ServerResponse): void => {
+        // The connection, kept here: a request whose body is given up is detached from it.
+        const socket = incoming.socket
+        // A request the client sent after an answer that closes its connection is dropped unanswered, as the client
+        // was told: the connection is only kept a moment longer so that the client can read that answer.
+        if (this.#closing.has(socket)) {
+            incoming.resume()
+            return
+        }
         const client = new AbortController()
         outgoing.on('close', () => {
             if (!outgoing.writableFinished) client.abort(new Error('The client closed the connection.'))
@@ -237,10 +247,15 @@ export class HttpKernel {
                 raw: incoming,
                 signal: client.signal,
             },
-            (response, head, signal, secure) => {
+            async (response, head, signal, secure) => {
                 // A refusal sent before the body has arrived in full (over a limit, too slow, not wanted) closes the
                 // connection once it is written: otherwise Node would go on reading whatever the client still sends.
-                if (response.statusCode >= 400 && !incoming.complete) closeAfterAnswer(outgoing)
+                // Node may hold the rest of the body already, parsed once this turn of the event loop ends: a body
+                // that has arrived in full keeps the connection, and the requests after it are answered.
+                if (response.statusCode >= 400 && !incoming.complete) {
+                    await new Promise((resolve) => setImmediate(resolve))
+                    if (!incoming.complete) closeAfterAnswer(socket, outgoing, this.#closing)
+                }
                 return writeToNode(response, outgoing, head, signal, secure)
             },
         ).catch((error: unknown) => {
@@ -504,7 +519,8 @@ export class HttpKernel {
             if (timeout === null || (timeout !== false && (allowed === false || milliseconds(allowed) > milliseconds(timeout))))
                 timeout = allowed
         }
-        return { body: body ?? defaultLimits.body, timeout: timeout ?? false }
+        // A path without such routes keeps to the defaults: it is answered 404 or 405 once the form is read.
+        return { body: body ?? defaultLimits.body, timeout: timeout ?? defaultTimeout }
     }
 
     #pipeline(route: ResolvedRoute): (request: HttpRequest) => Promise<HttpResponse> {

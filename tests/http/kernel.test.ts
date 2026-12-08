@@ -402,9 +402,11 @@ describe('safety limits', () => {
     })
 
     test('a JSON or form body declared in a charset other than UTF-8 is refused with 415', async () => {
-        const { call } = kernel((route) =>
-            route.post('/data', async (request) => json({ data: (await HttpRequest.parsedBody(request)).data })),
-        )
+        let ran = false
+        const { call } = kernel((route) => {
+            route.post('/data', async (request) => json({ data: (await HttpRequest.parsedBody(request)).data }))
+            route.post('/text', async (request) => ((ran = true), text(await request.text())))
+        })
         const send = (type: string, body: string) =>
             call('/data', { method: 'POST', headers: { 'content-type': type, accept: 'application/json' }, body })
         for (const [type, body] of [
@@ -422,6 +424,10 @@ describe('safety limits', () => {
         assert.deepEqual(await (await send('application/json; charset=utf-16', '{"a":1}')).json(), {
             message: 'The request body is declared in the charset "utf-16": send JSON and forms in UTF-8.',
         })
+        // refused before the handler runs, even one that reads the body as text
+        const refused = await call('/text', { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-16' }, body: '{}' })
+        assert.equal(refused.status, 415)
+        assert.equal(ran, false)
         for (const type of [
             'application/json; charset=UTF-8',
             'application/json; charset="utf-8"',
@@ -533,6 +539,46 @@ describe('safety limits', () => {
             assert.ok(elapsed < 1000, `${path} answered after ${Math.round(elapsed)} ms`)
         }
         assert.equal(reached, false)
+    })
+
+    test('a form read before routing at a path without routes keeps to the default route timeout', async (t) => {
+        const { call } = kernel((route) => route.get('/page', () => text('page')), {
+            middleware: { global: [spoofMethod()], web: [], api: [] },
+        })
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const answer = call('/nowhere', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            // a body that never arrives
+            body: new ReadableStream({ pull: () => new Promise(() => {}) }),
+            duplex: 'half',
+        } as RequestInit).then((response) => response.status)
+        const settled = async () => {
+            for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve))
+            return Promise.race([answer, 'waiting'])
+        }
+        assert.equal(await settled(), 'waiting')
+        t.mock.timers.tick(29_000)
+        assert.equal(await settled(), 'waiting')
+        t.mock.timers.tick(1_000)
+        assert.equal(await settled(), 503)
+    })
+
+    test('a handler does not start once its route has run out of time in middleware', async () => {
+        let started = false
+        const slow: Middleware = async (request, next) => {
+            await wait(100)
+            return next(request)
+        }
+        const { call } = kernel((route) =>
+            route
+                .get('/late', () => ((started = true), text('ok')))
+                .middleware(slow)
+                .timeout('30ms'),
+        )
+        assert.equal((await call('/late')).status, 503)
+        await wait(150)
+        assert.equal(started, false)
     })
 
     test('a route timeout answers 503, aborts the signal and reports', async () => {
@@ -1445,6 +1491,30 @@ describe('the server', () => {
             )
             assert.match(stubborn.reply, /^HTTP\/1\.1 413 /)
             assert.ok(stubborn.closedAfter !== null && stubborn.closedAfter < 2000, `closed after ${stubborn.closedAfter} ms`)
+            // A client busy sending reads the answer late, and still gets all of it: the connection is not reset under it.
+            const late = await new Promise<string>((resolve) => {
+                let reply = ''
+                let sending: ReturnType<typeof setInterval> | undefined
+                const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: true }, () => {
+                    socket.pause()
+                    socket.write(`POST /upload HTTP/1.1\r\nHost: x\r\n${json}Content-Length: 100000000\r\n\r\n`)
+                    sending = setInterval(() => socket.writable && socket.write('x'.repeat(1024)), 1)
+                    setTimeout(() => socket.resume(), 300)
+                })
+                const done = () => {
+                    clearInterval(sending)
+                    socket.destroy()
+                    resolve(reply)
+                }
+                socket.on('data', (data) => {
+                    reply += data
+                    const length = /content-length: (\d+)/i.exec(reply)?.[1]
+                    if (length !== undefined && reply.length >= reply.indexOf('\r\n\r\n') + 4 + Number(length)) done()
+                })
+                socket.on('error', done)
+                socket.on('close', done)
+            })
+            assert.match(late, /^HTTP\/1\.1 413 [\s\S]*<\/html>\n$/)
             // A body that arrived in full keeps the connection open, even when it is refused.
             const reply = await new Promise<string>((resolve) => {
                 const socket = connect(port, '127.0.0.1', () =>
@@ -1457,6 +1527,71 @@ describe('the server', () => {
             })
             assert.match(reply, /^HTTP\/1\.1 400 /)
             assert.doesNotMatch(reply, /\r\nconnection: close\r\n/i)
+        } finally {
+            await server.stop()
+        }
+    })
+
+    /**
+     * Opens a connection that stays open for writing after the server ends its side, sends `writes` (each after waiting
+     * its milliseconds), and gives what the server sent back by the time it closed, or after `within` milliseconds.
+     */
+    function converse(port: number, writes: readonly (readonly [number, string])[], within = 1500): Promise<string> {
+        return new Promise((resolve) => {
+            let reply = ''
+            const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: true }, async () => {
+                for (const [delay, data] of writes) {
+                    await wait(delay)
+                    if (socket.destroyed) return
+                    socket.write(data)
+                }
+            })
+            const done = () => {
+                clearTimeout(giveUp)
+                socket.destroy()
+                resolve(reply)
+            }
+            const giveUp = setTimeout(done, within)
+            socket.on('data', (data) => (reply += data))
+            socket.on('error', () => {})
+            socket.on('close', done)
+        })
+    }
+
+    test('after an answer that closes the connection, nothing more the client sends on it is handled', async () => {
+        const ran: string[] = []
+        const { server, port } = await serve((route) => {
+            route.post('/small', async (request) => text(String((await request.bytes()).length))).limits({ body: '1kb' })
+            route.get('/next', () => {
+                ran.push('next')
+                return text('next')
+            })
+        })
+        const next = 'GET /next HTTP/1.1\r\nHost: x\r\n\r\n'
+        const small = 'POST /small HTTP/1.1\r\nHost: x\r\n'
+        try {
+            // the body is over the limit by its Content-Length: refused before its second half and the next request
+            const declared = await converse(port, [
+                [0, `${small}Content-Length: 2000\r\n\r\n${'x'.repeat(1000)}`],
+                [300, `${'x'.repeat(1000)}${next}`],
+            ])
+            assert.match(declared, /^HTTP\/1\.1 413 /)
+            assert.match(declared, /\r\nconnection: close\r\n/i)
+            assert.equal(declared.match(/HTTP\/1\.1 /g)?.length, 1)
+            // a chunked body over the limit as it arrives, ended after the answer, then the next request
+            const chunked = await converse(port, [
+                [0, `${small}Transfer-Encoding: chunked\r\n\r\n7d0\r\n${'x'.repeat(2000)}\r\n`],
+                [300, `0\r\n\r\n${next}`],
+            ])
+            assert.match(chunked, /^HTTP\/1\.1 413 /)
+            assert.equal(chunked.match(/HTTP\/1\.1 /g)?.length, 1)
+            assert.deepEqual(ran, [])
+            // a body that arrived in full, refused, with the next request in the same write: both are answered
+            const whole = await converse(port, [[0, `${small}Content-Length: 2000\r\n\r\n${'x'.repeat(2000)}${next}`]], 500)
+            assert.match(whole, /^HTTP\/1\.1 413 /)
+            assert.doesNotMatch(whole, /\r\nconnection: close\r\n/i)
+            assert.match(whole, /HTTP\/1\.1 200 [\s\S]*\r\n\r\nnext$/)
+            assert.deepEqual(ran, ['next'])
         } finally {
             await server.stop()
         }

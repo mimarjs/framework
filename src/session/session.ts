@@ -159,8 +159,11 @@ export class Session {
     /** Validation errors flashed by the previous request, by field. */
     errors(bag = 'default'): Readonly<Record<string, readonly string[]>> {
         const bags = this.#data.get('_errors')
-        const errors = bags !== null && typeof bags === 'object' && !Array.isArray(bags) ? bags[bag] : undefined
-        return errors !== null && typeof errors === 'object' && !Array.isArray(errors) ? (errors as Record<string, string[]>) : {}
+        const errors = bags !== null && typeof bags === 'object' && !Array.isArray(bags) && Object.hasOwn(bags, bag) ? bags[bag] : undefined
+        // Without a prototype: a field name such as `constructor` gives that field's errors or nothing, never what
+        // every object inherits.
+        const fields: Record<string, readonly string[]> = Object.create(null)
+        return errors !== null && typeof errors === 'object' && !Array.isArray(errors) ? Object.assign(fields, errors) : fields
     }
 
     /** The input flashed by the previous request (a form being shown again): a dotted path, or all of it. */

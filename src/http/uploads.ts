@@ -79,12 +79,13 @@ export function sniff(bytes: Uint8Array): { type: string; extension: string } {
 }
 
 /**
- * A client's file name as it may be shown: without control characters (C0, DEL, C1) and the characters that reorder
- * text (bidirectional marks, embeddings, overrides and isolates, which can show `report\u202Efdp.exe` as
- * `reportexe.pdf`), and at most 255 characters.
+ * A client's file name as it may be shown: without control characters (C0, DEL, C1), the line and paragraph
+ * separators (U+2028, U+2029, which end a line in logs and in script), and the characters that reorder text
+ * (bidirectional marks, embeddings, overrides and isolates, which can show `report\u202Efdp.exe` as `reportexe.pdf`),
+ * and at most 255 characters.
  */
 export function clientFileName(name: string): string {
-    return [...name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')].slice(0, 255).join('')
+    return [...name.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '')].slice(0, 255).join('')
 }
 
 /** Width and height of a PNG, GIF, JPEG or WebP image, read from its header. */

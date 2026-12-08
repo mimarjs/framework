@@ -22,6 +22,8 @@ export interface Limits {
     jsonDepth: number;
 }
 export declare const defaultLimits: Readonly<Limits>;
+/** How long a route may take unless it says otherwise with `.timeout()`. */
+export declare const defaultTimeout: DurationInput;
 /** What the router resolved a request to. The kernel runs it; `route:list` and URL generation read it. */
 export interface ResolvedRoute {
     readonly methods: readonly Method[];
