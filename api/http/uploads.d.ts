@@ -49,8 +49,13 @@ export declare class UploadedFile {
         path: string;
         head: Uint8Array;
     });
-    /** Whether the detected type is an image. */
-    isImage(): boolean;
+    /**
+     * Whether the detected type is an image that cannot run script: JPEG, PNG, GIF, WebP, AVIF, HEIC or HEIF, BMP, ICO.
+     * An SVG is a document that runs script when opened on its own: it counts only with `{ svg: true }`.
+     */
+    isImage(options?: {
+        svg?: boolean;
+    }): boolean;
     /** Width and height, for images whose header can be read. */
     dimensions(): {
         width: number;

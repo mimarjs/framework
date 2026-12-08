@@ -128,9 +128,12 @@ export class UploadedFile {
         this.#head = init.head
     }
 
-    /** Whether the detected type is an image. */
-    isImage(): boolean {
-        return this.mimeType.startsWith('image/')
+    /**
+     * Whether the detected type is an image that cannot run script: JPEG, PNG, GIF, WebP, AVIF, HEIC or HEIF, BMP, ICO.
+     * An SVG is a document that runs script when opened on its own: it counts only with `{ svg: true }`.
+     */
+    isImage(options: { svg?: boolean } = {}): boolean {
+        return this.mimeType.startsWith('image/') && (this.mimeType !== 'image/svg+xml' || options.svg === true)
     }
 
     /** Width and height, for images whose header can be read. */

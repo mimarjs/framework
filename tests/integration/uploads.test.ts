@@ -9,7 +9,7 @@ import { after, describe, test } from 'node:test'
 import { generateKey } from 'mimarjs/crypt'
 import { type HttpRequest, HttpServer, json, sniff, UploadedFile } from 'mimarjs/http'
 import { createTestApp, fakeFile } from 'mimarjs/testing'
-import { anyone, input, v } from 'mimarjs/validation'
+import { anyone, input, v, ValidationError, validate } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 // Each test file runs in its own process: its uploads go to a temporary folder of its own, so the folders other
@@ -384,6 +384,24 @@ describe('type detection', () => {
         )
         assert.deepEqual(await response.json(), { name: 'abc.png' })
         await instance.app.close()
+    })
+
+    test('image() takes raster images; SVG, a document that can run script, only with { svg: true }', async () => {
+        const file = (head: Uint8Array) =>
+            new UploadedFile({ name: 'x', size: head.length, clientMimeType: 'image/png', path: '/tmp/x', head })
+        const svg = file(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'))
+        const png = file(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        assert.equal(svg.mimeType, 'image/svg+xml')
+        assert.equal(svg.isImage(), false)
+        assert.equal(svg.isImage({ svg: true }), true)
+        assert.equal(png.isImage(), true)
+        await assert.rejects(validate({ avatar: v.file().image() }, { avatar: svg }), (error: unknown) => {
+            assert.ok(error instanceof ValidationError)
+            assert.deepEqual(error.errors, { avatar: ['The avatar field must be an image.'] })
+            return true
+        })
+        assert.equal((await validate({ avatar: v.file().image({ svg: true }) }, { avatar: svg })).avatar, svg)
+        assert.equal((await validate({ avatar: v.file().image() }, { avatar: png })).avatar, png)
     })
 
     test('an UploadedFile serializes without its path', () => {
