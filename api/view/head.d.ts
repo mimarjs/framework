@@ -12,7 +12,7 @@ export interface HeadData {
     /** How the title is shown, `%s` standing for it: `'%s · Acme'`. */
     titleTemplate?: string;
     description?: string;
-    /** `true` for this page's URL without its query string, or the URL itself. */
+    /** `true` for this page's URL on APP_URL (its origin and the page's path, without the query string), or the URL itself. */
     canonical?: boolean | string;
     robots?: string;
     og?: OpenGraph;

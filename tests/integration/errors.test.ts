@@ -249,9 +249,18 @@ describe('head metadata and translations', () => {
         response.assertSee('<title>Hello &lt;World&gt; · Fixture</title>')
         response.assertSee('<meta name="description" content="A &quot;post&quot;">')
         response.assertSee('<meta name="robots" content="noindex">')
-        response.assertSee('<link rel="canonical" href="http://localhost/post">')
+        response.assertSee('<link rel="canonical" href="http://localhost:8000/post">')
         response.assertSee('<meta property="og:type" content="article">')
         response.assertSee('<meta property="og:site_name" content="Fixture">')
+        await instance.app.close()
+    })
+
+    test('canonical: true is built on APP_URL, whatever Host the request names', async () => {
+        const instance = await app({ APP_URL: 'https://acme.test/app' })
+        const response = await instance.get('/post?page=2', { headers: { host: 'evil.example' } })
+        response.assertSee('<link rel="canonical" href="https://acme.test/post">')
+        response.assertSee('<meta property="og:url" content="https://acme.test/post">')
+        response.assertDontSee('evil.example')
         await instance.app.close()
     })
 

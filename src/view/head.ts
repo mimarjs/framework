@@ -1,5 +1,6 @@
 // Head metadata: the title, description, canonical URL and Open Graph tags of a page. Set in layers: application
 // defaults (`app.head().defaults()` in a provider), per route (`.head()`), and per request (`head.merge()`).
+import { ConfigRepository } from '../config/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { requestSlot } from '../http/index.ts'
 import { currentApplication } from '../scope/index.ts'
@@ -19,7 +20,7 @@ export interface HeadData {
     /** How the title is shown, `%s` standing for it: `'%s · Acme'`. */
     titleTemplate?: string
     description?: string
-    /** `true` for this page's URL without its query string, or the URL itself. */
+    /** `true` for this page's URL on APP_URL (its origin and the page's path, without the query string), or the URL itself. */
     canonical?: boolean | string
     robots?: string
     og?: OpenGraph
@@ -69,10 +70,22 @@ interface Tag {
     readonly html: Html
 }
 
-function tags(data: HeadData, url: URL | null): Tag[] {
+/** The page being rendered: its URL, and the application's (APP_URL), which canonical URLs are built on. */
+interface Page {
+    readonly url: URL
+    readonly appUrl: string
+}
+
+function tags(data: HeadData, page: Page | null): Tag[] {
     // A function, so `$&` and `$'` in a title are text rather than replacement patterns.
     const title = data.title === undefined ? undefined : (data.titleTemplate ?? '%s').replace('%s', () => data.title!)
-    const canonical = data.canonical === true ? (url === null ? undefined : `${url.origin}${url.pathname}`) : data.canonical || undefined
+    // On APP_URL, never on the request's own host: a request can name any Host.
+    const canonical =
+        data.canonical === true
+            ? page === null
+                ? undefined
+                : `${new URL(page.appUrl).origin}${page.url.pathname}`
+            : data.canonical || undefined
     const og = { title, description: data.description, url: canonical, ...data.og }
     const list: Tag[] = []
     const property = (name: string, content: string | undefined) => {
@@ -120,14 +133,20 @@ function keysOf(markup: string): Set<string> {
     return keys
 }
 
-function render(data: HeadData, url: URL | null, without: ReadonlySet<string> = new Set()): Html {
-    return html`${tags(data, url)
+function render(data: HeadData, page: Page | null, without: ReadonlySet<string> = new Set()): Html {
+    return html`${tags(data, page)
         .filter((tag) => !without.has(tag.key.toLowerCase()))
         .map((tag) => tag.html)}`
 }
 
 function manager(helper: string): HeadManager {
     return currentApplication(helper).resolve(HeadManager)
+}
+
+/** The page of the current request, if any. */
+function page(helper: string, request: { url: URL } | undefined): Page | null {
+    if (request === undefined) return null
+    return { url: request.url, appUrl: currentApplication(helper).resolve(ConfigRepository).framework.app.url }
 }
 
 /** Renders the page's head tags: `<head>${head()}</head>`. */
@@ -145,7 +164,7 @@ export const head: {
 } = Object.assign(
     (): Html => {
         const request = requestSlot.get()
-        return render(manager('head()').resolve(request), request?.url ?? null)
+        return render(manager('head()').resolve(request), page('head()', request))
     },
     {
         merge(data: HeadData): void {
@@ -160,7 +179,7 @@ export const head: {
         data: (): HeadData => manager('head.data()').resolve(requestSlot.get()),
         with(markup: Html): Html {
             const request = requestSlot.get()
-            return html`${render(manager('head.with()').resolve(request), request?.url ?? null, keysOf(markup.toString()))}${markup}`
+            return html`${render(manager('head.with()').resolve(request), page('head.with()', request), keysOf(markup.toString()))}${markup}`
         },
     },
 )
