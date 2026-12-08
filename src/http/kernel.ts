@@ -15,6 +15,7 @@ import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
+import { isHiddenPath } from '../support/index.ts'
 import { milliseconds, now } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
@@ -415,7 +416,8 @@ export class HttpKernel {
         } catch {
             return null
         }
-        if (decoded.includes('\0')) return null
+        // Dotfiles (`.env`, `.git/`) are never served from the public folder; `.well-known` is.
+        if (decoded.includes('\0') || isHiddenPath(decoded)) return null
         const candidate = normalize(join(root, decoded))
         if (candidate !== root && !candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return null
         if (!existsSync(candidate)) return null

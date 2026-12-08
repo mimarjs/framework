@@ -31,6 +31,14 @@ mkdirSync(join(publicDirectory, 'css'), { recursive: true })
 writeFileSync(join(publicDirectory, 'css', 'app.css'), 'public')
 writeFileSync(join(publicDirectory, '100%.txt'), 'percent')
 writeFileSync(join(folder, 'secret.txt'), 'outside the public folder')
+// Dotfiles a deploy can leave in the public folder, and the one folder of them that is meant to be served.
+mkdirSync(join(publicDirectory, '.git'))
+mkdirSync(join(publicDirectory, '.well-known'))
+writeFileSync(join(publicDirectory, '.env'), 'APP_KEY=hidden')
+writeFileSync(join(publicDirectory, '.git', 'config'), 'hidden')
+writeFileSync(join(publicDirectory, 'css', '.hidden.css'), 'hidden')
+writeFileSync(join(publicDirectory, '.well-known', 'security.txt'), 'Contact: mailto:security@example.com')
+writeFileSync(join(publicDirectory, '.well-known', '.private'), 'hidden')
 
 function kernel(routes: (route: Router) => void, options: Partial<KernelOptions> & { group?: 'web' | 'api' | null } = {}) {
     const reported: unknown[] = []
@@ -154,6 +162,35 @@ describe('routing outcomes', () => {
             assert.ok(!(await response.text()).includes('outside the public folder'), path)
         }
         assert.deepEqual(reported, [])
+    })
+
+    test('the public folder and route.static() serve no dotfile, except under .well-known', async () => {
+        const folders = [
+            { prefix: '', ...kernel(() => {}, { publicDirectory }) },
+            { prefix: '/assets', ...kernel((route) => route.static('/assets', publicDirectory)) },
+        ]
+        for (const { prefix, call } of folders) {
+            const served = await call(`${prefix}/.well-known/security.txt`)
+            assert.equal(served.status, 200, prefix)
+            assert.equal(await served.text(), 'Contact: mailto:security@example.com')
+            for (const path of [
+                '/.env',
+                '/%2eenv',
+                '/%2Eenv',
+                '/.git/config',
+                '/%2Egit/config',
+                '/.git%2Fconfig',
+                '/css/.hidden.css',
+                '/css/%2ehidden.css',
+                '/css%2F.hidden.css',
+                '/.well-known/.private',
+                '/.well-known%2F.private',
+            ]) {
+                const response = await call(`${prefix}${path}`)
+                assert.equal(response.status, 404, `${prefix}${path}`)
+                assert.ok(!(await response.text()).includes('hidden'), `${prefix}${path}`)
+            }
+        }
     })
 
     test('the fallback route answers what nothing else does', async () => {
