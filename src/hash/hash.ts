@@ -68,7 +68,7 @@ function parse(hashed: string): Parsed {
             'This value is not an Argon2 hash in PHC format ($argon2id$v=19$m=…,t=…,p=…$salt$hash). Hash passwords with hash.make().',
         )
     }
-    return {
+    const parsed: Parsed = {
         algorithm: match[1] as Algorithm,
         memory: Number(match[2]),
         passes: Number(match[3]),
@@ -76,6 +76,25 @@ function parse(hashed: string): Parsed {
         salt: Buffer.from(match[5]!, 'base64'),
         hash: Buffer.from(match[6]!, 'base64'),
     }
+    const { memory, passes, parallelism, salt, hash } = parsed
+    // check() takes the cost from the stored string: without a ceiling, one altered row could make a sign-in allocate
+    // gigabytes or run for minutes. 1 GiB is four times the `high` preset; Argon2 needs at least 8 KiB per lane.
+    if (
+        parallelism < 1 ||
+        parallelism > 16 ||
+        passes < 1 ||
+        passes > 16 ||
+        memory < 8 * parallelism ||
+        memory > 1024 * 1024 ||
+        salt.length < 8 ||
+        hash.length < 16
+    ) {
+        throw new MimarError(
+            'E_INVALID_HASH',
+            'This Argon2 hash has parameters outside the accepted range: memory from 8 KiB per lane up to 1 GiB (m=1048576), 1 to 16 passes (t), 1 to 16 lanes (p), a salt of at least 8 bytes and a hash of at least 16. Hash passwords with hash.make().',
+        )
+    }
+    return parsed
 }
 
 const unpadded = (bytes: Buffer) => bytes.toString('base64').replace(/=+$/, '')

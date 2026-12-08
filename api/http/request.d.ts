@@ -13,12 +13,17 @@ export interface RequestInit {
     body: BodySource;
     raw: IncomingMessage | null;
 }
+/** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
+export declare function mediaTypeOf(header: string | null): string;
+/** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
+export declare function isJsonType(type: string): boolean;
 /** Parses JSON, refusing prototype keys and nesting deeper than `depth`. */
 export declare function parseJsonBody(text: string, depth: number): unknown;
 export declare class HttpRequest<Params = {}> {
     #private;
     /** The URL as the client asked for it; scheme and host come from trusted proxies' headers when there are any. */
     readonly url: URL;
+    /** The path as the router sees it: repeated slashes collapsed, and `%61` read as `a`. The query is in `url`. */
     readonly path: string;
     readonly headers: Headers;
     readonly id: string;

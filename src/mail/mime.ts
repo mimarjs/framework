@@ -3,9 +3,8 @@
 // quoted-printable UTF-8, files base64, and file names RFC 2231 parameters. Nothing a message carries can start a header
 // or a part of its own: line breaks never reach a header, and boundaries come from a hash of the message's random id.
 import { createHash } from 'node:crypto'
-import { domainToASCII } from 'node:url'
 import { MimarError } from '../errors/index.ts'
-import type { MailAddress } from './address.ts'
+import { asciiDomain, type MailAddress } from './address.ts'
 import type { BuiltMessage, MailAttachment } from './transport.ts'
 
 const CRLF = '\r\n'
@@ -87,15 +86,16 @@ function phrase(name: string): string {
 
 /** An address with its domain in ASCII (`ada@xn--mnchen-3ya.de`). A local part beyond ASCII stays UTF-8 (SMTPUTF8). */
 export function addressSpec(address: string): string {
-    // Checked addresses pass; this guards messages that a custom transport or a test built by hand.
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
-    if (!/^[^\s\u0000-\u001f\u007f<>,;"]+@[^\s\u0000-\u001f\u007f<>,;"@]+$/.test(address)) {
+    // Checked addresses pass; this guards messages that a custom transport or a test built by hand. Controls (C0, DEL,
+    // C1) and bidirectional formatting characters are refused, as `checkAddress` refuses them.
+    const at = address.lastIndexOf('@')
+    const domain = /^[^\s\p{Cc}\p{Bidi_Control}<>,;"]+@[^\s\p{Cc}\p{Bidi_Control}<>,;"@]+$/u.test(address)
+        ? asciiDomain(address.slice(at + 1))
+        : null
+    if (domain === null) {
         throw new MailHeaderError(`${JSON.stringify(address.slice(0, 100))} is not an address that can go in a header.`)
     }
-    const at = address.lastIndexOf('@')
-    const domain = address.slice(at + 1)
-    const ascii = isPrintableAscii(domain) ? domain : domainToASCII(domain)
-    return `${address.slice(0, at)}@${ascii === '' ? domain : ascii}`
+    return `${address.slice(0, at)}@${domain}`
 }
 
 /** `Ada Lovelace <ada@example.com>`, safe for a header. */

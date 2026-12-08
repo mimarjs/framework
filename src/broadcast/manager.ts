@@ -6,7 +6,7 @@ import diagnostics from 'node:diagnostics_channel'
 import type { BroadcastConfig } from '../config/index.ts'
 import type { DatabaseConnection } from '../db/index.ts'
 import { abort, MimarError } from '../errors/index.ts'
-import { type AnyEventBroadcast, type BroadcastChannel, EventBroadcaster, isChannel } from '../events/index.ts'
+import { type AnyEventBroadcast, type BroadcastChannel, EventBroadcaster, isChannel, isChannelName } from '../events/index.ts'
 import { HttpRequest, type HttpResponse, json, requestSlot } from '../http/index.ts'
 import { isModel } from '../model/index.ts'
 import { defineJob, type JobContext, type JobDispatcher } from '../queue/index.ts'
@@ -271,7 +271,8 @@ export class BroadcastManager extends EventBroadcaster {
 
     /**
      * Answers `POST /broadcasting/auth`: the signed-in user may subscribe to the private or presence channel when the
-     * pattern its name matches says so. 403 for a guest, a channel no pattern matches, and a refusal.
+     * pattern its name matches says so. 403 for a guest, a name that cannot be a channel's, a channel no pattern matches,
+     * and a refusal.
      */
     async authorize(request: HttpRequest<unknown>): Promise<HttpResponse<null>> {
         const { data } = await HttpRequest.parsedBody(request)
@@ -288,7 +289,9 @@ export class BroadcastManager extends EventBroadcaster {
             : name.startsWith('private-') && !name.startsWith('private-encrypted-')
               ? 'private'
               : null
-        if (kind === null) abort(403)
+        // Checked before any pattern sees it: a parameter matches anything but a dot, and a name with a colon, quotes or
+        // control characters would reach the callback and, signed, make the signature's text ambiguous.
+        if (kind === null || !isChannelName(name)) abort(403)
         const base = name.slice(`${kind}-`.length)
         const match = this.channels.match(kind, base)
         if (match === null) {

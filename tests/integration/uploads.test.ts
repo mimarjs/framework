@@ -1,13 +1,26 @@
 // Uploads: multipart parsing within the route's limits, types detected from the bytes, file rules, temporary files removed.
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { generateKey } from 'mimarjs/crypt'
 import { type HttpRequest, json, sniff, UploadedFile } from 'mimarjs/http'
 import { createTestApp, fakeFile } from 'mimarjs/testing'
 import { anyone, input, v } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
+
+// Each test file runs in its own process: its uploads go to a temporary folder of its own, so the folders other
+// processes leave in the shared one do not count.
+const temporary = mkdtempSync(join(tmpdir(), 'mimar-uploads-test-'))
+const previousTemporary = process.env.TMPDIR
+process.env.TMPDIR = temporary
+after(() => {
+    if (previousTemporary === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previousTemporary
+    rmSync(temporary, { recursive: true, force: true })
+})
 
 const seen: string[] = []
 
@@ -45,6 +58,20 @@ async function slow(request: HttpRequest) {
     return json({})
 }
 
+const Fields = input({ a: v.string(), b: v.string(), c: v.string(), bio: v.string() }).authorize(anyone)
+const Pair = input({ first: v.file(), second: v.file() }).authorize(anyone)
+
+async function where(request: HttpRequest) {
+    const form = await request.validate(input({ file: v.file().required() }).authorize(anyone))
+    const mode = (path: string) => (statSync(path).mode & 0o777).toString(8)
+    return json({
+        path: form.file.path,
+        file: mode(form.file.path),
+        folder: mode(dirname(form.file.path)),
+        root: mode(dirname(dirname(form.file.path))),
+    })
+}
+
 const application = setup
     .withRouting((routing) => {
         routing.api((route) => {
@@ -53,6 +80,9 @@ const application = setup
             route.post('/small', (request) => avatar(request)).limits({ uploads: '200b' })
             route.post('/two-files', (request) => avatar(request)).limits({ files: 1 })
             route.post('/slow', slow)
+            route.post('/fields', async (request) => json(await request.validate(Fields))).limits({ body: '100b' })
+            route.post('/pair', async (request) => json(await request.validate(Pair))).limits({ uploads: '200b' })
+            route.post('/where', where)
         })
     })
     .create()
@@ -136,6 +166,89 @@ describe('uploads', () => {
         await instance.app.close()
     })
 
+    test('limits: the fields of a form, together, stay within the body limit', async () => {
+        const instance = await app()
+        const headers = { accept: 'application/json' }
+        ;(await instance.post('/api/fields', { headers, multipart: { a: 'x'.repeat(40), b: 'x'.repeat(40) } })).assertOk()
+        // each field is within the limit, the three are not
+        ;(await instance.post('/api/fields', { headers, multipart: { a: 'x'.repeat(40), b: 'x'.repeat(40), c: 'x'.repeat(40) } }))
+            .assertStatus(413)
+            .assertExactJson({ message: 'The form fields are larger than the 100b limit.' })
+        ;(await instance.post('/api/fields', { headers, multipart: { bio: 'x'.repeat(150) } }))
+            .assertStatus(413)
+            .assertExactJson({ message: 'The form field "bio" is larger than the 100b limit.' })
+        await instance.app.close()
+    })
+
+    test('limits: the files of a form, together, stay within the upload limit', async () => {
+        const instance = await app()
+        const headers = { accept: 'application/json' }
+        ;(await instance.post('/api/pair', { headers, multipart: { first: fakeFile.create('a.bin', 150) } })).assertOk()
+        // each file is within the limit, the two are not
+        ;(
+            await instance.post('/api/pair', {
+                headers,
+                multipart: { first: fakeFile.create('a.bin', 150), second: fakeFile.create('b.bin', 150) },
+            })
+        )
+            .assertStatus(413)
+            .assertExactJson({ message: 'The uploaded files are larger than the 200b limit.' })
+        await instance.app.close()
+    })
+
+    test('a multipart body without a boundary, or with a prototype key in a field name, is refused with 400', async () => {
+        const instance = await app()
+        const send = (type: string, body: string) =>
+            instance.app.http.fetch(
+                new Request('http://localhost/api/avatar', {
+                    method: 'POST',
+                    headers: { 'content-type': type, accept: 'application/json' },
+                    body,
+                }),
+            )
+        assert.equal((await send('multipart/form-data', 'anything')).status, 400)
+        assert.equal((await send('multipart/form-data; boundary=', 'anything')).status, 400)
+        const field = (name: string) => `--B\r\nContent-Disposition: form-data; name="${name}"\r\n\r\nx\r\n--B--\r\n`
+        for (const name of ['a[__proto__][x]', '__proto__', 'a[constructor][prototype]']) {
+            const response = await send('multipart/form-data; boundary=B', field(name))
+            assert.equal(response.status, 400, name)
+            assert.match(((await response.json()) as { message: string }).message, /forbidden key/)
+        }
+        assert.equal(({} as Record<string, unknown>).x, undefined)
+        await instance.app.close()
+    })
+
+    test('a temporary file can be read by this user only', { skip: process.platform === 'win32' }, async () => {
+        const instance = await app()
+        const response = await instance.post('/api/where', { multipart: { file: fakeFile.image('a.png', 1, 1) } })
+        response.assertOk().assertJson({ file: '600', folder: '700', root: '700' })
+        assert.equal(dirname(dirname(response.json<{ path: string }>().path)), join(temporary, 'mimar-uploads'))
+        await instance.app.close()
+    })
+
+    test('an upload folder this user does not own, such as a link put there by another, is not used', {
+        skip: process.platform === 'win32',
+    }, async () => {
+        const instance = await app()
+        const own = mkdtempSync(join(temporary, 'shared-'))
+        const elsewhere = mkdtempSync(join(temporary, 'elsewhere-'))
+        symlinkSync(elsewhere, join(own, 'mimar-uploads'))
+        process.env.TMPDIR = own
+        try {
+            const response = await instance.post('/api/where', { multipart: { file: fakeFile.image('a.png', 1, 1) } })
+            response.assertOk().assertJson({ file: '600', folder: '700', root: '700' })
+            const path = response.json<{ path: string }>().path
+            assert.ok(path.startsWith(join(own, 'mimar-uploads-')), path)
+            assert.deepEqual(readdirSync(elsewhere), [])
+            // the private folder goes after the response, as the shared one's request folders do
+            await wait(20)
+            assert.deepEqual(readdirSync(own), ['mimar-uploads'])
+        } finally {
+            process.env.TMPDIR = temporary
+        }
+        await instance.app.close()
+    })
+
     test('no temporary file survives a failed request', async () => {
         const instance = await app()
         seen.length = 0
@@ -145,11 +258,40 @@ describe('uploads', () => {
             multipart: { avatar: fakeFile.image('a.png', 5, 5) },
         })
         await wait(20)
-        const { readdirSync } = await import('node:fs')
-        const { join } = await import('node:path')
-        const { tmpdir } = await import('node:os')
         const leftovers = existsSync(join(tmpdir(), 'mimar-uploads')) ? readdirSync(join(tmpdir(), 'mimar-uploads')) : []
         assert.deepEqual(leftovers, [])
+        await instance.app.close()
+    })
+
+    test('a malformed part is refused at once, and the file after it is stopped', async () => {
+        const instance = await app()
+        // busboy reports the NUL in a part header and goes on parsing; the file it then starts never ends.
+        const body = `${[
+            '--B',
+            'Content-Disposition: form-data; name="name"',
+            '',
+            'x',
+            '--B',
+            'Content-Disposition: form-data; name="avatar"; filename="a\u0000.png"',
+            'Content-Type: image/png',
+            '',
+            '',
+            '--B',
+            'Content-Disposition: form-data; name="other"; filename="b.png"',
+            'Content-Type: image/png',
+            '',
+            'x',
+        ].join('\r\n')}\r\n\u0000 and no closing boundary`
+        const answer = instance.app.http.fetch(
+            new Request('http://localhost/api/avatar', {
+                method: 'POST',
+                headers: { 'content-type': 'multipart/form-data; boundary=B', accept: 'application/json' },
+                body,
+            }),
+        )
+        const response = await Promise.race([answer, wait(2000).then(() => null)])
+        assert.ok(response !== null, 'the request was still waiting after 2 seconds')
+        assert.equal(response.status, 400)
         await instance.app.close()
     })
 

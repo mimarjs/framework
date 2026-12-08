@@ -46,10 +46,12 @@ test('tampering with any field fails', () => {
         const changed = Buffer.from(JSON.stringify({ ...payload, [field]: flip(payload[field]) })).toString('base64url')
         assert.throws(() => encrypter.decryptString(changed), DecryptError, field)
     }
+    const tag = Buffer.from(payload.t, 'base64url')
     for (const changed of [
         { ...payload, k: '00000000' },
         { ...payload, v: 2 },
         { ...payload, c: 5 },
+        ...[0, 4, 8, 12, 15].map((length) => ({ ...payload, t: tag.subarray(0, length).toString('base64url') })),
     ]) {
         assert.throws(() => encrypter.decryptString(Buffer.from(JSON.stringify(changed)).toString('base64url')), DecryptError)
     }
@@ -86,6 +88,67 @@ test('signatures verify, and a wrong one does not', () => {
     assert.equal(encrypter.verify('/unsubscribe/7', signature), true)
     assert.equal(encrypter.verify('/unsubscribe/8', signature), false)
     assert.equal(encrypter.verify('/unsubscribe/7', 'short'), false)
+    const bytes = Buffer.from(signature, 'base64url')
+    for (const length of [0, 1, 16, 31]) {
+        assert.equal(encrypter.verify('/unsubscribe/7', bytes.subarray(0, length).toString('base64url')), false, `${length} bytes`)
+    }
+})
+
+test('a payload or signature is accepted only exactly as it was written', () => {
+    const encrypter = new Encrypter(key)
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url')
+    // The same bytes, spelled with another last character: base64url leaves the last character's low bits unused.
+    const respell = (text: string) => {
+        const bytes = Buffer.from(text, 'base64url')
+        for (const character of 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_') {
+            const other = `${text.slice(0, -1)}${character}`
+            if (other !== text && Buffer.from(other, 'base64url').equals(bytes)) return other
+        }
+        return assert.fail(`${text} has no other spelling`)
+    }
+    // A plaintext whose payload does not fill its last base64 character, so that it has another spelling.
+    const text = ['a', 'ab', 'abc'].find((candidate) => encrypter.encryptString(candidate).length % 4 !== 0)!
+    const payload = encrypter.encryptString(text)
+    const fields = JSON.parse(Buffer.from(payload, 'base64url').toString())
+    const tag = Buffer.from(fields.t, 'base64url')
+    assert.equal(encrypter.decryptString(payload), text)
+    for (const [label, changed] of [
+        ['junk appended', `${payload}.....`],
+        ['surrounding whitespace', ` ${payload}\n`],
+        ['padding', `${payload}=`],
+        ['last character respelled', respell(payload)],
+        ['an extra field', encode({ ...fields, x: 'junk' })],
+        ['fields reordered', encode({ k: fields.k, v: 1, n: fields.n, c: fields.c, t: fields.t })],
+        ['spaces in the JSON', Buffer.from(JSON.stringify(fields, null, 1)).toString('base64url')],
+        ['the tag in standard base64 with padding', encode({ ...fields, t: tag.toString('base64') })],
+        ['the tag respelled', encode({ ...fields, t: respell(fields.t) })],
+        ['junk inside the ciphertext', encode({ ...fields, c: `${fields.c.slice(0, 2)}!!**${fields.c.slice(2)}` })],
+    ]) {
+        assert.throws(() => encrypter.decryptString(changed!), DecryptError, label)
+    }
+
+    const signature = encrypter.sign('/unsubscribe/7')
+    const bytes = Buffer.from(signature, 'base64url')
+    for (const [label, changed] of [
+        ['standard base64 with padding', bytes.toString('base64')],
+        ['padding', `${signature}=`],
+        ['last character respelled', respell(signature)],
+        ['junk inserted', `${signature.slice(0, 5)}!${signature.slice(5)}`],
+        ['surrounding whitespace', ` ${signature}`],
+    ]) {
+        assert.equal(encrypter.verify('/unsubscribe/7', changed!), false, label)
+    }
+})
+
+test('a payload and a signature made by an earlier release still decrypt and verify', () => {
+    const encrypter = new Encrypter(Buffer.from('mimar test key, 32 bytes long!!!'))
+    const payload =
+        'eyJ2IjoxLCJrIjoiNmY5ZWI2ZGYiLCJuIjoiS0ZDUTVzRDNkb3RfVFNxZSIsImMiOiJKVFRrNXNTZjRKVGw3cHdnekpFUXBEam5nRzJaelhIY3JJZyIsInQiOiJyVTh4b2w3UWVDUU9wZ3FrX2RMOHVBIn0'
+    assert.deepEqual(encrypter.decrypt(payload), { user: 1, note: 'héllo' })
+    const cookie =
+        'eyJ2IjoxLCJrIjoiNmY5ZWI2ZGYiLCJuIjoiY2VIUXg5cVJxblU3ekY1RSIsImMiOiIyeTg4SXdzMmVpT3FsN0NIemtybG9BIiwidCI6InNmbW91Q042OWdUUlZFOVhGOGEtSVEifQ'
+    assert.deepEqual(encrypter.forPurpose('cookies').decrypt(cookie), ['theme', 'dark'])
+    assert.equal(encrypter.verify('/unsubscribe/7', 'wxEszd4g4LEi-UlZBYANWbsIlimbgPmj9bmE08vysaU'), true)
 })
 
 test('fromConfig needs a key', () => {

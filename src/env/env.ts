@@ -47,14 +47,19 @@ function shown(key: string, value: string): string {
     return secretName.test(key) ? 'set to a value that' : `"${truncate(value, 60)}", which`
 }
 
-/** An `Env` over a fixed set of values, collecting problems instead of throwing. */
-export function createEnv(values: EnvValues): Env & { problems(): readonly EnvProblem[] } {
+/**
+ * An `Env` over a fixed set of values, collecting problems instead of throwing. `found` are problems already found in
+ * the values' sources (an .env file that could not be read as it was meant), reported with the rest.
+ */
+export function createEnv(values: EnvValues, found: readonly EnvProblem[] = []): Env & { problems(): readonly EnvProblem[] } {
     const problems = new Map<string, EnvProblem>()
     const problem = (key: string, message: string) => {
         if (!problems.has(key)) problems.set(key, { key, message })
     }
+    for (const item of found) problem(item.key, item.message)
     const read = (key: string): string | undefined => {
-        const value = values[key]
+        // Own keys only: `toString` or `constructor` is a variable that is set or not, never a property of every object.
+        const value = Object.hasOwn(values, key) ? values[key] : undefined
         return value === undefined || value === '' ? undefined : value
     }
 
@@ -157,14 +162,16 @@ export function createEnv(values: EnvValues): Env & { problems(): readonly EnvPr
  * the same file, else to ''. `\${` is kept as a literal `${`.
  */
 export function interpolate(file: Readonly<Record<string, string>>, higher: EnvValues): Record<string, string> {
-    const expanded: Record<string, string> = {}
+    // A Map, and own keys of `higher`: a key such as `__proto__` or `constructor` is a variable like any other.
+    const expanded = new Map<string, string>()
     for (const [key, raw] of Object.entries(file)) {
-        expanded[key] = raw.replace(/(\\?)\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, escaped: string, name: string) => {
+        const value = raw.replace(/(\\?)\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (match, escaped: string, name: string) => {
             if (escaped) return match.slice(1)
-            return higher[name] ?? expanded[name] ?? ''
+            return (Object.hasOwn(higher, name) ? higher[name] : undefined) ?? expanded.get(name) ?? ''
         })
+        expanded.set(key, value)
     }
-    return expanded
+    return Object.fromEntries(expanded)
 }
 
 /**
@@ -189,6 +196,44 @@ export interface ResolvedEnvironment {
     readonly values: EnvValues
     /** The .env file that was read, if any. */
     readonly file: string | null
+    /** What is wrong with that file, for `createEnv` to report with the rest. */
+    readonly problems: readonly EnvProblem[]
+}
+
+/**
+ * An .env file's variables, in the order of the lines that set them, so that `${NAME}` sees the lines above it:
+ * parseEnv gives them sorted by name. A byte-order mark, which some editors write, is not part of the first name.
+ */
+function readEnvFile(file: string): Record<string, string> {
+    const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+    const values = parseEnv(text) as Record<string, string>
+    // A name set on several lines has its last value (as parseEnv keeps it), from the first of those lines on.
+    const lines = new Map<string, number>()
+    for (const match of text.matchAll(/^[ \t]*(?:export[ \t]+)?([^\s=#]+)[ \t]*=/gm)) {
+        if (!lines.has(match[1]!)) lines.set(match[1]!, match.index)
+    }
+    const line = (key: string) => lines.get(key) ?? Number.POSITIVE_INFINITY
+    const names = Object.keys(values).sort((a, b) => line(a) - line(b))
+    return Object.fromEntries(names.map((name) => [name, values[name]!]))
+}
+
+/**
+ * Values that swallowed the lines after them. A quote left open runs on to the next quote in the file, so the
+ * variables on the lines between become part of the value and are never set. A line in the value that starts like
+ * `NAME=value`, or a value that ends at `NAME=` (where the next quote opened), gives it away; the base64 lines of a
+ * key between quotes (`QQ==`) do not.
+ */
+function swallowedLines(file: string, values: Readonly<Record<string, string>>): EnvProblem[] {
+    const problems: EnvProblem[] = []
+    for (const [key, value] of Object.entries(values)) {
+        const name = /[\r\n][ \t]*(?:export[ \t]+)?([A-Z_][A-Z0-9_]*)[ \t]*=(?:[^=\r\n]|$)/.exec(value)?.[1]
+        if (name === undefined) continue
+        problems.push({
+            key,
+            message: `${key} in ${file} opens a quote that its line does not close, so the lines after it, from ${name}=, became part of its value and set nothing. Close the quote; to put a line break in a value, write \\n between double quotes.`,
+        })
+    }
+    return problems
 }
 
 /**
@@ -204,21 +249,22 @@ export function resolveEnvironment({ basePath, overrides = {}, processEnv = proc
 
     let fileName: string | null = null
     const defaultFile = join(basePath, '.env')
-    const contents = existsSync(defaultFile) ? parseEnv(readFileSync(defaultFile, 'utf8')) : {}
+    const contents = existsSync(defaultFile) ? readEnvFile(defaultFile) : {}
     const appEnv = higher.APP_ENV ?? contents.APP_ENV
     const testingFile = join(basePath, '.env.testing')
     let fileValues: Record<string, string> = {}
     if (appEnv === 'testing' && existsSync(testingFile)) {
         fileName = '.env.testing'
-        fileValues = parseEnv(readFileSync(testingFile, 'utf8')) as Record<string, string>
+        fileValues = readEnvFile(testingFile)
     } else if (existsSync(defaultFile)) {
         fileName = '.env'
-        fileValues = contents as Record<string, string>
+        fileValues = contents
     }
 
     const values: Record<string, string | undefined> = { ...interpolate(fileValues, higher), ...higher }
     for (const [key, value] of Object.entries(overrides)) {
         if (value === undefined) delete values[key]
     }
-    return { values: Object.freeze(values), file: fileName }
+    const problems = fileName === null ? [] : swallowedLines(fileName, fileValues)
+    return { values: Object.freeze(values), file: fileName, problems }
 }

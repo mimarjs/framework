@@ -12,8 +12,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Application } from 'mimarjs'
 import { createTestApp } from 'mimarjs/testing'
 import { createClient } from 'redis'
+import WebSocket from 'ws'
 import type { RedisClient } from '../../src/redis/index.ts'
-import { ReverbServer } from '../../src/reverb/index.ts'
+import { frame, ReverbServer, readBackplaneMessage } from '../../src/reverb/index.ts'
 import { api, Client, decode, settings, ws } from './helpers.ts'
 
 const databases = new Set((process.env.TEST_DATABASES ?? 'sqlite').split(',').map((name) => name.trim()))
@@ -43,6 +44,38 @@ async function eventually(read: () => Promise<unknown>, expected: unknown): Prom
         await delay(20)
     }
 }
+
+describe('messages between processes', () => {
+    test('a process reads only a message of a known kind with the fields it uses; anything else is dropped', () => {
+        const deliver = { kind: 'deliver', server: 's', app: 'app-id', channel: 'news', text: '{"event":"E"}', except: null }
+        const terminate = { kind: 'terminate', server: 's', app: 'app-id', user: '7' }
+        assert.deepEqual(readBackplaneMessage(JSON.stringify(deliver)), deliver)
+        assert.deepEqual(readBackplaneMessage(JSON.stringify({ ...deliver, except: '1.2' })), { ...deliver, except: '1.2' })
+        assert.deepEqual(readBackplaneMessage(JSON.stringify({ ...deliver, except: undefined, extra: 1 })), deliver)
+        assert.deepEqual(readBackplaneMessage(JSON.stringify(terminate)), terminate)
+        const dropped = [
+            '',
+            'not json',
+            'null',
+            '5',
+            '"deliver"',
+            '[]',
+            '{}',
+            JSON.stringify([deliver]),
+            JSON.stringify({ ...deliver, kind: 'unknown' }),
+            JSON.stringify({ ...deliver, server: undefined }),
+            JSON.stringify({ ...deliver, server: 1 }),
+            JSON.stringify({ ...deliver, app: null }),
+            JSON.stringify({ ...deliver, channel: undefined }),
+            JSON.stringify({ ...deliver, text: undefined }),
+            JSON.stringify({ ...deliver, text: 42 }),
+            JSON.stringify({ ...deliver, except: 7 }),
+            JSON.stringify({ ...terminate, user: undefined }),
+            JSON.stringify({ ...terminate, user: 7 }),
+        ]
+        for (const text of dropped) assert.equal(readBackplaneMessage(text), null, text)
+    })
+})
 
 describe('scaling across processes', { skip: !databases.has('redis') && 'TEST_DATABASES does not name redis' }, () => {
     const clients: RedisClient[] = []
@@ -230,6 +263,50 @@ describe('scaling across processes', { skip: !databases.has('redis') && 'TEST_DA
             assert.deepEqual(await users(a), { users: [{ id: 8 }] })
             other.client.close()
         })
+    })
+
+    test('a message on the scaling channel that no process would send is dropped, and the process keeps serving', async () => {
+        const channel = scalingChannel()
+        const a = await node(channel)
+        const redis = await connect()
+        try {
+            const { client } = await Client.connect(a.ws)
+            await client.subscribe('news')
+            await client.join('presence-room', member(1, 'Ada'))
+            const frames: string[] = []
+            client.socket.on('message', (data) => frames.push(String(data)))
+            const other = { server: 'another-process', app: 'app-id' }
+            const forged = [
+                'not json',
+                'null',
+                '5',
+                '"deliver"',
+                '[]',
+                '{}',
+                JSON.stringify({ ...other, kind: 'deliver', channel: 'news' }),
+                JSON.stringify({ ...other, kind: 'deliver', channel: 'presence-room' }),
+                JSON.stringify({ ...other, kind: 'deliver', channel: 'news', text: 42 }),
+                JSON.stringify({ ...other, kind: 'deliver', channel: 'news', text: '{}', except: 7 }),
+                JSON.stringify({ kind: 'deliver', app: 'app-id', channel: 'news', text: '{}' }),
+                JSON.stringify({ ...other, kind: 'terminate' }),
+                JSON.stringify({ ...other, kind: 'unknown', channel: 'news', text: '{}' }),
+            ]
+            for (const text of forged) await redis.sendCommand(['PUBLISH', channel, text])
+            // A well-formed message sent after them still arrives, and is all the browser received.
+            const headline = frame('headline', '{}', 'news')
+            await redis.sendCommand([
+                'PUBLISH',
+                channel,
+                JSON.stringify({ ...other, kind: 'deliver', channel: 'news', text: headline, except: null }),
+            ])
+            await client.next('headline', 'news')
+            assert.deepEqual(frames, [headline])
+            assert.equal(client.socket.readyState, WebSocket.OPEN)
+            assert.deepEqual(await users(a), { users: [{ id: 1 }] })
+            client.close()
+        } finally {
+            await a.server.close()
+        }
     })
 
     test('a process that stops tells the subscribers of the others which members left with it', async () => {

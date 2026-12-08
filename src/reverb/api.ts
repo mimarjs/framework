@@ -3,6 +3,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pusherHmac } from '../broadcast/index.ts'
+import { isChannelName } from '../events/index.ts'
 import { type InfoFields, parseInfo, type ReverbApp } from './app.ts'
 
 /** How far a request's auth_timestamp may be from the server's clock, in seconds. */
@@ -77,6 +78,11 @@ class FieldErrors {
             this.add(field, `The ${label(field)} field must be a string.`)
     }
 
+    /** A channel's name, which has the characters a browser can subscribe to: no other reaches a subscriber or Redis. */
+    channelName(value: string, field: string): void {
+        if (!isChannelName(value)) this.add(field, `The ${label(field)} field format is invalid.`)
+    }
+
     /** The event's channels: its `channels` list, or its one `channel`. */
     channels(list: unknown, single: unknown): string[] {
         if (list !== undefined && list !== null) {
@@ -86,15 +92,21 @@ class FieldErrors {
             }
             const names: string[] = []
             list.forEach((name, index) => {
-                if (typeof name === 'string') names.push(name)
-                else this.add(`channels.${index}`, `The channels.${index} field must be a string.`)
+                if (typeof name !== 'string') this.add(`channels.${index}`, `The channels.${index} field must be a string.`)
+                else {
+                    this.channelName(name, `channels.${index}`)
+                    names.push(name)
+                }
             })
             return names
         }
         if (single !== undefined && single !== null) {
-            if (typeof single === 'string') return [single]
-            this.add('channel', 'The channel field must be a string.')
-            return []
+            if (typeof single !== 'string') {
+                this.add('channel', 'The channel field must be a string.')
+                return []
+            }
+            this.channelName(single, 'channel')
+            return [single]
         }
         this.add('channels', 'The channels field is required when channel is not present.')
         this.add('channel', 'The channel field is required when channels is not present.')
@@ -132,6 +144,9 @@ export interface ApiContext {
     readonly now: () => number
 }
 
+/** The answer about a channel whose name no channel can have. */
+const invalidChannel: [number, unknown] = [400, 'The channel name is invalid.']
+
 /** The API's routes, after the server's path prefix: what each method and path answers with. */
 type Route = (app: ReverbApp, request: SignedRequest, params: Readonly<Record<string, string>>) => Promise<[number, unknown]>
 
@@ -158,16 +173,17 @@ const routes: readonly { readonly method: string; readonly pattern: RegExp; read
             method: 'GET',
             pattern: /^\/apps\/([^/]+)\/channels\/([^/]+)$/,
             names: ['app', 'channel'],
-            answer: async (app, request, params) => [
-                200,
-                await app.info(params.channel!, { ...parseInfo(request.query.get('info')), occupied: true }),
-            ],
+            answer: async (app, request, params) =>
+                isChannelName(params.channel!)
+                    ? [200, await app.info(params.channel!, { ...parseInfo(request.query.get('info')), occupied: true })]
+                    : invalidChannel,
         },
         {
             method: 'GET',
             pattern: /^\/apps\/([^/]+)\/channels\/([^/]+)\/users$/,
             names: ['app', 'channel'],
             answer: async (app, _request, params) => {
+                if (!isChannelName(params.channel!)) return invalidChannel
                 const users = await app.users(params.channel!)
                 if (users === 'unoccupied') return [404, {}]
                 if (users === 'not presence') return [400, {}]
@@ -267,7 +283,7 @@ async function batchEvents(app: ReverbApp, request: SignedRequest): Promise<[num
             errors.add(`${prefix}.channel`, `The ${prefix}.channel field is required.`)
         } else if (typeof item.channel !== 'string') {
             errors.add(`${prefix}.channel`, `The ${prefix}.channel field must be a string.`)
-        }
+        } else errors.channelName(item.channel, `${prefix}.channel`)
         errors.optionalString(item.socket_id, `${prefix}.socket_id`)
         errors.optionalString(item.info, `${prefix}.info`)
     })

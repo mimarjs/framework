@@ -1,20 +1,36 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { connect } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { describe, test } from 'node:test'
+import { after, describe, test } from 'node:test'
 import { Container } from '../../src/container/index.ts'
-import { HttpError } from '../../src/errors/index.ts'
+import { Encrypter } from '../../src/crypt/index.ts'
+import { HttpError, MimarError } from '../../src/errors/index.ts'
 import { Password } from '../../src/hash/index.ts'
 import { type Router, RouterRecorder, RouteTable } from '../../src/routing/index.ts'
 import { context, contextKey, defer, requestUrlSlot, scope } from '../../src/scope/index.ts'
 import { systemClock } from '../../src/support/index.ts'
+import { buildForm, parseForm } from '../../src/http/form.ts'
 import { HttpKernel, type KernelOptions } from '../../src/http/kernel.ts'
-import { cors, defineMiddleware, securityHeaders } from '../../src/http/middleware.ts'
-import type { HttpRequest } from '../../src/http/request.ts'
-import { events, HttpResponse, json, redirect, stream, text } from '../../src/http/response.ts'
+import { MaintenanceMode, maintenance, spoofMethod } from '../../src/http/maintenance.ts'
+import { cors, defineMiddleware, securityHeaders, trustHosts } from '../../src/http/middleware.ts'
+import { HttpRequest } from '../../src/http/request.ts'
+import { back, events, HttpResponse, json, redirect, stream, text } from '../../src/http/response.ts'
 import { HttpServer } from '../../src/http/server.ts'
 import type { Middleware } from '../../src/http/types.ts'
+
+/** A folder for the tests' files: a public folder, and a file next to it that must never be served. */
+const folder = mkdtempSync(join(tmpdir(), 'mimar-kernel-'))
+after(() => rmSync(folder, { recursive: true, force: true }))
+const publicDirectory = join(folder, 'public')
+mkdirSync(join(publicDirectory, 'css'), { recursive: true })
+writeFileSync(join(publicDirectory, 'css', 'app.css'), 'public')
+writeFileSync(join(publicDirectory, '100%.txt'), 'percent')
+writeFileSync(join(folder, 'secret.txt'), 'outside the public folder')
 
 function kernel(routes: (route: Router) => void, options: Partial<KernelOptions> & { group?: 'web' | 'api' | null } = {}) {
     const reported: unknown[] = []
@@ -39,7 +55,12 @@ function kernel(routes: (route: Router) => void, options: Partial<KernelOptions>
         ...options,
     })
     const call = (path: string, init: RequestInit = {}) => instance.fetch(new Request(`http://app.test${path}`, init))
-    return { kernel: instance, call, reported }
+    return { kernel: instance, call, reported, container }
+}
+
+/** Whether a Location header sends a browser somewhere on http://app.test. */
+function staysOnSite(location: string | null): boolean {
+    return location !== null && !/^\/[/\\]/.test(location) && new URL(location, 'http://app.test/page').origin === 'http://app.test'
 }
 
 describe('routing outcomes', () => {
@@ -75,6 +96,64 @@ describe('routing outcomes', () => {
         assert.equal(response.status, 308)
         assert.equal(response.headers.get('location'), '/posts?page=2')
         assert.equal((await call('/posts/', { method: 'POST' })).status, 201)
+    })
+
+    test('the trailing-slash redirect stays on the site, however the path is spelled', async () => {
+        const { call } = kernel((route) => route.get('/', () => text('home')))
+        for (const path of ['//evil.com/', '///evil.com/', '/\\evil.com/', '/%2F%2Fevil.com/', '/%5Cevil.com/']) {
+            const response = await call(path, { redirect: 'manual' })
+            assert.equal(response.status, 308, path)
+            const location = response.headers.get('location')
+            assert.ok(staysOnSite(location), `${path} redirected to ${location}`)
+        }
+        assert.equal((await call('//evil.com/', { redirect: 'manual' })).headers.get('location'), '/evil.com')
+    })
+
+    test('request.path is the path the router matched, however the client spelled it', async () => {
+        const seen: string[] = []
+        const { call } = kernel((route) => route.get('/admin/users', (request) => (seen.push(request.path), text('ok'))))
+        for (const path of ['/admin/users', '/%61dmin/users', '//admin//users', '/admin/%75sers'])
+            assert.equal((await call(path)).status, 200)
+        assert.deepEqual(seen, ['/admin/users', '/admin/users', '/admin/users', '/admin/users'])
+    })
+
+    test('the public folder serves its files and nothing outside it', async () => {
+        const { call } = kernel(() => {}, { publicDirectory })
+        assert.equal(await (await call('/css/app.css')).text(), 'public')
+        assert.equal(await (await call('/100%25.txt')).text(), 'percent')
+        for (const path of [
+            '/..%2Fsecret.txt',
+            '/css/..%2F..%2Fsecret.txt',
+            '/css%2F..%2F..%2Fsecret.txt',
+            '/%2e%2e%2fsecret.txt',
+            '/..%5Csecret.txt',
+            '/css/app.css%00',
+            `/${encodeURIComponent(join(folder, 'secret.txt'))}`,
+        ]) {
+            const response = await call(path)
+            assert.equal(response.status, 404, path)
+            assert.ok(!(await response.text()).includes('outside the public folder'), path)
+        }
+    })
+
+    test('route.static() serves its folder and nothing outside it', async () => {
+        const { call, reported } = kernel((route) => route.static('/assets', publicDirectory))
+        assert.equal(await (await call('/assets/css/app.css')).text(), 'public')
+        // The router decodes the path once; a second decode would read `%25` as the start of an escape.
+        assert.equal(await (await call('/assets/100%25.txt')).text(), 'percent')
+        for (const path of [
+            '/assets/..%2Fsecret.txt',
+            '/assets/css/..%2F..%2F..%2Fsecret.txt',
+            '/assets/%2e%2e%2fsecret.txt',
+            '/assets/..%5C..%5Csecret.txt',
+            '/assets/css/app.css%00',
+            `/assets/${encodeURIComponent(join(folder, 'secret.txt'))}`,
+        ]) {
+            const response = await call(path)
+            assert.equal(response.status, 404, path)
+            assert.ok(!(await response.text()).includes('outside the public folder'), path)
+        }
+        assert.deepEqual(reported, [])
     })
 
     test('the fallback route answers what nothing else does', async () => {
@@ -155,6 +234,65 @@ describe('safety limits', () => {
         assert.equal(proto.status, 400)
         assert.deepEqual(await proto.json(), { message: 'The JSON body contains the forbidden key "__proto__".' })
         assert.deepEqual(await (await send('{"a":[1,{"b":2}]}')).json(), { a: [1, { b: 2 }] })
+    })
+
+    test('a body read before routing (method spoofing) still keeps to the route limit', async () => {
+        let reached = false
+        const { call } = kernel((route) => route.post('/small', () => ((reached = true), text('ok'))).limits({ body: '1kb' }), {
+            middleware: { global: [spoofMethod()], web: [], api: [] },
+        })
+        const response = await call('/small', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: `name=${'x'.repeat(100_000)}`,
+        })
+        assert.equal(response.status, 413)
+        assert.equal(reached, false)
+    })
+
+    test('the media type decides how a body is read, never a word elsewhere in Content-Type', async () => {
+        const { call } = kernel((route) =>
+            route.post('/data', async (request) => {
+                const { data, source } = await HttpRequest.parsedBody(request)
+                return json({ data, source, isJson: request.isJson() })
+            }),
+        )
+        const send = async (type: string, body: string) =>
+            (await call('/data', { method: 'POST', headers: { 'content-type': type }, body })).json()
+        assert.deepEqual(await send('text/plain; a=/json', '{"x":1}'), { data: {}, source: 'form', isJson: false })
+        assert.deepEqual(await send('text/plain; a=application/x-www-form-urlencoded', 'x=1'), { data: {}, source: 'form', isJson: false })
+        assert.deepEqual(await send('Application/JSON; charset=utf-8', '{"x":1}'), { data: { x: 1 }, source: 'json', isJson: true })
+        assert.deepEqual(await send('application/vnd.api+json', '{"x":1}'), { data: { x: 1 }, source: 'json', isJson: true })
+        assert.deepEqual(await send('application/x-www-form-urlencoded; charset=utf-8', 'x=1'), {
+            data: { x: '1' },
+            source: 'form',
+            isJson: false,
+        })
+    })
+
+    test('form field names never reach a prototype, and lists stay within the field limit', () => {
+        const limits = { maxFields: 1000, maxDepth: 32 }
+        for (const body of ['a[__proto__][x]=1', '__proto__[x]=1', 'a[constructor][prototype][x]=1', 'a[prototype]=1', 'constructor=1']) {
+            assert.throws(
+                () => parseForm(body, limits),
+                (error: unknown) => {
+                    assert.ok(error instanceof HttpError && error.status === 400, `${body}: ${String(error)}`)
+                    assert.match(error.message, /forbidden key/)
+                    return true
+                },
+            )
+        }
+        assert.throws(() => buildForm([['a[__proto__][x]', '1']], limits), { status: 400 })
+        assert.equal(({} as Record<string, unknown>).x, undefined)
+        // An index is a position in the list, up to 10,000; the holes it leaves count as items.
+        assert.throws(() => parseForm('a[10001]=1', { maxFields: 100_000, maxDepth: 32 }), { status: 400 })
+        assert.throws(() => parseForm('a0[999]=1&a1[999]=1', limits), {
+            status: 413,
+            message: "The form's lists have more than 1000 items.",
+        })
+        const rows = parseForm('items[0][name]=a&items[2][name]=c&tags[]=x&tags[]=y', limits)
+        assert.equal((rows.items as unknown[]).length, 3)
+        assert.deepEqual(rows.tags, ['x', 'y'])
     })
 
     test('a route timeout answers 503, aborts the signal and reports', async () => {
@@ -354,6 +492,65 @@ describe('the request in the kernel', () => {
         assert.equal(requestUrlSlot.get(), undefined)
     })
 
+    test('a Host header that is not a host is refused, and never changes the path that is routed', async () => {
+        const routes = (route: Router) => {
+            route.get('/public', () => text('public'))
+            route.get('/admin/users', () => text('admin'))
+        }
+        const plain = kernel(routes)
+        const guarded = kernel(routes, { middleware: { global: [trustHosts(['localhost'])], web: [], api: [] } })
+        const proxied = kernel(routes, { trustedProxies: ['10.0.0.1'] })
+        const hosts = [
+            'localhost/admin/users?',
+            'localhost/admin/users#',
+            'localhost?/admin',
+            'localhost#x',
+            'localhost\\admin',
+            'evil.com@localhost',
+            'local host',
+        ]
+        for (const host of hosts) {
+            for (const { kernel: instance } of [plain, guarded]) {
+                const response = await instance.fetch(new Request('http://app.test/public', { headers: { host } }))
+                assert.equal(response.status, 400, host)
+                assert.notEqual(await response.text(), 'admin', host)
+            }
+            const forwarded = await proxied.kernel.fetch(
+                new Request('http://app.test/public', { headers: { 'x-forwarded-host': host } }),
+                '10.0.0.1',
+            )
+            assert.equal(forwarded.status, 400, `X-Forwarded-Host: ${host}`)
+        }
+        for (const host of ['localhost', 'localhost:8080', '127.0.0.1:3000', '[::1]:3000', 'my_service.internal']) {
+            const response = await plain.kernel.fetch(new Request('http://app.test/public', { headers: { host } }))
+            assert.equal(await response.text(), 'public', host)
+        }
+        // A forwarded host from a client that is not a trusted proxy is not read at all.
+        const ignored = await plain.kernel.fetch(
+            new Request('http://app.test/public', { headers: { 'x-forwarded-host': 'x/admin/users?' } }),
+        )
+        assert.equal(await ignored.text(), 'public')
+    })
+
+    test('the client address is the right-most X-Forwarded-For entry that is not a trusted proxy', async () => {
+        const address = async (proxies: string[], peer: string, chain: string) => {
+            const { kernel: instance } = kernel((route) => route.get('/', (request) => text(request.ip)), { trustedProxies: proxies })
+            return (await instance.fetch(new Request('http://app.test/', { headers: { 'x-forwarded-for': chain } }), peer)).text()
+        }
+        // What the client wrote is to the left of what the proxies added.
+        assert.equal(await address(['10.0.0.1'], '10.0.0.1', '6.6.6.6, 203.0.113.9'), '203.0.113.9')
+        assert.equal(await address(['10.0.0.0/8'], '10.0.0.1', '6.6.6.6, 203.0.113.9, 10.0.0.7'), '203.0.113.9')
+        assert.equal(await address(['10.0.0.1'], '::ffff:10.0.0.1', '203.0.113.9'), '203.0.113.9')
+        // Trusting every address trusts the peer only: the entry it added, not one the client wrote.
+        assert.equal(await address(['*'], '10.0.0.1', '6.6.6.6, 203.0.113.9'), '203.0.113.9')
+        // A proxy may add a port; a value that is not an address is never the client's address.
+        assert.equal(await address(['10.0.0.1'], '10.0.0.1', '203.0.113.9:4711'), '203.0.113.9')
+        assert.equal(await address(['10.0.0.1'], '10.0.0.1', '[2001:db8::1]:443'), '2001:db8::1')
+        assert.equal(await address(['10.0.0.1'], '10.0.0.1', 'not-an-ip<script>'), '10.0.0.1')
+        assert.equal(await address(['10.0.0.0/8'], '10.0.0.1', '203.0.113.9, nonsense, 10.0.0.7'), '10.0.0.7')
+        assert.equal(await address([], '198.51.100.1', '6.6.6.6'), '198.51.100.1')
+    })
+
     test('forwarded headers are honoured only from trusted proxies', async () => {
         const handler = (request: HttpRequest) =>
             json({ ip: request.ip, url: request.url.toString(), id: request.id, secure: request.isSecure() })
@@ -424,6 +621,25 @@ describe('the request in the kernel', () => {
         assert.match(preflight.headers.get('access-control-allow-methods') ?? '', /POST/)
     })
 
+    test('cors() with a list of origins answers those origins only', async () => {
+        const { call } = kernel((route) => route.get('/api/posts', () => json([])), {
+            middleware: { global: [cors({ origins: ['https://good.test'], credentials: true })], web: [], api: [] },
+        })
+        const good = await call('/api/posts', { headers: { origin: 'https://good.test' } })
+        assert.equal(good.headers.get('access-control-allow-origin'), 'https://good.test')
+        assert.equal(good.headers.get('access-control-allow-credentials'), 'true')
+        for (const origin of ['https://evil.test', 'null', 'https://good.test.evil.test', 'http://good.test']) {
+            const refused = await call('/api/posts', { headers: { origin } })
+            assert.equal(refused.headers.get('access-control-allow-origin'), null, origin)
+            assert.equal(refused.headers.get('access-control-allow-credentials'), null, origin)
+            const preflight = await call('/api/posts', {
+                method: 'OPTIONS',
+                headers: { origin, 'access-control-request-method': 'DELETE' },
+            })
+            assert.equal(preflight.headers.get('access-control-allow-origin'), null, origin)
+        }
+    })
+
     test('redirects stay on the site unless asked; streams and events are written as they come', async () => {
         const { call } = kernel((route) => {
             route.get('/out', () => redirect('https://evil.example/'))
@@ -446,6 +662,115 @@ describe('the request in the kernel', () => {
         assert.equal((await call('/away', { redirect: 'manual' })).headers.get('location'), 'https://partner.example/')
         assert.equal(await (await call('/stream')).text(), 'ab')
         assert.equal(await (await call('/events')).text(), 'id: 1\nevent: tick\ndata: {"n":1}\n\n')
+    })
+
+    test('redirect() judges a target the way a browser resolves it', async () => {
+        const { call, reported } = kernel((route) => route.get('/pages/go', (request) => redirect(request.url.searchParams.get('to')!)))
+        const go = (to: string) => call(`/pages/go?to=${encodeURIComponent(to)}`, { redirect: 'manual' })
+        // A browser reads `\` as `/`, drops tabs and line breaks anywhere and spaces in front: each of these is evil.com.
+        const elsewhere = ['/\\evil.com', '\\\\evil.com', '/\t/evil.com', ' //evil.com', '/\n/evil.com', '\t//evil.com', '//evil.com']
+        for (const to of [
+            ...elsewhere,
+            'https:evil.com',
+            'https://evil.com/',
+            'javascript:alert(1)',
+            'data:text/html,x',
+            'http://app.test:81/',
+        ]) {
+            const response = await go(to)
+            assert.equal(response.status, 500, JSON.stringify(to))
+            assert.equal(response.headers.get('location'), null)
+        }
+        assert.ok(reported.every((error) => error instanceof MimarError && error.code === 'E_EXTERNAL_REDIRECT'))
+        // What is sent is the resolved target on this site, never the caller's text.
+        const sent = async (to: string) => (await go(to)).headers.get('location')
+        assert.equal(await sent('/dashboard?tab=1#top'), '/dashboard?tab=1#top')
+        assert.equal(await sent('/.//evil.com'), '/evil.com')
+        assert.equal(await sent('/a\tb'), '/ab')
+        assert.equal(await sent('next'), '/pages/next')
+        assert.equal(await sent('http://app.test/home'), '/home')
+        assert.equal(await sent('https://app.test/secure'), 'https://app.test/secure')
+        for (const to of ['/.//evil.com', '/a\tb', 'next']) assert.ok(staysOnSite(await sent(to)), to)
+    })
+
+    test('back() passes over a Referer that would leave the site, instead of failing', async () => {
+        const { call } = kernel((route) => route.get('/back', () => back('/home')))
+        const from = async (referer: string) => (await call('/back', { headers: { referer }, redirect: 'manual' })).headers.get('location')
+        assert.equal(await from('http://app.test/posts?page=2'), '/posts?page=2')
+        assert.equal(await from('http://app.test//evil.com/x'), '/home')
+        assert.equal(await from('http://evil.com/x'), '/home')
+    })
+
+    test('maintenance mode lets in only browsers that visited the secret, for this time down', async () => {
+        const mode = new MaintenanceMode(join(folder, 'down'))
+        const { call, container } = kernel((route) => route.get('/', () => text('home')), {
+            middleware: { global: [maintenance({ mode })], web: [], api: [] },
+        })
+        const encrypter = new Encrypter(randomBytes(32))
+        container.instance(Encrypter, encrypter)
+        const visit = (path: string, cookie?: string) => call(path, { redirect: 'manual', headers: cookie ? { cookie } : {} })
+        try {
+            mode.activate({ time: 1, secret: 'let-me-in', retry: 60 })
+            assert.equal((await visit('/')).status, 503)
+            assert.equal((await visit('/let-me-i')).status, 503)
+            const entry = await visit('/let-me-in')
+            assert.equal(entry.status, 302)
+            const cookie = entry.headers.getSetCookie()[0]!.split(';')[0]!
+            assert.match(cookie, /^mimar_maintenance=/)
+            assert.equal((await visit('/', cookie)).status, 200)
+            // made up, or made for another secret
+            assert.equal((await visit('/', 'mimar_maintenance=let-me-in')).status, 503)
+            const other = encrypter.forPurpose('maintenance').sign('1:another-secret')
+            assert.equal((await visit('/', `mimar_maintenance=${other}`)).status, 503)
+            // down again, with the same secret: the cookie of the last time does not let the browser in
+            mode.activate({ time: 2, secret: 'let-me-in', retry: 60 })
+            assert.equal((await visit('/', cookie)).status, 503)
+            // an empty secret is no secret: the home page is not a way in
+            mode.activate({ time: 3, secret: '', retry: null })
+            const home = await visit('/')
+            assert.equal(home.status, 503)
+            assert.deepEqual(home.headers.getSetCookie(), [])
+        } finally {
+            mode.deactivate()
+        }
+    })
+
+    test('method spoofing turns a POST into PUT, PATCH or DELETE, and nothing else', async () => {
+        const { call } = kernel(
+            (route) => {
+                for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) route[method]('/photos/7', () => text(method))
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const send = async (method: string, path: string, headers: Record<string, string> = {}, body?: string) =>
+            (await call(path, { method, headers, ...(body === undefined ? {} : { body }) })).text()
+        const form = { 'content-type': 'application/x-www-form-urlencoded' }
+        assert.equal(await send('POST', '/photos/7', form, '_method=PUT'), 'put')
+        assert.equal(await send('POST', '/photos/7', form, '_method=patch'), 'patch')
+        assert.equal(await send('POST', '/photos/7?_method=DELETE'), 'delete')
+        for (const wanted of ['GET', 'HEAD', 'OPTIONS', 'TRACE', 'POST', 'CONNECT']) {
+            assert.equal(await send('POST', '/photos/7', form, `_method=${wanted}`), 'post', wanted)
+        }
+        // Only a POST changes, only from the query or an urlencoded body.
+        assert.equal(await send('GET', '/photos/7?_method=DELETE'), 'get')
+        assert.equal(await send('PUT', '/photos/7?_method=DELETE'), 'put')
+        assert.equal(await send('POST', '/photos/7', { 'content-type': 'application/json' }, '{"_method":"DELETE"}'), 'post')
+        assert.equal(await send('POST', '/photos/7', { 'x-http-method-override': 'DELETE' }), 'post')
+        assert.equal(
+            await send('POST', '/photos/7', { 'content-type': 'text/plain; x=application/x-www-form-urlencoded' }, '_method=DELETE'),
+            'post',
+        )
+        const get = new HttpRequest({
+            method: 'GET',
+            url: new URL('http://app.test/'),
+            headers: new Headers(),
+            ip: '127.0.0.1',
+            id: 'x',
+            signal: new AbortController().signal,
+            body: null,
+            raw: null,
+        })
+        assert.throws(() => HttpRequest.overrideMethod(get, 'DELETE'), { code: 'E_METHOD_OVERRIDE' })
     })
 })
 
@@ -544,6 +869,35 @@ describe('the server', () => {
             big.write(`GET / HTTP/1.1\r\nHost: x\r\nX-Big: ${'a'.repeat(20_000)}\r\n\r\n`)
             await new Promise((resolve) => big.on('close', resolve))
             assert.match(reply, /^HTTP\/1\.1 431|^HTTP\/1\.1 400/)
+        } finally {
+            await server.stop()
+        }
+    })
+
+    test('as sent on the wire, a Host header cannot replace the path, nor a path send a redirect elsewhere', async () => {
+        const { server, port } = await serve((route) => {
+            route.get('/public', () => text('public'))
+            route.get('/admin/users', () => text('admin'))
+        })
+        const send = (head: string) =>
+            new Promise<string>((resolve) => {
+                const socket = connect(port, '127.0.0.1', () => socket.write(`${head}\r\nConnection: close\r\n\r\n`))
+                let reply = ''
+                socket.on('data', (chunk) => (reply += chunk))
+                socket.on('close', () => resolve(reply))
+            })
+        try {
+            for (const host of ['localhost/admin/users?', 'localhost/admin/users#', 'localhost\\admin/users?']) {
+                const reply = await send(`GET /public HTTP/1.1\r\nHost: ${host}`)
+                assert.match(reply, /^HTTP\/1\.1 400/, host)
+                assert.ok(!reply.endsWith('admin'), host)
+            }
+            for (const target of ['//evil.com/', '/\\evil.com/', '/\\/evil.com/']) {
+                const reply = await send(`GET ${target} HTTP/1.1\r\nHost: app.test`)
+                assert.match(reply, /^HTTP\/1\.1 308/, target)
+                const location = /\r\nlocation: ([^\r]*)/i.exec(reply)?.[1] ?? null
+                assert.ok(staysOnSite(location), `${target} redirected to ${location}`)
+            }
         } finally {
             await server.stop()
         }

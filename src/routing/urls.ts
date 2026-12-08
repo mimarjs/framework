@@ -56,7 +56,16 @@ function build(helper: string, handler: Handler<any>, params: Readonly<Record<st
             )
         }
         const key = keyOf(value, segment.name, helper)
-        parts.push(segment.kind === 'rest' ? key.split('/').map(encodeURIComponent).join('/') : encodeURIComponent(key))
+        const pieces = segment.kind === 'rest' ? key.split('/') : [key]
+        // A browser, and the router, resolve `.` and `..` and drop an empty segment: such a value would make a URL to
+        // another path than this route's (`/posts/..` is `/`), and a signed one would be valid there.
+        if (pieces.some((piece) => piece === '' || piece === '.' || piece === '..')) {
+            throw new MimarError(
+                'E_INVALID_ROUTE_PARAMETER',
+                `${helper}: the parameter \`${segment.name}\` is ${JSON.stringify(key.slice(0, 50))}, which would change the path. A parameter, or a segment of the rest of the path, cannot be empty, "." or "..".`,
+            )
+        }
+        parts.push(pieces.map(encodeURIComponent).join('/'))
     }
     const unknown = Object.keys(params).filter((name) => !names.has(name) && params[name] !== undefined)
     if (unknown.length > 0) {
@@ -129,7 +138,8 @@ export const url = Object.freeze({
         if (request !== undefined && referer) {
             try {
                 const previous = new URL(referer)
-                if (previous.host === request.url.host) return previous.toString()
+                const web = previous.protocol === 'http:' || previous.protocol === 'https:'
+                if (web && previous.host === request.url.host) return previous.toString()
             } catch {
                 // an unreadable Referer falls back
             }

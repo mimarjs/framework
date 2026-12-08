@@ -31,6 +31,18 @@ const helpers: Readonly<Record<ChannelKind, string>> = { public: 'channel', priv
 /** The longest channel name, prefix included, that Pusher accepts. */
 export const maxChannelName = 164
 
+/** The characters a channel's name has, prefix included. */
+const channelCharacters = /^[A-Za-z0-9_\-=@,.;]+$/
+
+/**
+ * Whether `name`, prefix included, can name a channel: letters, digits and `_ - = @ , . ;`, at most 164 characters. The
+ * auth endpoint and the WebSocket server refuse any other name, so none carries a colon into the signed text of a
+ * subscription, or into the WebSocket server's Redis keys.
+ */
+export function isChannelName(name: string): boolean {
+    return name.length <= maxChannelName && channelCharacters.test(name)
+}
+
 function makeChannel(kind: ChannelKind, name: unknown): BroadcastChannel {
     const helper = helpers[kind]
     if (typeof name !== 'string' || name === '') {
@@ -46,7 +58,7 @@ function makeChannel(kind: ChannelKind, name: unknown): BroadcastChannel {
             )
         }
     }
-    if (!/^[A-Za-z0-9_\-=@,.;]+$/.test(name)) {
+    if (!channelCharacters.test(name)) {
         throw new InvalidChannelError(
             `${helper}('${name}'): a channel's name has letters, digits and the characters _ - = @ , . ; only, so subscribers can name it.`,
         )

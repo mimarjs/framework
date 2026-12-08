@@ -9,7 +9,7 @@ import { matches } from '../str/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { decryptCookie } from './cookies.ts'
 import { defineMiddleware } from './middleware.ts'
-import { HttpRequest, sessionBridgeSlot } from './request.ts'
+import { HttpRequest, isJsonType, mediaTypeOf, sessionBridgeSlot } from './request.ts'
 import type { Middleware } from './types.ts'
 
 /** The CSRF check failed: the form is older than the session, or the request did not come from this site. 419. */
@@ -39,8 +39,13 @@ async function tokenOf(request: HttpRequest<unknown>, encrypter: () => Encrypter
     if (header) return header
     const xsrf = request.header('x-xsrf-token')
     if (xsrf) return decryptCookie(encrypter(), 'XSRF-TOKEN', xsrf)
-    const type = request.header('content-type') ?? ''
-    if (!/form|json/i.test(type)) return null
+    // A page on another site or origin cannot read the token from this site's pages, so a body it makes the browser send
+    // cannot hold the right one: refused before the body is read, which may be large (a multipart upload). Without the
+    // header (other clients) or when the browser started the request itself (`none`), the body is looked at.
+    const site = request.header('sec-fetch-site')
+    if (site === 'cross-site' || site === 'same-site') return null
+    const type = mediaTypeOf(request.header('content-type'))
+    if (type !== 'application/x-www-form-urlencoded' && type !== 'multipart/form-data' && !isJsonType(type)) return null
     try {
         const { data } = await HttpRequest.parsedBody(request)
         const token = (data as Record<string, unknown> | null)?._token
@@ -56,7 +61,8 @@ async function tokenOf(request: HttpRequest<unknown>, encrypter: () => Encrypter
  * 1. GET, HEAD and OPTIONS pass.
  * 2. A request the browser marks `Sec-Fetch-Site: same-origin` passes.
  * 3. Any other request carries the session's token: the `_token` form field, the X-CSRF-TOKEN header, or the
- *    X-XSRF-TOKEN header (the XSRF-TOKEN cookie this middleware sets, which Axios-style clients send back).
+ *    X-XSRF-TOKEN header (the XSRF-TOKEN cookie this middleware sets, which Axios-style clients send back). A request
+ *    the browser marks `cross-site` or `same-site` carries it in a header: its body is not read.
  * 4. Otherwise it fails with TokenMismatchError, 419.
  *
  * In the web group, after startSession().

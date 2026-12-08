@@ -11,6 +11,7 @@ const type = { contentType: 'text/plain' }
 let base = ''
 let root = ''
 let outside = ''
+let sibling = ''
 let disk: LocalDisk
 
 after(() => rm(base, { recursive: true, force: true }))
@@ -22,6 +23,11 @@ before(async () => {
     await mkdir(root)
     await mkdir(outside)
     await writeFile(join(outside, 'secret.txt'), 'top secret')
+    // A folder next to the root whose name starts with the root's: inside by a prefix test, outside by a folder test.
+    sibling = join(base, 'disk2')
+    await mkdir(sibling)
+    await writeFile(join(sibling, 'secret.txt'), 'next door')
+    await symlink(sibling, join(root, 'next-door'), 'dir')
     await symlink(outside, join(root, 'escape'), 'dir')
     await symlink(join(outside, 'secret.txt'), join(root, 'secret-link.txt'), 'file')
     await mkdir(join(root, 'inside'))
@@ -48,6 +54,17 @@ describe('the local driver', () => {
         await assert.rejects(disk.localPath('escape/secret.txt'), escapes)
         assert.deepEqual(await readdir(outside), ['secret.txt'], 'nothing was written outside')
         assert.equal(await readFile(join(outside, 'secret.txt'), 'utf8'), 'top secret')
+    })
+
+    test("a link to a folder beside the root whose name starts with the root's name is refused", async () => {
+        await assert.rejects(disk.read('next-door/secret.txt'), escapes)
+        await assert.rejects(disk.stat('next-door/secret.txt'), escapes)
+        await assert.rejects(disk.put('next-door/planted.txt', new TextEncoder().encode('x'), type), escapes)
+        await assert.rejects(disk.delete('next-door/secret.txt'), escapes)
+        await assert.rejects(disk.deleteDirectory('next-door'), escapes)
+        await assert.rejects(disk.localPath('next-door/secret.txt'), escapes)
+        assert.deepEqual(await readdir(sibling), ['secret.txt'], 'nothing was written beside the root')
+        assert.equal(await readFile(join(sibling, 'secret.txt'), 'utf8'), 'next door')
     })
 
     test('a link to a file outside the root is refused', async () => {

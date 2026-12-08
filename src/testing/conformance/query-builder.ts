@@ -581,6 +581,38 @@ export function testQueryBuilder(name: string, options: DatabaseConformanceOptio
                 assert.equal(Boolean(user.active), true)
             }))
 
+        test('a value of one type never changes how later values of another type compare', async () => {
+            // One connection in the pool, so that each unit of work below, like each request, runs on the connection
+            // the earlier ones used, with the statements they prepared on it.
+            const resolved = resolveConnection('conformance', options.connection, basePath)
+            const single = new DatabaseManager({
+                config: { default: 'conformance', connections: { conformance: { ...options.connection, poolMax: 1 } } },
+                basePath,
+                ...(options.driver ? { drivers: new Map([[resolved.driver, options.driver]]) } : {}),
+            })
+            const byEmail = (email: unknown) => single.connection().table('qb_users').select('id').where('email', email)
+            const found = (email: unknown) => unit(async () => numbers((await byEmail(email).get()).map((row) => row.id)))
+            const streamed = (email: unknown) =>
+                unit(async () => {
+                    const ids: number[] = []
+                    for await (const row of byEmail(email).cursor()) ids.push(Number(row.id))
+                    return ids
+                })
+            try {
+                assert.deepEqual(await found('wrong'), [])
+                // MySQL compares a number with text as numbers (each email here reads as 0), so these answers differ by
+                // database; what matters is the strings after them.
+                await found(0)
+                assert.deepEqual(await found('wrong'), [])
+                assert.deepEqual(await found('anything-at-all'), [])
+                await streamed(0)
+                assert.deepEqual(await streamed('wrong'), [])
+                assert.deepEqual(await found('ada@example.com'), [1])
+            } finally {
+                await single.close()
+            }
+        })
+
         test('count, exists and aggregates', () =>
             unit(async () => {
                 assert.equal(await table('qb_posts').count(), 5)

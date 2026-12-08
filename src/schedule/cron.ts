@@ -56,7 +56,8 @@ export class CronExpression {
 
     constructor(expression: string) {
         const given = expression.trim()
-        const text = nicknames[given.toLowerCase()] ?? given
+        const nickname = given.toLowerCase()
+        const text = Object.hasOwn(nicknames, nickname) ? nicknames[nickname]! : given
         const parts = text.split(/\s+/)
         if (parts.length !== 5) {
             throw new CronExpressionError(
@@ -205,7 +206,13 @@ function parseField(expression: string, text: string, field: Field): Set<number>
             from = field.min
             to = field.name === 'day of week' ? 6 : field.max
         } else if (range!.includes('-')) {
-            const [low, high] = range!.split('-') as [string, string]
+            const [low, high, extra] = range!.split('-') as [string, string, string | undefined]
+            if (extra !== undefined) {
+                throw new CronExpressionError(
+                    expression,
+                    `has the range "${range}" in its ${field.name} field. A range is two values joined by -, such as 1-5.`,
+                )
+            }
             from = parseValue(expression, low, field)
             to = parseValue(expression, high, field)
             if (from > to) {

@@ -189,6 +189,27 @@ describe('the sqs driver', () => {
         assert.equal(fake.messages(queue).length, 0)
     })
 
+    test('a spilled envelope is read only from a key the driver writes; any other key is neither read nor forgotten', async () => {
+        const { clock, queue } = fresh('forged')
+        const cache = memoryCache(clock)
+        const keys = ['session:abc', 'mimar:queue:sqs:session', `mimar:queue:sqs:${crypto.randomUUID()}:x`]
+        for (const key of keys) await cache.forever(key, `kept ${key}`)
+        const sqs = driver(clock, { cache })
+        for (const key of keys) {
+            await sqs.push(queue, '{}', 0)
+            fake.messages(queue).at(-1)!.attributes.mimar_spilled = { DataType: 'String', StringValue: key }
+        }
+        const jobs = await sqs.pop([queue], 10)
+        assert.deepEqual(
+            jobs.map((job) => job.envelope),
+            ['', '', ''],
+            'each job is unreadable, as when its key is gone',
+        )
+        for (const job of jobs) await sqs.ack(job)
+        for (const key of keys) assert.equal(await cache.get(key), `kept ${key}`)
+        assert.equal(fake.messages(queue).length, 0)
+    })
+
     test('a FIFO queue keeps one message group, refuses a delay, and retries without one', async () => {
         const { clock, queue } = fresh('orders')
         const fifo = `${queue}.fifo`

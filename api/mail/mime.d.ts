@@ -1,5 +1,5 @@
 import { MimarError } from '../errors/index.ts';
-import type { MailAddress } from './address.ts';
+import { type MailAddress } from './address.ts';
 import type { BuiltMessage } from './transport.ts';
 /** Thrown when a header or a file's type cannot be written safely. Nothing has been sent. */
 export declare class MailHeaderError extends MimarError {

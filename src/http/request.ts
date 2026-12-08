@@ -25,6 +25,28 @@ export interface RequestInit {
 
 const forbiddenKeys: readonly string[] = ['__proto__', 'constructor', 'prototype']
 
+/** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
+export function mediaTypeOf(header: string | null): string {
+    return (header ?? '').split(';', 1)[0]!.trim().toLowerCase()
+}
+
+/** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
+export function isJsonType(type: string): boolean {
+    return type.endsWith('/json') || type.endsWith('+json')
+}
+
+/**
+ * The path the router matches: repeated slashes collapsed and percent-encoded letters, digits and `-._~` decoded. A
+ * check written on `request.path` then sees `/admin/users` whether the client sent `//admin//users` or `/%61dmin/users`.
+ * Other escapes stay as they are, and so does a trailing slash.
+ */
+function canonicalPath(pathname: string): string {
+    return pathname.replace(/\/{2,}/g, '/').replace(/%[0-9A-Fa-f]{2}/g, (encoded) => {
+        const character = String.fromCharCode(Number.parseInt(encoded.slice(1), 16))
+        return /^[A-Za-z0-9\-._~]$/.test(character) ? character : encoded
+    })
+}
+
 function parseCookies(header: string | null): Map<string, string> {
     const cookies = new Map<string, string>()
     for (const part of (header ?? '').split(';')) {
@@ -89,6 +111,7 @@ export class HttpRequest<Params = {}> {
     #method: Method
     /** The URL as the client asked for it; scheme and host come from trusted proxies' headers when there are any. */
     readonly url: URL
+    /** The path as the router sees it: repeated slashes collapsed, and `%61` read as `a`. The query is in `url`. */
     readonly path: string
     readonly headers: Headers
     readonly id: string
@@ -110,7 +133,7 @@ export class HttpRequest<Params = {}> {
     constructor(init: RequestInit) {
         this.#method = init.method
         this.url = init.url
-        this.path = init.url.pathname
+        this.path = canonicalPath(init.url.pathname)
         this.headers = init.headers
         this.id = init.id
         this.ip = init.ip
@@ -201,7 +224,7 @@ export class HttpRequest<Params = {}> {
 
     /** The body is JSON. */
     isJson(): boolean {
-        return /[/+]json\b/i.test(this.headers.get('content-type') ?? '')
+        return isJsonType(mediaTypeOf(this.headers.get('content-type')))
     }
 
     /** The client's preferred response type is JSON. */
@@ -282,18 +305,20 @@ export class HttpRequest<Params = {}> {
     }
 
     async #parse(): Promise<{ data: unknown; source: 'form' | 'json' }> {
-        const type = this.headers.get('content-type') ?? ''
-        if (/[/+]json\b/i.test(type)) {
+        // The media type decides, never a word anywhere in the header: `text/plain; a=/json` is not JSON, and a page on
+        // another site can send text/plain without asking first.
+        const type = mediaTypeOf(this.headers.get('content-type'))
+        if (isJsonType(type)) {
             const text = await this.text()
             return { data: text.trim() === '' ? {} : parseJsonBody(text, this.#limits.jsonDepth), source: 'json' }
         }
-        if (/application\/x-www-form-urlencoded/i.test(type)) {
+        if (type === 'application/x-www-form-urlencoded') {
             return {
                 data: parseForm(await this.text(), { maxFields: this.#limits.fields, maxDepth: this.#limits.jsonDepth }),
                 source: 'form',
             }
         }
-        if (/multipart\/form-data/i.test(type)) {
+        if (type === 'multipart/form-data') {
             const { parseMultipart } = await import('./multipart.ts')
             return { data: await parseMultipart(this, this.#limits), source: 'form' }
         }
@@ -303,7 +328,13 @@ export class HttpRequest<Params = {}> {
     /** The raw body, read once, within the route's size limit. */
     bytes(): Promise<Uint8Array> {
         this.#bytes ??= this.#read()
-        return this.#bytes
+        // Middleware that runs before routing (spoofMethod) may have read the body under the default limit; the route's
+        // own limit, attached since, still holds.
+        const limit = this.#limitBytes()
+        return this.#bytes.then((bytes) => {
+            if (bytes.byteLength > limit) throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
+            return bytes
+        })
     }
 
     async text(): Promise<string> {
@@ -329,11 +360,15 @@ export class HttpRequest<Params = {}> {
         return source
     }
 
+    #limitBytes(): number {
+        return parseSizeBytes(String(this.#limits.body)) ?? Number(this.#limits.body)
+    }
+
     async #read(): Promise<Uint8Array> {
         const source = this.#body
         this.#body = null
         if (source === null) return new Uint8Array()
-        const limit = parseSizeBytes(String(this.#limits.body)) ?? Number(this.#limits.body)
+        const limit = this.#limitBytes()
         const declared = Number(this.headers.get('content-length') ?? Number.NaN)
         if (Number.isFinite(declared) && declared > limit)
             throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)

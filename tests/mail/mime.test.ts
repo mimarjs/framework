@@ -212,6 +212,12 @@ describe('hostile input', () => {
         assert.ok(!raw.includes('\r\nContent-Type: text/html\r\n'))
     })
 
+    test('control characters are removed from a file name, which then stays a plain quoted parameter', async () => {
+        const { raw, email } = await parse(message({ attachments: [file('\u0000inv\u0007oi\u001bce\u007f.pdf\t', 'x')] }))
+        assert.equal(email.attachments[0]!.filename, 'invoice.pdf')
+        assert.ok(raw.includes('; name="invoice.pdf"') && raw.includes('; filename="invoice.pdf"'))
+    })
+
     test('text that imitates a boundary cannot end a part, even when the message id (and so the boundary) is known', async () => {
         const first = text(composeMime(message()))
         const boundary = /boundary="([^"]+)"/.exec(first)![1]!
@@ -231,5 +237,20 @@ describe('hostile input', () => {
         refused(message({ headers: { 'X-Ok\r\nBcc': 'victim@evil.example' } }))
         refused(message({ headers: { Bcc: 'victim@evil.example' } }))
         refused(message({ id: 'id@example.com>\r\nBcc: <victim@evil.example' }))
+    })
+
+    test('an address whose domain converts to punctuation, or does not convert, is refused, never written as it was', () => {
+        for (const address of [
+            'ada@example.com\uFF0Cevil.example', // a full-width comma converts to a comma, a second recipient
+            'ada@example.com\uFF1Bevil.example', // a full-width semicolon
+            'ada@x\uFF20evil.example', // a full-width @ does not convert
+            'ada@example.c\u202Eom', // a right-to-left override
+            'ada\u2066@example.com', // a bidirectional isolate
+            'ada@example.com\u0085x', // a C1 control
+        ]) {
+            assert.throws(() => composeMime(message({ to: [{ address, name: null }] })), { code: 'E_MAIL_HEADER' }, JSON.stringify(address))
+        }
+        const raw = text(composeMime(message({ to: [{ address: 'ada@[192.0.2.1]', name: null }] })))
+        assert.match(raw, /^To: ada@\[192\.0\.2\.1\]$/m, 'an address literal is a domain')
     })
 })

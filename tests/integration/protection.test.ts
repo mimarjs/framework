@@ -1,5 +1,6 @@
 // CSRF protection and rate limiting.
 import assert from 'node:assert/strict'
+import { setTimeout as wait } from 'node:timers/promises'
 import { describe, test } from 'node:test'
 import { csrf, json, rateLimit, ThrottleError, throttle, TokenMismatchError } from 'mimarjs/http'
 import { session } from 'mimarjs/session'
@@ -55,6 +56,11 @@ describe('csrf', () => {
         ['POST', null, 'header', '/submit', 200],
         ['POST', null, 'xsrf', '/submit', 200],
         ['POST', 'cross-site', 'wrong', '/submit', 419],
+        // A page on another site or origin cannot have read the token: from there it counts only in a header.
+        ['POST', 'cross-site', 'field', '/submit', 419],
+        ['POST', 'same-site', 'field', '/submit', 419],
+        ['POST', 'cross-site', 'header', '/submit', 200],
+        ['POST', 'none', 'field', '/submit', 200],
         ['POST', null, 'none', '/webhooks/stripe', 200],
         ['POST', null, 'header', '/strict', 419],
         ['POST', 'same-origin', 'none', '/strict', 200],
@@ -74,6 +80,36 @@ describe('csrf', () => {
             await instance.app.close()
         })
     }
+
+    test('a request from another site without a token header is refused before its body is read', async () => {
+        const { instance } = await browser()
+        let pulled = 0
+        // A multipart body that never ends: reading it would wait for ever.
+        const body = new ReadableStream<Uint8Array>(
+            {
+                pull: async (controller) => {
+                    pulled++
+                    if (pulled === 1)
+                        controller.enqueue(new TextEncoder().encode('--B\r\nContent-Disposition: form-data; name="_token"\r\n\r\n'))
+                    else await new Promise(() => {})
+                },
+            },
+            { highWaterMark: 0 },
+        )
+        const answer = instance.app.http.fetch(
+            new Request('http://localhost/submit', {
+                method: 'POST',
+                headers: { 'content-type': 'multipart/form-data; boundary=B', 'sec-fetch-site': 'cross-site', accept: 'application/json' },
+                body,
+                duplex: 'half',
+            } as RequestInit),
+        )
+        const response = await Promise.race([answer, wait(2000).then(() => null)])
+        assert.ok(response !== null, 'the request was still reading its body after 2 seconds')
+        assert.equal(response.status, 419)
+        assert.equal(pulled, 0)
+        await instance.app.close()
+    })
 
     test('a failure answers 419: "Page Expired" for browsers, the message for JSON clients', async () => {
         const { instance, client } = await browser()

@@ -185,4 +185,20 @@ describe('addresses', () => {
         assert.throws(() => checkAddress('nope', 'The sender'), { message: 'The sender "nope" is not an email address.' })
         assert.throws(() => checkAddress({ address: 'ada@example.com', name: 3 }), { message: "A recipient's name is not text." })
     })
+
+    test('look-alike punctuation, control characters and bidirectional formatting are refused, not converted', () => {
+        for (const input of [
+            'ada@example.com\uFF0Cevil.example', // a full-width comma: the domain's conversion would make it a comma
+            'ada@example.com\uFF1Bevil.example', // a full-width semicolon
+            'ada@x\uFF20evil.example', // a full-width @: the domain does not convert
+            'ada@example.c\u202Eom', // a right-to-left override
+            'ada\u202E@example.com',
+            'ada@example.com\u0085x', // a C1 control (next line), which is not white space to a pattern
+            '\u0085ada@example.com',
+            'ada\u0000@example.com',
+        ]) {
+            assert.throws(() => checkAddress(input), { code: 'E_INVALID_ADDRESS' }, JSON.stringify(input))
+        }
+        assert.equal(checkAddress('ada@exämple.com').address, 'ada@exämple.com', 'a domain beyond ASCII is still an address')
+    })
 })

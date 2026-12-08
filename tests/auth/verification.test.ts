@@ -1,10 +1,11 @@
 // Email verification on SQLite: the signed link, verifying, guests sent to sign in first, altered and expired links,
 // another user's link, a changed address, and the resend throttle.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { describe, test } from 'node:test'
 import { InvalidVerificationLinkError, verification } from 'mimarjs/auth'
 import { Hasher, Password } from 'mimarjs/hash'
-import { InvalidSignatureError } from 'mimarjs/http'
+import { InvalidSignatureError, signUrl } from 'mimarjs/http'
 import { type MailFake, mail, VerifyEmailMail } from 'mimarjs/mail'
 import { createTestApp, TestApplication } from 'mimarjs/testing'
 import { application, createUsersTable, User, verifyEmail } from './fixture.ts'
@@ -148,6 +149,22 @@ describe('email verification', () => {
             ;(await app.post('/email/verification-notification')).assertJson({ sent: true })
             assert.ok(sent.sent(VerifyEmailMail).at(-1)?.hasTo('ada@lovelace.example'))
             ;(await app.get(lastLink(sent))).assertRedirect('/home')
+        })
+    })
+
+    test("a correctly signed link with the user's address hash but another user's id does not verify (403)", async () => {
+        await withApp(async ({ app, ada, grace }) => {
+            await signIn(app, 'ada@example.com')
+            const hash = createHash('sha256').update('ada@example.com').digest('hex')
+            const expires = app.clock.now().add({ minutes: 60 })
+            const link = await app.app.scope(async () =>
+                signUrl(new URL(`/verify-email/${grace.id}/${hash}`, 'https://shop.test'), expires),
+            )
+            ;(await app.get(`${link.pathname}${link.search}`, { headers: { accept: 'application/json' } }))
+                .assertForbidden()
+                .assertJson({ message: 'This verification link is not for this account or address.' })
+            assert.equal((await reload(app, ada)).emailVerifiedAt, null)
+            assert.equal((await reload(app, grace)).emailVerifiedAt, null)
         })
     })
 

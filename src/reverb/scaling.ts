@@ -32,6 +32,32 @@ export type BackplaneMessage =
     /** Close the connections subscribed to presence channels as the user `user`. */
     | { readonly kind: 'terminate'; readonly app: string; readonly user: string }
 
+/**
+ * Reads a message from the pub/sub channel: one a process sent, with the id of the process that sent it, or null for
+ * anything else, which is dropped. A process acts only on a message whose fields it can use.
+ */
+export function readBackplaneMessage(raw: string): (BackplaneMessage & { readonly server: string }) | null {
+    let value: unknown
+    try {
+        value = JSON.parse(raw)
+    } catch {
+        return null
+    }
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const { kind, server, app } = value as Record<string, unknown>
+    if (typeof server !== 'string' || typeof app !== 'string') return null
+    if (kind === 'deliver') {
+        const { channel, text, except = null } = value as Record<string, unknown>
+        if (typeof channel !== 'string' || typeof text !== 'string' || (except !== null && typeof except !== 'string')) return null
+        return { kind, server, app, channel, text, except }
+    }
+    if (kind === 'terminate') {
+        const { user } = value as Record<string, unknown>
+        return typeof user === 'string' ? { kind, server, app, user } : null
+    }
+    return null
+}
+
 /** A presence member who left a channel, when the last of their connections did. */
 export interface Departure {
     readonly app: string
@@ -196,13 +222,8 @@ export class Backplane {
         rejoin: () => void
     }): Promise<void> {
         await this.#subscriber.subscribe(this.#prefix, (text: string) => {
-            let message: (BackplaneMessage & { readonly server: string }) | null = null
-            try {
-                message = JSON.parse(text) as BackplaneMessage & { readonly server: string }
-            } catch {
-                return
-            }
-            if (message.server !== this.server) handlers.receive(message)
+            const message = readBackplaneMessage(text)
+            if (message !== null && message.server !== this.server) handlers.receive(message)
         })
         await this.#beat()
         this.#timer = setInterval(() => {

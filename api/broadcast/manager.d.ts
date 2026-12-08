@@ -87,7 +87,8 @@ export declare class BroadcastManager extends EventBroadcaster {
     publish(payload: BroadcastJobPayload, job?: JobContext): Promise<void>;
     /**
      * Answers `POST /broadcasting/auth`: the signed-in user may subscribe to the private or presence channel when the
-     * pattern its name matches says so. 403 for a guest, a channel no pattern matches, and a refusal.
+     * pattern its name matches says so. 403 for a guest, a name that cannot be a channel's, a channel no pattern matches,
+     * and a refusal.
      */
     authorize(request: HttpRequest<unknown>): Promise<HttpResponse<null>>;
 }

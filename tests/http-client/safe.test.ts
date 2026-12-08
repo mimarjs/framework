@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import type { LookupAddress } from 'node:dns'
 import { describe, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
 import { BlockedRequestError, HttpClientManager, http, ResponseTooLargeError } from 'mimarjs/http-client'
 import { useSafeTransport } from '../../src/http-client/manager.ts'
@@ -85,6 +86,25 @@ describe('the address policy', () => {
         'FE80::ABCD',
         'fec0::1',
         'ff02::1',
+        // IPv4-translated (SIIT), documentation and segment routing ranges.
+        '::ffff:0:7f00:1',
+        '::ffff:0:127.0.0.1',
+        '::ffff:0:808:808',
+        '3fff::1',
+        '3fff:fff:ffff::1',
+        '5f00::1',
+        // The Azure platform address, in public space, alone and inside IPv6.
+        '168.63.129.16',
+        '::ffff:168.63.129.16',
+        '64:ff9b::a83f:8110',
+        // A zone, which a resolver may add to an address, does not hide what the address is.
+        'fe80::1%lo0',
+        '::1%lo0',
+        '::ffff:10.0.0.1%eth0',
+        '::ffff:127.0.0.2%lo0',
+        '::ffff:a9fe:a9fe%en0',
+        '64:ff9b::10.0.0.1%eth0',
+        '2002:7f00:1::%eth0',
     ]
     for (const address of refused) {
         test(`refuses ${address}`, () => {
@@ -102,6 +122,9 @@ describe('the address policy', () => {
         '::ffff:8.8.8.8',
         '64:ff9b::808:808',
         '2002:808:808::1',
+        '168.63.129.17',
+        '3fff:1000::1',
+        '2606:4700:4700::1111%eth0',
     ]
     for (const address of allowed) {
         test(`allows ${address}`, () => {
@@ -114,6 +137,9 @@ describe('the address policy', () => {
         assert.equal(policy.refuse('::ffff:10.1.2.3'), 'a private address')
         assert.equal(policy.refuse('fd00:ec2::254'), 'a unique local (private) address, where cloud metadata services listen')
         assert.equal(policy.refuse('localhost'), 'not an IP address')
+        assert.equal(policy.refuse('::ffff:10.0.0.1%eth0'), 'a private address')
+        assert.equal(policy.refuse('::ffff:0:7f00:1'), 'an IPv4-translated address')
+        assert.equal(policy.refuse('168.63.129.16'), 'an Azure platform address, which serves virtual machines their configuration')
     })
 })
 
@@ -367,6 +393,56 @@ describe('the safe transport', () => {
                         assert.deepEqual(moved, { method: 'POST', url: '/moved', authorization: null, body: 'again' })
                     },
                 )
+            },
+        )
+    })
+
+    test('checks the address the socket reached, as well as the addresses the lookup returned', async () => {
+        await withServer(
+            (_request, response) => void response.end('public'),
+            async (origin, received) => {
+                const port = new URL(origin).port
+                const { resolve } = resolver({ 'public.test': ['127.0.0.1'] })
+                // Allows the address when the lookup asks and refuses it once connected, as if the socket had reached
+                // another address than the one checked.
+                const asked: string[] = []
+                const changing: AddressPolicy = {
+                    refuse: (address) => {
+                        asked.push(address)
+                        return asked.length === 1 ? null : 'a loopback address'
+                    },
+                }
+                await assert.rejects(send(safeTransport({ policy: changing, resolve }), `http://public.test:${port}/`), {
+                    name: 'BlockedRequestError',
+                    message: `The request to http://public.test:${port}/ was refused: it connected to 127.0.0.1, a loopback address.`,
+                })
+                assert.deepEqual(asked, ['127.0.0.1', '127.0.0.1'])
+                assert.equal(received.length, 0)
+            },
+        )
+    })
+
+    test('closes a redirect at once without reading its body, so a body that never ends is not downloaded', async () => {
+        let hopClosed: () => void = () => {}
+        const closed = new Promise<'closed'>((resolve) => {
+            hopClosed = () => resolve('closed')
+        })
+        await withServer(
+            (request, response) => {
+                if (request.url !== '/endless') return void response.end('done')
+                response.writeHead(302, { location: '/done' })
+                const writing = setInterval(() => response.write(Buffer.alloc(16_384)), 5)
+                response.on('close', () => {
+                    clearInterval(writing)
+                    hopClosed()
+                })
+            },
+            async (origin) => {
+                const port = new URL(origin).port
+                const { resolve } = resolver({ 'public.test': ['127.0.0.1'] })
+                const transport = safeTransport({ policy: testPolicy, resolve })
+                assert.equal((await send(transport, `http://public.test:${port}/endless`)).text, 'done')
+                assert.equal(await Promise.race([closed, delay(1000, 'still open', { ref: false })]), 'closed')
             },
         )
     })

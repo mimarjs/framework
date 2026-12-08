@@ -3,7 +3,7 @@
 // buffered, and every temporary file is removed after the response, whatever happened.
 import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -18,43 +18,92 @@ import { UploadedFile } from './uploads.ts'
 
 const bytes = (size: Limits['body']) => (typeof size === 'number' ? size : (parseSizeBytes(size) ?? 0))
 
-export async function parseMultipart(request: HttpRequest<unknown>, limits: Readonly<Limits>): Promise<Record<string, unknown>> {
-    const directory = join(tmpdir(), 'mimar-uploads', randomUUID())
+/**
+ * Makes the request's folder for its uploads, removed after the response whatever happens: in `<tmpdir>/mimar-uploads`,
+ * open to this user only. Every local user can write to the temporary folder, so another may have made that folder
+ * first, or put a link there; then the request gets a private folder of its own beside it, so nobody else can read an
+ * upload or swap it for another file.
+ */
+async function uploadsFolder(request: HttpRequest<unknown>): Promise<string> {
+    const shared = join(tmpdir(), 'mimar-uploads')
+    let usable = false
+    try {
+        await mkdir(shared, { recursive: true, mode: 0o700 })
+        const stats = await lstat(shared)
+        usable = stats.isDirectory() && (process.getuid === undefined || stats.uid === process.getuid())
+        // A folder made by an earlier version with the default mode.
+        if (usable && (stats.mode & 0o077) !== 0) await chmod(shared, 0o700)
+    } catch {
+        // the name is taken by a file
+    }
+    if (!usable) {
+        const directory = await mkdtemp(join(tmpdir(), 'mimar-uploads-'))
+        request.onFinish(() => rm(directory, { recursive: true, force: true }))
+        return directory
+    }
+    const directory = join(shared, randomUUID())
     // Registered first, so the folder goes away on every path: success, failure, or a client that leaves.
     request.onFinish(() => rm(directory, { recursive: true, force: true }))
-    await mkdir(directory, { recursive: true })
+    await mkdir(directory, { mode: 0o700 })
+    return directory
+}
 
+function malformed(): HttpError {
+    return new HttpError(400, 'The multipart body is malformed.')
+}
+
+export async function parseMultipart(request: HttpRequest<unknown>, limits: Readonly<Limits>): Promise<Record<string, unknown>> {
     const uploadLimit = bytes(limits.uploads)
     const fieldLimit = bytes(limits.body)
     const headers = Object.fromEntries(request.headers.entries())
-    const parser = busboy({
-        headers,
-        limits: {
-            fields: limits.fields,
-            files: limits.files,
-            fileSize: uploadLimit,
-            fieldSize: fieldLimit,
-            parts: limits.fields + limits.files,
-        },
-    })
+    let parser: ReturnType<typeof busboy>
+    try {
+        parser = busboy({
+            headers,
+            limits: {
+                fields: limits.fields,
+                files: limits.files,
+                fileSize: uploadLimit,
+                fieldSize: fieldLimit,
+                parts: limits.fields + limits.files,
+            },
+        })
+    } catch {
+        // A Content-Type without a boundary: the client's mistake, not the server's.
+        throw malformed()
+    }
+
+    const directory = await uploadsFolder(request)
     const entries: [string, unknown][] = []
     const writes: Promise<void>[] = []
+    // The files being written. busboy goes on parsing after it reports a malformed part, and a file it then starts may
+    // never end; when the form fails, these are stopped, so no write waits forever with its file open.
+    const writing = new Set<Readable>()
     let total = 0
+    // The fields are held in memory, so all of them together, names included, stay within the body limit, as an
+    // urlencoded form does; only file content goes to disk and counts against the upload limit.
+    let fieldBytes = 0
     let failure: Error | null = null
     const fail = (error: Error) => {
         failure ??= error
     }
 
     parser.on('field', (name, value, info) => {
+        if (failure !== null) return
+        fieldBytes += Buffer.byteLength(name) + Buffer.byteLength(value)
         if (info.valueTruncated)
             fail(new HttpError(413, `The form field "${name.slice(0, 50)}" is larger than the ${String(limits.body)} limit.`))
+        else if (fieldBytes > fieldLimit) fail(new HttpError(413, `The form fields are larger than the ${String(limits.body)} limit.`))
         else entries.push([name, value])
     })
     parser.on('file', (name, stream, info) => {
-        if (info.filename === undefined || info.filename === '') {
+        if (failure !== null || info.filename === undefined || info.filename === '') {
+            // Read and dropped. busboy may still report the form's end on this stream, which nothing else listens to.
+            stream.on('error', () => {})
             stream.resume()
             return
         }
+        writing.add(stream)
         const path = join(directory, randomUUID())
         const chunks: Uint8Array[] = []
         let headSize = 0
@@ -75,19 +124,34 @@ export async function parseMultipart(request: HttpRequest<unknown>, limits: Read
         stream.on('limit', () =>
             fail(new HttpError(413, `The file "${info.filename.slice(0, 50)}" is larger than the ${String(limits.uploads)} limit.`)),
         )
+        // busboy finishes the form only once every file stream has ended, and a destroyed stream never ends: the file
+        // stream is piped, not put in the pipeline, so a failed write (a limit passed, a full disk) leaves it to be read
+        // to its end and dropped, and the rest of the form is parsed.
+        const written = pipeline(counter, createWriteStream(path, { flags: 'wx', mode: 0o600 }))
+        stream.on('error', (error) => counter.destroy(error))
+        stream.pipe(counter)
         writes.push(
-            pipeline(stream, counter, createWriteStream(path)).then(
-                () => {
-                    entries.push([
-                        name,
-                        new UploadedFile({ name: info.filename, size, clientMimeType: info.mimeType, path, head: Buffer.concat(chunks) }),
-                    ])
-                },
-                (error: Error) => {
-                    stream.resume()
-                    fail(error)
-                },
-            ),
+            written
+                .then(
+                    () => {
+                        entries.push([
+                            name,
+                            new UploadedFile({
+                                name: info.filename,
+                                size,
+                                clientMimeType: info.mimeType,
+                                path,
+                                head: Buffer.concat(chunks),
+                            }),
+                        ])
+                    },
+                    (error: Error) => {
+                        stream.unpipe(counter)
+                        stream.resume()
+                        fail(error)
+                    },
+                )
+                .finally(() => writing.delete(stream)),
         )
     })
     parser.on('filesLimit', () => fail(new HttpError(413, `The form has more than ${limits.files} files.`)))
@@ -95,10 +159,13 @@ export async function parseMultipart(request: HttpRequest<unknown>, limits: Read
     parser.on('partsLimit', () => fail(new HttpError(413, 'The form has too many parts.')))
 
     try {
-        await pipeline(Readable.fromWeb(request.stream() as import('node:stream/web').ReadableStream<Uint8Array>), parser)
+        await pipeline(Readable.fromWeb(request.stream() as import('node:stream/web').ReadableStream<Uint8Array>), parser, {
+            signal: request.signal,
+        })
     } catch (error) {
-        fail(error instanceof HttpError ? error : new HttpError(400, 'The multipart body is malformed.'))
+        fail(error instanceof HttpError ? error : malformed())
     }
+    if (failure !== null) for (const stream of writing) stream.destroy(failure)
     await Promise.all(writes)
     if (failure !== null) throw failure
     return buildForm(entries, { maxFields: limits.fields, maxDepth: limits.jsonDepth })

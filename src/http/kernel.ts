@@ -17,7 +17,7 @@ import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
 import { milliseconds, now } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
-import { type BodySource, HttpRequest, parseJsonBody, requestSlot } from './request.ts'
+import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
 import { renderError, renderOwn } from './render.ts'
 import { file, fromWebResponse, HttpResponse } from './response.ts'
 import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
@@ -109,6 +109,20 @@ function proxyList(rules: readonly string[]): BlockList | 'all' | null {
         else list.addSubnet(address, Number(prefix), type)
     }
     return list
+}
+
+/**
+ * A host as the Host and X-Forwarded-Host headers may give it: a name or an address, and a port. Nothing that could end
+ * the authority of a URL (`/`, `?`, `#`, `@`, `\`), which would let the header replace the path the request is routed to.
+ */
+const hostPattern = /^(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+)(?::\d{1,5})?$/
+
+/** An address as a proxy may write it in X-Forwarded-For, without a port: `203.0.113.9:4711` and `[2001:db8::1]:80` too. */
+function forwardedAddress(entry: string): string | null {
+    const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(entry)
+    const withPort = /^(\d+\.\d+\.\d+\.\d+):\d+$/.exec(entry)
+    const address = (bracketed?.[1] ?? withPort?.[1] ?? entry).replace(/^::ffff:/i, '')
+    return isIP(address) === 0 ? null : address
 }
 
 function isTrusted(list: BlockList | 'all' | null, address: string): boolean {
@@ -301,7 +315,8 @@ export class HttpKernel {
         const trusted = isTrusted(this.#proxies, incoming.remoteAddress)
         const forwarded = (name: string) => (trusted ? (incoming.headers.get(name)?.split(',')[0]?.trim() ?? null) : null)
         const scheme = forwarded('x-forwarded-proto') ?? (incoming.encrypted ? 'https' : 'http')
-        const host = forwarded('x-forwarded-host') ?? incoming.headers.get('host') ?? new URL(this.#options.appUrl).host
+        const host = forwarded('x-forwarded-host') || incoming.headers.get('host') || new URL(this.#options.appUrl).host
+        if (!hostPattern.test(host)) throw new HttpError(400, 'The Host header is malformed.')
         if (!incoming.target.startsWith('/')) throw new HttpError(400, 'The request target must be a path.')
         let url: URL
         try {
@@ -315,9 +330,15 @@ export class HttpKernel {
                 .split(',')
                 .map((part) => part.trim())
                 .filter(Boolean)
+            // From the right, each entry is the address the proxy after it saw; the first one that is not a trusted proxy
+            // is the client, and anything to its left was written by the client. When every address is trusted (`*`),
+            // only the peer is known to be a proxy: the right-most entry is the client. A value that is not an address
+            // ends the walk at the last one that was.
             for (let index = chain.length - 1; index >= 0; index--) {
-                ip = chain[index]!
-                if (!isTrusted(this.#proxies, ip) || index === 0) break
+                const address = forwardedAddress(chain[index]!)
+                if (address === null) break
+                ip = address
+                if (this.#proxies === 'all' || !isTrusted(this.#proxies, address)) break
             }
         }
         const incomingId = trusted ? incoming.headers.get('x-request-id') : null
@@ -348,7 +369,9 @@ export class HttpKernel {
         if (request.path.length > 1 && request.path.endsWith('/')) {
             const trimmed = request.path.replace(/\/+$/, '') || '/'
             if (request.method === 'GET' || request.method === 'HEAD') {
-                return new HttpResponse(308, { kind: 'empty' }, { location: `${trimmed}${request.url.search}` })
+                // Built from request.path, whose repeated slashes are collapsed: the target starts with one slash and is
+                // a path on this site. From the path as sent, `//evil.com/` would send the browser to evil.com.
+                return new HttpResponse(308, { kind: 'empty' }, { location: `/${trimmed.replace(/^[/\\]+/, '')}${request.url.search}` })
             }
             return this.#dispatch(request, trimmed)
         }
@@ -441,9 +464,9 @@ export class HttpKernel {
         }
         if (route.kind === 'handler' && request.method !== 'GET' && request.method !== 'HEAD') {
             // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
-            const type = request.header('content-type') ?? ''
-            if (/json/i.test(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
-            else if (/application\/x-www-form-urlencoded/i.test(type)) await request.bytes()
+            const type = mediaTypeOf(request.header('content-type'))
+            if (isJsonType(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
+            else if (type === 'application/x-www-form-urlencoded') await request.bytes()
         }
         const returned: unknown = route.handler(request)
         // A handler that answered at once has nothing to time out.

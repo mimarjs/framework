@@ -28,20 +28,65 @@ export interface ResponseCookie {
 }
 
 const token = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+// What RFC 6265 allows in Path and Domain: printable ASCII except ";". Anything else would end the attribute and add
+// another (a path built from request data could set Domain=), or split the header.
+const attributeValue = /^[\x20-\x3a\x3c-\x7e]*$/
+const sameSiteValues: readonly string[] = ['lax', 'strict', 'none']
 
-/** The Set-Cookie header for a cookie. `secure` is the default for Secure when the options do not say. */
+const invalid = (message: string) => new MimarError('E_INVALID_COOKIE', message)
+
+/**
+ * The Set-Cookie header for a cookie. `secure` is the default for Secure when the options do not say. Throws
+ * E_INVALID_COOKIE for a cookie a browser would misread or silently refuse.
+ */
 export function serializeCookie(cookie: ResponseCookie, secure: boolean): string {
-    if (!token.test(cookie.name)) throw new MimarError('E_INVALID_COOKIE', `"${cookie.name.slice(0, 40)}" is not a valid cookie name.`)
-    const options = cookie.options
-    const parts = [`${cookie.name}=${encodeURIComponent(cookie.value)}`, `Path=${options.path ?? '/'}`]
+    const { name, options } = cookie
+    if (!token.test(name)) throw invalid(`"${name.slice(0, 40)}" is not a valid cookie name.`)
+    const path = options.path ?? '/'
+    if (!attributeValue.test(path)) {
+        throw invalid(`The path of the cookie "${name}" may contain only printable ASCII characters other than ";".`)
+    }
+    if (options.domain && !attributeValue.test(options.domain)) {
+        throw invalid(
+            `The domain of the cookie "${name}" may contain only printable ASCII characters other than ";". Write an internationalized domain in punycode (xn--…).`,
+        )
+    }
+    if (options.maxAge !== undefined && !Number.isSafeInteger(options.maxAge)) {
+        throw invalid(`The maxAge of the cookie "${name}" must be a whole number of seconds.`)
+    }
+    const sameSite = options.sameSite ?? 'lax'
+    if (!sameSiteValues.includes(sameSite)) throw invalid(`The sameSite of the cookie "${name}" must be lax, strict or none.`)
+    const isSecure = options.secure ?? secure
+    if (sameSite === 'none' && !isSecure) {
+        throw invalid(
+            `The cookie "${name}" is SameSite=None, which browsers accept only on secure cookies. Set secure: true (and serve the site over https), or use sameSite: 'lax'.`,
+        )
+    }
+    // Cookie name prefixes (RFC 6265bis), which browsers match without regard to case.
+    const prefix = /^__host-/i.test(name) ? '__Host-' : /^__secure-/i.test(name) ? '__Secure-' : null
+    if (prefix !== null && !isSecure) {
+        throw invalid(
+            `The cookie "${name}" has the ${prefix} prefix, which browsers accept only on secure cookies. Set secure: true (and serve the site over https), or rename it.`,
+        )
+    }
+    if (prefix === '__Host-' && options.domain) {
+        throw invalid(
+            `The cookie "${name}" has the __Host- prefix, which browsers accept only without a domain. Remove the domain, or rename it.`,
+        )
+    }
+    if (prefix === '__Host-' && path !== '/') {
+        throw invalid(
+            `The cookie "${name}" has the __Host- prefix, which browsers accept only with the path "/". Use path: '/', or rename it.`,
+        )
+    }
+    const parts = [`${name}=${encodeURIComponent(cookie.value)}`, `Path=${path}`]
     if (options.maxAge !== undefined) {
-        parts.push(`Max-Age=${Math.floor(options.maxAge)}`)
+        parts.push(`Max-Age=${options.maxAge}`)
         if (options.maxAge <= 0) parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT')
     }
     if (options.domain) parts.push(`Domain=${options.domain}`)
-    if (options.secure ?? secure) parts.push('Secure')
+    if (isSecure) parts.push('Secure')
     if (options.httpOnly ?? true) parts.push('HttpOnly')
-    const sameSite = options.sameSite ?? 'lax'
     parts.push(`SameSite=${sameSite[0]!.toUpperCase()}${sameSite.slice(1)}`)
     return parts.join('; ')
 }

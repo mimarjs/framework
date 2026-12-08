@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { describe, test } from 'node:test'
 import { back, type HttpRequest, json, redirect, text } from 'mimarjs/http'
+import { log } from 'mimarjs/log'
 import { errors, FileSessionStore, flash, MemorySessionStore, old, SessionTooLargeError, session } from 'mimarjs/session'
 import { createTestApp } from 'mimarjs/testing'
 import { testSessionDriver } from 'mimarjs/testing/conformance'
@@ -53,7 +54,7 @@ const application = setup
     })
     .create()
 
-const app = (env: Record<string, string> = {}) => createTestApp(application, { env: { LOG_CHANNEL: 'null', ...env } })
+const app = (env: Record<string, string | undefined> = {}) => createTestApp(application, { env: { LOG_CHANNEL: 'null', ...env } })
 
 describe('sessions over HTTP', () => {
     for (const driver of ['cookie', 'memory', 'file']) {
@@ -154,7 +155,7 @@ describe('sessions over HTTP', () => {
     })
 
     test('a cookie session larger than a cookie fails with the documented error', async () => {
-        const instance = await app()
+        const instance = await app({ SESSION_DRIVER: 'cookie' })
         ;(await instance.post('/big')).assertServerError()
         assert.match(
             new SessionTooLargeError(5321).message,
@@ -213,13 +214,17 @@ describe('encrypted cookies', () => {
 
 describe('session configuration', () => {
     test('defaults and startup problems', async () => {
+        // Tests keep sessions in memory unless they name a driver; an application's own default is database.
         const instance = await app({ APP_NAME: 'My Shop' })
-        assert.equal(instance.config.session.cookie, 'my-shop-session')
-        assert.equal(instance.config.session.driver, 'cookie')
-        assert.equal(instance.config.session.secure, false)
-        assert.equal(instance.config.session.connection, null)
-        assert.equal(instance.config.session.table, 'sessions')
+        assert.equal(instance.config.session.driver, 'memory')
         await instance.app.close()
+        const own = await app({ APP_NAME: 'My Shop', SESSION_DRIVER: undefined })
+        assert.equal(own.config.session.cookie, 'my-shop-session')
+        assert.equal(own.config.session.driver, 'database')
+        assert.equal(own.config.session.secure, false)
+        assert.equal(own.config.session.connection, null)
+        assert.equal(own.config.session.table, 'sessions')
+        await own.app.close()
         await assert.rejects(app({ SESSION_DRIVER: 'carrier-pigeon' }), (error: Error & { problems?: { message: string }[] }) => {
             assert.ok(
                 error.problems?.some(
@@ -257,5 +262,19 @@ describe('session configuration', () => {
             },
         )
         await assert.rejects(app({ SESSION_SAME_SITE: 'none' }), /SESSION_SAME_SITE is none, which browsers accept only on secure cookies/)
+    })
+
+    test('the database driver without its table says how to make it', async () => {
+        const instance = await app({ SESSION_DRIVER: 'database', DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' })
+        const logged = await instance.app.scope(async () => log.fake())
+        ;(await instance.post('/cart')).assertServerError()
+        const message =
+            'The database session driver keeps sessions in the table "sessions", which does not exist. Make it with a migration that calls await session.createTable() (session from mimarjs/session), then run npx mimar migrate; or keep sessions elsewhere: SESSION_DRIVER=file.'
+        logged.assertLogged('error', message)
+        const reported = logged.records.find((record) => record.message === message)
+        assert.equal((reported?.context.error as { code?: string } | undefined)?.code, 'E_NO_SESSION_TABLE')
+        await instance.app.scope(() => session.createTable())
+        ;(await instance.post('/cart')).assertOk().assertJson([1])
+        await instance.app.close()
     })
 })

@@ -183,6 +183,36 @@ describe('storage in an application', () => {
         })
     })
 
+    test('every XML type is sandboxed, and so is a list of types a browser would read as one', async () => {
+        await withApp(async (app) => {
+            const disk = app.app.scope(() => storage.fake('public'))
+            await app.app.scope(async () => {
+                await disk.put('media/feed', '<feed xmlns="http://www.w3.org/2005/Atom"/>', { contentType: 'application/atom+xml' })
+                await disk.put('media/rss', '<rss/>', { contentType: 'Application/RSS+XML; charset=utf-8' })
+                await disk.put('media/listed', '<script>alert(1)</script>', { contentType: 'text/plain, text/html' })
+                await disk.put('media/notes', 'plain', { contentType: 'text/plain' })
+            })
+            for (const name of ['feed', 'rss', 'listed']) {
+                ;(await app.get(`/api/media/${name}`)).assertOk().assertHeader('content-security-policy', 'sandbox')
+            }
+            assert.equal((await app.get('/api/media/notes')).headers.get('content-security-policy'), null)
+        })
+    })
+
+    test('deleteDirectory() refuses the root, so a folder name that comes out empty cannot empty the disk', async () => {
+        await withApp(async (app) =>
+            app.app.scope(async () => {
+                await storage.put('kept/a.txt', 'kept')
+                for (const path of ['', '.', './', './/.']) {
+                    await assert.rejects(storage.deleteDirectory(path), { code: 'E_STORAGE_PATH', message: /names the root of the disk/ })
+                }
+                assert.equal(await storage.text('kept/a.txt'), 'kept')
+                await storage.deleteDirectory('./kept/')
+                assert.ok(await storage.missing('kept/a.txt'))
+            }),
+        )
+    })
+
     test('a temporary URL of the private disk works until it expires, and only as signed', async () => {
         await withApp(async (app) => {
             await app.app.scope(() => storage.put('invoices/1.pdf', '%PDF invoice'))

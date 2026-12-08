@@ -106,6 +106,8 @@ async function serve(root: string, flags: readonly string[], args: readonly stri
             APP_URL: 'http://127.0.0.1',
             LOG_CHANNEL: 'daily',
             SERVER_HOST: '127.0.0.1',
+            // Sessions in the cookie: the application has no sessions table for the default driver.
+            SESSION_DRIVER: 'cookie',
             TMPDIR: join(root, 'tmp'),
         },
         stdio: ['ignore', 'pipe', 'pipe'],

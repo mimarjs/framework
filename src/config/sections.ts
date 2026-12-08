@@ -79,8 +79,9 @@ export interface MailConfig {
 
 export interface SessionConfig {
     /**
-     * `cookie` (the default: no storage needed), `database`, `file`, `memory`, or a driver registered with
-     * `app.session().extend()`.
+     * `database` (the default: the table `session.createTable()` makes), `file`, `redis`, `cookie`, `memory`, or a driver
+     * registered with `app.session().extend()`. With `cookie` the whole session is in the cookie, so signing out cannot
+     * end a copy of it.
      */
     driver: string
     /** How long an idle session lives. */
@@ -226,6 +227,8 @@ export interface ReverbAppConfig {
     maxMessageSize: number
     /** How many connections the application may hold open at once (REVERB_APP_MAX_CONNECTIONS); null for no limit. */
     maxConnections: number | null
+    /** How many channels one connection may subscribe to at once (REVERB_APP_MAX_SUBSCRIPTIONS). Default 100. */
+    maxSubscriptions?: number
     /**
      * Who may send client events, such as Echo's whispers, on private and presence channels
      * (REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM): `members`, the connections subscribed to the channel; `all`, any
@@ -592,7 +595,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             cost: env.enum('HASH_COST', ['low', 'standard', 'high'], 'standard'),
         },
         session: {
-            driver: env.string('SESSION_DRIVER', 'cookie'),
+            driver: env.string('SESSION_DRIVER', 'database'),
             lifetime: env.duration('SESSION_LIFETIME', '120 minutes'),
             expireOnClose: env.boolean('SESSION_EXPIRE_ON_CLOSE', false),
             cookie: env.string('SESSION_COOKIE', `${slug(name) || 'mimar'}-session`),
@@ -718,6 +721,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                           activityTimeout: env.duration('REVERB_APP_ACTIVITY_TIMEOUT', '30s'),
                           maxMessageSize: env.bytes('REVERB_APP_MAX_MESSAGE_SIZE', 10_000),
                           maxConnections: env.has('REVERB_APP_MAX_CONNECTIONS') ? env.number('REVERB_APP_MAX_CONNECTIONS', 0) : null,
+                          maxSubscriptions: env.number('REVERB_APP_MAX_SUBSCRIPTIONS', 100),
                           acceptClientEventsFrom: env.enum('REVERB_APP_ACCEPT_CLIENT_EVENTS_FROM', ['members', 'all', 'none'], 'members'),
                           rateLimiting: {
                               enabled: env.boolean('REVERB_APP_RATE_LIMITING_ENABLED', false),

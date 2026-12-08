@@ -28,7 +28,8 @@ const resolveWithDns: ResolveHost = (hostname) =>
         dnsLookup(hostname, { all: true, order: 'verbatim' }, (error, addresses) => (error ? reject(error) : resolve(addresses)))
     })
 
-// Every range that is not the public internet, from the IANA special-purpose registries (RFC 6890 and its updates).
+// Every range that is not the public internet, from the IANA special-purpose registries (RFC 6890 and its updates), and
+// the cloud platform addresses that sit in public space.
 const blockedV4: readonly [string, number, string][] = [
     ['0.0.0.0', 8, 'a "this network" address'],
     ['10.0.0.0', 8, 'a private address'],
@@ -45,9 +46,11 @@ const blockedV4: readonly [string, number, string][] = [
     ['203.0.113.0', 24, 'a documentation address'],
     ['224.0.0.0', 4, 'a multicast address'],
     ['240.0.0.0', 4, 'a reserved address'],
+    ['168.63.129.16', 32, 'an Azure platform address, which serves virtual machines their configuration'],
 ]
 const blockedV6: readonly [string, number, string][] = [
     ['::', 96, 'an unspecified, loopback or IPv4-compatible address'],
+    ['::ffff:0:0:0', 96, 'an IPv4-translated address'],
     ['64:ff9b:1::', 48, 'a local-use NAT64 address'],
     ['100::', 64, 'a discard address'],
     ['2001::', 32, 'a Teredo address'],
@@ -55,26 +58,34 @@ const blockedV6: readonly [string, number, string][] = [
     ['2001:10::', 28, 'an ORCHID address'],
     ['2001:20::', 28, 'an ORCHID address'],
     ['2001:db8::', 32, 'a documentation address'],
+    ['3fff::', 20, 'a documentation address'],
+    ['5f00::', 16, 'a segment routing address'],
     ['fc00::', 7, 'a unique local (private) address, where cloud metadata services listen'],
     ['fe80::', 10, 'a link-local address'],
     ['fec0::', 10, 'a site-local address'],
     ['ff00::', 8, 'a multicast address'],
 ]
 
-/** The eight 16-bit groups of an IPv6 address. */
-function ipv6Groups(address: string): number[] {
+/** The eight 16-bit groups of an IPv6 address written without a zone; null for anything else, which is refused. */
+function ipv6Groups(address: string): number[] | null {
     let text = address
     // An embedded dotted IPv4 tail (`::ffff:1.2.3.4`) becomes two groups.
-    const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text)
+    const dotted = /:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text)
     if (dotted) {
         const [a, b, c, d] = dotted.slice(1).map(Number) as [number, number, number, number]
-        text = `${text.slice(0, dotted.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
+        if (a > 255 || b > 255 || c > 255 || d > 255) return null
+        text = `${text.slice(0, dotted.index + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`
     }
-    const [head = '', tail] = text.split('::') as [string, string | undefined]
+    const halves = text.split('::')
+    if (halves.length > 2) return null
+    const [head = '', tail] = halves as [string, string | undefined]
     const left = head === '' ? [] : head.split(':')
     const right = tail === undefined || tail === '' ? [] : tail.split(':')
     const missing = tail === undefined ? 0 : 8 - left.length - right.length
-    return [...left, ...Array.from({ length: missing }, () => '0'), ...right].map((group) => Number.parseInt(group, 16))
+    const groups = [...left, ...Array.from({ length: missing }, () => '0'), ...right]
+    // Number.parseInt would read `1%eth0` or `12x` as a number, so every group must be 1 to 4 hex digits.
+    if (groups.length !== 8 || !groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return null
+    return groups.map((group) => Number.parseInt(group, 16))
 }
 
 /** The IPv4 address an IPv6 address carries in groups `from` and `from + 1`. */
@@ -111,7 +122,10 @@ export function publicAddressesOnly(): AddressPolicy {
             const family = isIP(address)
             if (family === 4) return refuseV4(address)
             if (family !== 6) return 'not an IP address'
-            const groups = ipv6Groups(address.toLowerCase())
+            // A zone (`fe80::1%eth0`) only says which interface reaches the address, so the address alone decides.
+            const bare = address.split('%')[0]!.toLowerCase()
+            const groups = ipv6Groups(bare)
+            if (groups === null) return 'not an IP address'
             // IPv4-mapped (::ffff:0:0/96), NAT64 (64:ff9b::/96) and 6to4 (2002::/16) addresses reach an IPv4 address,
             // which decides.
             if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) return refuseV4(embeddedV4(groups, 6))
@@ -119,7 +133,7 @@ export function publicAddressesOnly(): AddressPolicy {
                 return refuseV4(embeddedV4(groups, 6))
             }
             if (groups[0] === 0x2002) return refuseV4(embeddedV4(groups, 1))
-            return v6.check(address, 'ipv6') ? reasonFor(address, 'ipv6') : null
+            return v6.check(bare, 'ipv6') ? reasonFor(bare, 'ipv6') : null
         },
     })
 }
@@ -292,7 +306,9 @@ export function safeTransport(options: SafeTransportOptions): Transport {
                 if (response.body === null) message.resume()
                 return response
             }
-            message.resume()
+            // A redirect's body is never read: destroying the response closes its connection (none is reused), so a body
+            // that never ends is neither downloaded nor left open past the request's timeout and size limit.
+            message.destroy()
             if (redirects >= maxRedirects)
                 throw new ConnectionError(`The request to ${url.host} was redirected more than ${maxRedirects} times.`)
             const next = URL.parse(location, url)

@@ -77,10 +77,12 @@ async function sendResetLink(email: string, page: Handler<{ token: string }>): P
     const user = await findUser(guard, email)
     if (user === null) return
     const address = user.email as string
-    if (!(await auth.resetTokens.store(address, token, milliseconds(auth.config.resetExpires)))) return
     const data = { url, token, email: address, name: nameOf(user), minutes: minutesOf(auth.config.resetExpires) }
-    // After the response: how long the mail takes must not tell whether an account has the address.
-    defer(() => auth.mail('reset', user, data))
+    // Before the response a known address and an unknown one take the same work, one lookup. The token is kept and the
+    // mail sent after it, so neither the cache's round trips nor the mail tell which addresses have an account.
+    defer(async () => {
+        if (await auth.resetTokens.store(address, token, milliseconds(auth.config.resetExpires))) await auth.mail('reset', user, data)
+    })
 }
 
 /**

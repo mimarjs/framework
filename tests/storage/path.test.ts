@@ -16,6 +16,8 @@ const hostile: readonly (readonly [path: string, reason: RegExp])[] = [
     ['/', /starts with \//],
     ['C:/Windows/win.ini', /drive letter/],
     ['c:secret', /drive letter/],
+    ['./c:secret', /drive letter/],
+    ['.//C:/Windows', /drive letter/],
     ['..\\..\\boot.ini', /backslash/],
     ['a\\b.txt', /backslash/],
     ['avatars\\..\\..\\x', /backslash/],

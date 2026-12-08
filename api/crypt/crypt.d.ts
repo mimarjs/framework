@@ -33,7 +33,10 @@ export declare class Encrypter {
     decrypt<T = JsonValue>(payload: string): T;
     /** An HMAC-SHA256 signature of `text`, base64url, with the current key. */
     sign(text: string): string;
-    /** Whether `signature` was made for `text` by the current or a previous key. Constant-time. */
+    /**
+     * Whether `signature` was made for `text` by the current or a previous key, spelled exactly as sign() writes it.
+     * Constant-time.
+     */
     verify(text: string, signature: string): boolean;
 }
 /** Encryption and signing with the current application's key. */

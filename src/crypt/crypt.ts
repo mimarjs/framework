@@ -58,6 +58,16 @@ function derive(master: Key, label: string): Key {
 const base64url = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url')
 
 /**
+ * The bytes of `text`, or null when `text` is not exactly what base64url() writes. Node's decoder skips characters
+ * outside the alphabet, accepts padding and the standard alphabet, and ignores unused trailing bits; requiring the one
+ * spelling keeps each payload and signature a single string, so code may compare or store them as they are.
+ */
+function decodeExactly(text: string): Buffer | null {
+    const bytes = Buffer.from(text, 'base64url')
+    return bytes.toString('base64url') === text ? bytes : null
+}
+
+/**
  * Encrypts, decrypts, signs and verifies with one purpose's sub-keys. `forPurpose('cookies')` gives an encrypter whose
  * values cannot be read by any other purpose.
  */
@@ -125,16 +135,20 @@ export class Encrypter {
         if (parsed === null || typeof parsed !== 'object' || parsed.v !== 1) throw new DecryptError()
         const { k, n, c, t } = parsed
         if (typeof k !== 'string' || typeof n !== 'string' || typeof c !== 'string' || typeof t !== 'string') throw new DecryptError()
+        // A payload is accepted only as encryptString() writes it: these five fields in this order, nothing else, and
+        // each value spelled exactly. Otherwise many strings would decrypt to the same value.
+        if (base64url(Buffer.from(JSON.stringify({ v: 1, k, n, c, t }))) !== payload) throw new DecryptError()
         const key = this.#encryption.find((candidate) => candidate.id === k)
         if (key === undefined) throw new DecryptError()
-        const nonce = Buffer.from(n, 'base64url')
-        const tag = Buffer.from(t, 'base64url')
-        if (nonce.length !== 12 || tag.length !== 16) throw new DecryptError()
+        const nonce = decodeExactly(n)
+        const ciphertext = decodeExactly(c)
+        const tag = decodeExactly(t)
+        if (nonce === null || ciphertext === null || tag === null || nonce.length !== 12 || tag.length !== 16) throw new DecryptError()
         try {
             const decipher = createDecipheriv('aes-256-gcm', key.bytes, nonce)
             decipher.setAAD(Buffer.from(`v1:${key.id}`))
             decipher.setAuthTag(tag)
-            return Buffer.concat([decipher.update(Buffer.from(c, 'base64url')), decipher.final()]).toString('utf8')
+            return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8')
         } catch {
             throw new DecryptError()
         }
@@ -158,13 +172,16 @@ export class Encrypter {
         return createHmac('sha256', this.#signing[0]!.bytes).update(text).digest('base64url')
     }
 
-    /** Whether `signature` was made for `text` by the current or a previous key. Constant-time. */
+    /**
+     * Whether `signature` was made for `text` by the current or a previous key, spelled exactly as sign() writes it.
+     * Constant-time.
+     */
     verify(text: string, signature: string): boolean {
-        const given = Buffer.from(signature, 'base64url')
+        const given = decodeExactly(signature)
         let valid = false
         for (const key of this.#signing) {
             const expected = createHmac('sha256', key.bytes).update(text).digest()
-            if (given.length === expected.length && timingSafeEqual(given, expected)) valid = true
+            if (given !== null && given.length === expected.length && timingSafeEqual(given, expected)) valid = true
         }
         return valid
     }

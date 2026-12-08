@@ -120,39 +120,76 @@ async function login(user: object, options: { remember?: boolean } = {}): Promis
     }
 }
 
-async function attempt(credentials: Credentials, options: { remember?: boolean } = {}): Promise<AuthUser> {
-    const app = currentApplication('auth.attempt()')
+/**
+ * The user's stored password hash, or null when the hasher cannot read it (empty, a placeholder, another algorithm's
+ * hash): such an account has no usable password. That is reported, once per user.
+ */
+function readableHash(auth: AuthManager, guard: SessionGuard, hasher: Hasher, user: UserRow): PasswordHash | null {
+    const stored = user.password
+    let cause: unknown
+    if (typeof stored === 'string') {
+        try {
+            // needsRehash() reads the stored string as check() does, without the cost of a check.
+            hasher.needsRehash(stored)
+            return stored as PasswordHash
+        } catch (error) {
+            if (!(error instanceof MimarError) || error.code !== 'E_INVALID_HASH') throw error
+            cause = error
+        }
+    }
+    auth.reportUnreadableHash(guard, keyOf(guard, user), cause)
+    return null
+}
+
+/**
+ * The user the credentials name, when the password is theirs; else null. One hash check whether or not a user matched,
+ * and whether or not their stored hash is readable, so the time taken does not tell which addresses have an account. A
+ * hash made at an older cost is made again.
+ */
+async function verifyCredentials(helper: string, credentials: Credentials): Promise<UserRow | null> {
+    const app = currentApplication(helper)
     const auth = app.resolve(AuthManager)
-    const guard = auth.requireGuard('auth.attempt()')
+    const guard = auth.requireGuard(helper)
+    const call = helper.slice(0, -2)
     const { password, ...conditions } = credentials
     if (!(password instanceof Password)) {
         throw new MimarError(
             'E_NOT_A_PASSWORD',
-            'auth.attempt() takes the password as a Password, which v.password() gives: auth.attempt({ email, password }).',
+            `${helper} takes the password as a Password, which v.password() gives: ${call}({ email, password }).`,
         )
     }
     if (typeof conditions[guard.username] !== 'string') {
         throw new MimarError(
             'E_INVALID_CREDENTIALS',
-            `auth.attempt() needs the ${guard.username} as a string: auth.attempt({ ${guard.username}, password }).`,
+            `${helper} needs the ${guard.username} as a string: ${call}({ ${guard.username}, password }).`,
         )
     }
     let query = (guard.model as unknown as UserModel).query()
     for (const [column, value] of Object.entries(conditions)) {
-        if (value === undefined) throw new MimarError('E_INVALID_CREDENTIALS', `auth.attempt() was given undefined for "${column}".`)
+        if (value === undefined) throw new MimarError('E_INVALID_CREDENTIALS', `${helper} was given undefined for "${column}".`)
         query = query.where(column, value)
     }
     const user = await query.first()
     const hasher = app.resolve(Hasher)
-    // One hash check whether or not a user matched, so the time taken does not tell which addresses have an account.
-    const stored = user === null ? await auth.dummyHash(hasher) : (user.password as PasswordHash)
-    const valid = await hasher.check(password, stored)
-    if (user === null || !valid) {
-        throw ValidationError.withMessages({ [guard.username]: 'These credentials do not match our records.' })
-    }
+    const stored = user === null ? null : readableHash(auth, guard, hasher, user)
+    const valid = await hasher.check(password, stored ?? (await auth.dummyHash(hasher)))
+    if (user === null || stored === null || !valid) return null
     if (hasher.needsRehash(stored)) await user.update({ password })
+    return user
+}
+
+async function attempt(credentials: Credentials, options: { remember?: boolean } = {}): Promise<AuthUser> {
+    const user = await verifyCredentials('auth.attempt()', credentials)
+    if (user === null) {
+        const { username } = manager('auth.attempt()').requireGuard('auth.attempt()')
+        throw ValidationError.withMessages({ [username]: 'These credentials do not match our records.' })
+    }
     await login(user, options)
     return user as unknown as AuthUser
+}
+
+async function validate(credentials: Credentials): Promise<AuthUser | null> {
+    return (await verifyCredentials('auth.validate()', credentials)) as AuthUser | null
 }
 
 async function logout(): Promise<void> {
@@ -183,13 +220,25 @@ async function keepThisDevice(guard: SessionGuard, user: UserRow, token: string 
     if (state.remembered && token !== null) state.cookie = { kind: 'set', value: rememberValue(guard, user, token) }
 }
 
+/**
+ * Forgets the user's password reset link before their password changes: a link mailed earlier, which someone who read
+ * the mailbox may hold, must not work after the user changed the password themselves.
+ */
+async function forgetResetToken(auth: AuthManager, guard: SessionGuard, user: UserRow): Promise<void> {
+    if (guard.hasEmail && typeof user.email === 'string') await auth.resetTokens.use(user.email)
+}
+
 async function logoutOtherDevices(password: Password): Promise<void> {
     const app = currentApplication('auth.logoutOtherDevices()')
-    const guard = app.resolve(AuthManager).requireGuard('auth.logoutOtherDevices()')
+    const auth = app.resolve(AuthManager)
+    const guard = auth.requireGuard('auth.logoutOtherDevices()')
     const user = requireUser(guard, userOrFail(), 'auth.logoutOtherDevices()')
-    if (!(password instanceof Password) || !(await app.resolve(Hasher).check(password, user.password as PasswordHash))) {
+    const hasher = app.resolve(Hasher)
+    const stored = password instanceof Password ? readableHash(auth, guard, hasher, user) : null
+    if (stored === null || !(await hasher.check(password, stored))) {
         throw ValidationError.withMessages({ password: 'The password is incorrect.' })
     }
+    await forgetResetToken(auth, guard, user)
     // Hashing the same password again gives a new hash, so every other session's digest stops matching.
     await user.update({ password })
     const token = guard.rememberColumn === null ? null : await rotateRememberToken(guard, user)
@@ -197,11 +246,13 @@ async function logoutOtherDevices(password: Password): Promise<void> {
 }
 
 export async function updatePassword(user: object, password: Password): Promise<void> {
-    const guard = manager('auth.updatePassword()').requireGuard('auth.updatePassword()')
+    const auth = manager('auth.updatePassword()')
+    const guard = auth.requireGuard('auth.updatePassword()')
     const row = requireUser(guard, user, 'auth.updatePassword()')
     if (!(password instanceof Password)) {
         throw new MimarError('E_NOT_A_PASSWORD', 'auth.updatePassword() takes a Password, which v.password() gives.')
     }
+    await forgetResetToken(auth, guard, row)
     await row.update({ password })
     const token = guard.rememberColumn === null ? null : await rotateRememberToken(guard, row)
     await keepThisDevice(guard, row, token)
@@ -220,7 +271,8 @@ export function userOrFail(): AuthUser {
 /** Where the guest was going when they were sent to sign in, else `fallback`'s route. */
 function redirectIntended<H extends Handler<any>>(fallback: H, ...args: RouteArgs<H>): HttpResponse<null> {
     const intended = sessionSlot.get()?.pull<string>(intendedKey)
-    if (typeof intended === 'string' && intended.startsWith('/') && !intended.startsWith('//')) return redirect(intended)
+    // A path on this site: one slash, not two, and not a slash and a backslash, which browsers read as two.
+    if (typeof intended === 'string' && /^\/(?![/\\])/.test(intended)) return redirect(intended)
     return redirect(route(fallback, ...args))
 }
 
@@ -247,6 +299,11 @@ export const auth = Object.freeze({
      * otherwise, with the same message for an unknown user and a wrong password.
      */
     attempt,
+    /**
+     * The user the credentials name when the password matches, else null, without signing anyone in: Laravel's
+     * Auth::validate(), returning the user. For routes without a session, such as one that issues API tokens.
+     */
+    validate,
     /** Signs `user` in: a new session id, and with `remember` a "remember me" cookie. */
     login,
     /** Signs out: the session is emptied and gets a new id and CSRF token; the "remember me" cookie ends. */

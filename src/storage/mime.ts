@@ -63,5 +63,7 @@ export function mimeTypeOf(path: string): string {
     const name = path.slice(path.lastIndexOf('/') + 1)
     const dot = name.lastIndexOf('.')
     if (dot <= 0) return 'application/octet-stream'
-    return types[name.slice(dot + 1).toLowerCase()] ?? 'application/octet-stream'
+    const extension = name.slice(dot + 1).toLowerCase()
+    // Own keys only: `a.constructor` is not a type.
+    return Object.hasOwn(types, extension) ? types[extension]! : 'application/octet-stream'
 }

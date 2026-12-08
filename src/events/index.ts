@@ -11,6 +11,7 @@ export {
     type EventOptions,
     InvalidChannelError,
     isChannel,
+    isChannelName,
     maxChannelName,
     presenceChannel,
     privateChannel,

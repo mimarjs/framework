@@ -25,6 +25,9 @@ export function buildForm(
 ): Record<string, unknown> {
     const root: Record<string, unknown> = Object.create(null)
     let count = 0
+    // Every item of every list, the holes an index leaves included: `a[9999]=1` is a list of 10,000 items to whatever
+    // walks it next (a rule, a loop, a log line), so the items, like the fields, stay within `maxFields`.
+    let items = 0
     for (const [name, value] of entries) {
         if (++count > options.maxFields) throw new HttpError(413, `The form has more than ${options.maxFields} fields.`)
         const keys = keysOf(name) ?? [name]
@@ -40,6 +43,10 @@ export function buildForm(
                 const position = key === '' ? current.length : Number(key)
                 if (!Number.isInteger(position) || position < 0 || position > 10_000)
                     throw new HttpError(400, `The form field "${name.slice(0, 50)}" has an invalid index.`)
+                if (position >= current.length) {
+                    items += position + 1 - current.length
+                    if (items > options.maxFields) throw new HttpError(413, `The form's lists have more than ${options.maxFields} items.`)
+                }
                 if (last) current[position] = value
                 else {
                     current[position] ??= listNext ? [] : Object.create(null)

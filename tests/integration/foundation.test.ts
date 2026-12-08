@@ -17,7 +17,8 @@ import { services } from '../fixtures/app/config/services.ts'
 
 const basePath = join(import.meta.dirname, '..', 'fixtures', 'app')
 const key = generateKey()
-const env = { APP_KEY: key, LOG_CHANNEL: 'null' }
+// Sessions in the cookie: the fixture has no sessions table for the default driver.
+const env = { APP_KEY: key, LOG_CHANNEL: 'null', SESSION_DRIVER: 'cookie' }
 
 class Stripe {
     readonly key: string

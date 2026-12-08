@@ -7,6 +7,7 @@ import { MimarError } from '../errors/index.ts'
 import { type Hasher, Password, type PasswordHash } from '../hash/index.ts'
 import type { Handler } from '../http/index.ts'
 import { describeModel, displayName, isModel, type RuntimeModel } from '../model/index.ts'
+import { report } from '../scope/index.ts'
 import type { Clock } from '../support/index.ts'
 import { ResetTokens } from './tokens.ts'
 
@@ -94,6 +95,8 @@ export class AuthManager {
     readonly resetTokens: ResetTokens
     /** A hash of a random password per hasher, checked when no user matches, at the cost real hashes take. */
     readonly #dummy = new WeakMap<Hasher, Promise<PasswordHash>>()
+    /** The users whose stored password was reported as unreadable: one entry per such account, which the table bounds. */
+    readonly #unreadable = new Set<string>()
 
     constructor(options: AuthManagerOptions) {
         this.guard = options.guard
@@ -140,6 +143,23 @@ export class AuthManager {
             this.#dummy.set(hasher, hash)
         }
         return hash
+    }
+
+    /**
+     * Reports, once per user, a stored password the hasher cannot read (empty, a placeholder, another algorithm's hash):
+     * nobody can sign in to that account with a password until it gets a new one.
+     */
+    reportUnreadableHash(guard: SessionGuard, id: string | number, cause: unknown): void {
+        const key = `${typeof id}:${id}`
+        if (this.#unreadable.has(key)) return
+        this.#unreadable.add(key)
+        report(
+            new MimarError(
+                'E_INVALID_HASH',
+                `${guard.model.name} ${id} cannot sign in with a password: its stored password is not an Argon2 hash (it is empty, a placeholder, or another algorithm's, such as an imported bcrypt hash). Signing in fails as for a wrong password. Give the account a new password: a password reset link, or auth.updatePassword().`,
+                { cause, context: { user: id } },
+            ),
+        )
     }
 }
 
