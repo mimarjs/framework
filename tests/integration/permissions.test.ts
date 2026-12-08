@@ -151,8 +151,9 @@ describe('the permission-model profile', { skip: process.platform === 'win32' },
         const upload = await fetch(`${base}/api/upload`, { method: 'POST', body: form })
         assert.equal(upload.status, 200)
         assert.deepEqual(await upload.json(), { size: 5 })
-        // removed once the response is sent, which needs read access as well as write
-        await until(() => readdirSync(uploads(root)).length === 0, 'the upload to be removed')
+        // removed once the response is sent, which needs read access as well as write; `.swept` records the last
+        // sweep of folders left behind, which needs the same access
+        await until(() => readdirSync(uploads(root)).join() === '.swept', 'the upload to be removed')
 
         const outside = await fetch(`${base}/api/outside`, { method: 'POST' })
         assert.equal(outside.status, 500)
