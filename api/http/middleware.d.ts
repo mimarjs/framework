@@ -67,7 +67,10 @@ export interface CorsOptions {
     credentials?: boolean;
     maxAge?: number;
 }
-/** Cross-origin resource sharing, including preflight requests. */
+/**
+ * Cross-origin resource sharing, including preflight requests. With a list of origins, every answer on the CORS paths
+ * says `Vary: Origin`, refusals and requests without an Origin included: the answer depends on that header.
+ */
 export declare const cors: MiddlewareFactory<[options?: CorsOptions | undefined]>;
 /** Answers 403 unless the URL carries a valid signature (from `signedRoute` or `temporarySignedRoute`). */
 export declare const validateSignature: MiddlewareFactory<[]>;

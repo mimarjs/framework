@@ -677,6 +677,45 @@ describe('the request in the kernel', () => {
         }
     })
 
+    test('cors() refuses credentials for any origin: they need a list', () => {
+        for (const options of [{ credentials: true }, { origins: ['https://good.test', '*'], credentials: true }]) {
+            assert.throws(() => cors(options), { code: 'E_CORS_CREDENTIALS_FOR_ANY_ORIGIN' })
+        }
+        assert.throws(() => cors({ credentials: true }), {
+            message:
+                "cors(): credentials: true needs the list of origins that may read responses made with the visitor's cookies; with `*`, any site could. Name them: cors({ origins: ['https://app.example.com'], credentials: true }).",
+        })
+        cors({ origins: ['https://good.test'], credentials: true })
+        cors({ credentials: false })
+    })
+
+    test('cors() with a list sends Vary: Origin on every answer, added to the Vary the response has', async () => {
+        const { call } = kernel(
+            (route) => {
+                route.get('/api/posts', () => json([]).header('vary', 'Accept-Language'))
+                route.get('/api/plain', () => json([]))
+            },
+            { middleware: { global: [cors({ origins: ['https://good.test'] })], web: [], api: [] } },
+        )
+        // Allowed, refused, and without an Origin: each answer depends on the Origin header, so a cache must keep them apart.
+        for (const headers of [{ origin: 'https://good.test' }, { origin: 'https://evil.test' }, {} as Record<string, string>]) {
+            assert.equal((await call('/api/posts', { headers })).headers.get('vary'), 'Accept-Language, Origin', JSON.stringify(headers))
+            assert.equal((await call('/api/plain', { headers })).headers.get('vary'), 'Origin', JSON.stringify(headers))
+        }
+        const refused = await call('/api/posts', {
+            method: 'OPTIONS',
+            headers: { origin: 'https://evil.test', 'access-control-request-method': 'DELETE' },
+        })
+        assert.equal(refused.headers.get('vary'), 'Origin')
+        // `*` answers every origin alike: nothing varies.
+        const open = kernel((route) => route.get('/api/posts', () => json([]).header('vary', 'Accept-Language')), {
+            middleware: { global: [cors()], web: [], api: [] },
+        })
+        const any = await open.call('/api/posts', { headers: { origin: 'https://other.test' } })
+        assert.equal(any.headers.get('access-control-allow-origin'), '*')
+        assert.equal(any.headers.get('vary'), 'Accept-Language')
+    })
+
     test('redirects stay on the site unless asked; streams and events are written as they come', async () => {
         const { call } = kernel((route) => {
             route.get('/out', () => redirect('https://evil.example/'))

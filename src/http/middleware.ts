@@ -205,33 +205,51 @@ export interface CorsOptions {
     maxAge?: number
 }
 
-/** Cross-origin resource sharing, including preflight requests. */
-export const cors = defineMiddleware(
-    (options: CorsOptions = {}): Middleware =>
-        async (request, next) => {
-            const paths = options.paths ?? ['/api/*', '/api']
-            const origin = request.header('origin')
-            if (origin === null || !matches(paths, request.path)) return next(request)
-            const origins = options.origins ?? ['*']
-            const allowedOrigin =
-                origins.includes('*') && !options.credentials ? '*' : origins.includes(origin) || origins.includes('*') ? origin : null
-            if (allowedOrigin === null) return next(request)
-            const headers: Record<string, string> = { 'access-control-allow-origin': allowedOrigin }
+/** A copy of `response` whose Vary names `name` too, after the names it already had. */
+function varyOn(response: HttpResponse, name: string): HttpResponse {
+    const names = (response.headers.vary ?? '')
+        .split(',')
+        .map((one) => one.trim())
+        .filter(Boolean)
+    if (names.some((one) => one === '*' || one.toLowerCase() === name.toLowerCase())) return response
+    return withFrameworkHeaders(response, { vary: [...names, name].join(', ') })
+}
+
+/**
+ * Cross-origin resource sharing, including preflight requests. With a list of origins, every answer on the CORS paths
+ * says `Vary: Origin`, refusals and requests without an Origin included: the answer depends on that header.
+ */
+export const cors = defineMiddleware((options: CorsOptions = {}): Middleware => {
+    const paths = options.paths ?? ['/api/*', '/api']
+    const origins = options.origins ?? ['*']
+    const anyOrigin = origins.includes('*')
+    if (options.credentials && anyOrigin) {
+        throw new MimarError(
+            'E_CORS_CREDENTIALS_FOR_ANY_ORIGIN',
+            "cors(): credentials: true needs the list of origins that may read responses made with the visitor's cookies; with `*`, any site could. Name them: cors({ origins: ['https://app.example.com'], credentials: true }).",
+        )
+    }
+    return async (request, next) => {
+        if (!matches(paths, request.path)) return next(request)
+        const origin = request.header('origin')
+        const allowedOrigin = anyOrigin ? '*' : origin !== null && origins.includes(origin) ? origin : null
+        if (allowedOrigin === null) return varyOn(await next(request), 'Origin')
+        if (origin === null) return next(request)
+        const headers: Record<string, string> = { 'access-control-allow-origin': allowedOrigin }
+        if (options.credentials) headers['access-control-allow-credentials'] = 'true'
+        if (request.method === 'OPTIONS' && request.header('access-control-request-method') !== null) {
+            headers['access-control-allow-methods'] = (options.methods ?? ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ')
+            const requested = request.header('access-control-request-headers') ?? '*'
+            headers['access-control-allow-headers'] = (options.headers ?? [requested]).join(', ')
+            headers['access-control-max-age'] = String(options.maxAge ?? 600)
             if (allowedOrigin !== '*') headers.vary = 'Origin'
-            if (options.credentials) headers['access-control-allow-credentials'] = 'true'
-            if (request.method === 'OPTIONS' && request.header('access-control-request-method') !== null) {
-                headers['access-control-allow-methods'] = (options.methods ?? ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ')
-                headers['access-control-allow-headers'] = (
-                    options.headers ?? [request.header('access-control-request-headers') ?? '*']
-                ).join(', ')
-                headers['access-control-max-age'] = String(options.maxAge ?? 600)
-                return new HttpResponse(204, { kind: 'empty' }, headers)
-            }
-            if (options.exposedHeaders?.length) headers['access-control-expose-headers'] = options.exposedHeaders.join(', ')
-            return (await next(request)).withHeaders(headers)
-        },
-    'cors',
-)
+            return new HttpResponse(204, { kind: 'empty' }, headers)
+        }
+        if (options.exposedHeaders?.length) headers['access-control-expose-headers'] = options.exposedHeaders.join(', ')
+        const response = (await next(request)).withHeaders(headers)
+        return allowedOrigin === '*' ? response : varyOn(response, 'Origin')
+    }
+}, 'cors')
 
 /** Answers 403 unless the URL carries a valid signature (from `signedRoute` or `temporarySignedRoute`). */
 export const validateSignature = defineMiddleware(
