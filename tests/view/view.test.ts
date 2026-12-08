@@ -423,7 +423,7 @@ describe('html: SVG and MathML', () => {
                 'A value cannot follow <svg> inside <select>: browsers differ on whether it starts SVG content there, and read the rest of the template in different ways. Put the <svg> outside the <select>.',
         })
         assert.throws(() => html`<SELECT name="a"><option>x<math><mi>${'y'}</mi></math>`, refused)
-        assert.throws(() => html`<select>${html.raw('<svg>')}<a href="${js}">x</a>`, {
+        assert.throws(() => html`<select>${html`<svg>${'x'}</svg>`}</select>`, {
             ...refused,
             message:
                 'Markup with <svg> cannot go inside <select>: browsers differ on whether it starts SVG content there. Put the <svg> outside the <select>.',
@@ -446,7 +446,18 @@ describe('html: SVG and MathML', () => {
             message:
                 'Markup with <title> holding other tags cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads it as SVG or MathML. Write it in the same template as the <svg>.',
         })
-        assert.throws(() => html`<svg>${html`<![CDATA[ > ]]>`}</svg>`, refused)
+        // a value in a <script> was written as JavaScript; inside SVG, a browser reads character references in it
+        assert.throws(() => html`<svg>${html`<script>x(${1})</script>`}</svg>`, {
+            ...refused,
+            message:
+                'Markup with a <script> holding code cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads character references in it there. Put the script outside the <svg>.',
+        })
+        assert.equal(html`<svg>${html`<script href="${'/a.js'}"></script>`}</svg>`.toString(), '<svg><script href="/a.js"></script></svg>')
+        assert.throws(() => html`<svg>${html`<![CDATA[ > ]]>${'x'}`}</svg>`, {
+            ...refused,
+            message:
+                'Markup with <![CDATA[ … > … ]]> cannot go inside <svg> or <math>: it was checked as HTML, where it ends at the first >, and a browser reads it as SVG or MathML, where it ends at ]]>. Write it in the same template as the <svg>.',
+        })
         // markup that ends the SVG content: what follows is read as HTML
         assert.equal(
             html`<svg>${html`<p>x</p>`}<textarea>${'</textarea>'}</textarea></svg>`.toString(),
@@ -482,6 +493,66 @@ describe('html: SVG and MathML', () => {
         assert.throws(() => html`${html.raw('<!-- ')}<a title="--><img src=x onerror='${'alert(1)'}'>">`, refused)
         // markup made by html from a template that ends outside any tag is not read again
         assert.equal(html`<p>${html`<b title="${'"'}">x</b>`}${'y'}</p>`.toString(), '<p><b title="&quot;">x</b>y</p>')
+        // a template with no values, or a list holding markup from html.raw(), is read where it lands
+        assert.throws(() => html`${html`<!-- `}<a title="--><img src=x onerror='${'alert(1)'}'>">`, refused)
+        assert.throws(() => html`${[html`<b>${1}</b>`, html.raw('<!-- ')]}<a title="--><img src=x onerror='${'alert(1)'}'>">`, refused)
+    })
+
+    test('markup from html.raw() holds no value: it is read to know where it leaves the template, and not refused', () => {
+        const svg =
+            '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n' +
+            '<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style type="text/css"><![CDATA[ .st0{fill:#fff;} g > path { stroke: none } ]]></style>' +
+            '<script><![CDATA[ if (a > b) c() ]]></script><g><path class="st0" d="M0 0"/></g></svg>'
+        assert.equal(
+            html`<p class="${'a'}">${html.raw(svg)}<a href="${js}">${'<b>'}</a></p>`.toString(),
+            `<p class="a">${svg}<a href="${unsafe}">&lt;b&gt;</a></p>`,
+        )
+        assert.equal(
+            html`<textarea>${html.raw('</textarea><b>')}</b><a href="${js}">x</a>`.toString(),
+            `<textarea></textarea><b></b><a href="${unsafe}">x</a>`,
+        )
+        // where it leaves the reader decides how later values are read
+        assert.throws(() => html`${html.raw('<svg><style>')}${'x'}</style></svg>`, refused)
+        assert.throws(() => html`<textarea>${html.raw('</textarea>')}<img src=x onerror="${'alert(1)'}">`, refused)
+        assert.throws(() => html`<select>${html.raw('<svg>')}</svg></select><a href="${js}">x</a>`, {
+            ...refused,
+            message: /^A value cannot follow <svg> inside <select>/,
+        })
+    })
+
+    test('markup made by html is read again only where it lands in another state than the one it was made in', () => {
+        // made where it lands: not read again, nor refused
+        assert.equal(
+            html`<p>${html`<svg><style><![CDATA[ a > b {} ]]></style><text>${'x'}</text></svg>`}${'y'}</p>`.toString(),
+            '<p><svg><style><![CDATA[ a > b {} ]]></style><text>x</text></svg>y</p>',
+        )
+        // markup that leaves SVG content open, or a doubt, is read: what follows is read from there
+        assert.equal(
+            html`${html`<svg><text>${'a'}</text>`}<textarea><a title="</textarea><img src=x onerror='${'y'}'>"></a></textarea></svg>`.toString(),
+            `<svg><text>a</text><textarea><a title="</textarea><img src=x onerror='y'>"></a></textarea></svg>`,
+        )
+        assert.throws(() => html`${html`<svg><text>${'a'}</text></g></svg>`}<a href="${js}">x</a>`, refused)
+        // read where it was made, it is read as it was checked: nothing is refused
+        assert.equal(html`${html`<svg><textarea><a>${'x'}</a></textarea>`}</svg>`.toString(), '<svg><textarea><a>x</a></textarea></svg>')
+        // inside <select> or <noscript>, it is read
+        assert.equal(html`<select>${html`<option>${'a'}</option>`}</select>`.toString(), '<select><option>a</option></select>')
+        assert.throws(() => html`<noscript>${html`<a title="</noscript>">${'x'}</a>`}</noscript><a href="${js}">`, refused)
+        // inside an element whose content is not markup, markup made by html that ends it was checked as markup of its own
+        for (const element of ['textarea', 'title', 'xmp', 'iframe']) {
+            const end = html(Object.assign([`</${element}>`, ''], { raw: [`</${element}>`, ''] }) as never, '')
+            assert.throws(
+                () => template([`<${element}>`, '<img src=x onerror="', '">'], end, 'alert(1)'),
+                {
+                    ...refused,
+                    message: `Markup inserted inside <${element}> cannot hold its end tag: it was checked as markup of its own, and a browser reads it as text up to there. Write it in the same template.`,
+                },
+                element,
+            )
+        }
+        // made by html only: markup made with the constructor is read where it lands, as markup from html.raw() is
+        const Made = Object.getPrototypeOf(html`a${1}`).constructor
+        const made = new Made('<!--', true, Symbol('made'))
+        assert.throws(() => html`${made}<a title="--><img src=x onerror='${'alert(1)'}'>">`, refused)
     })
 })
 
