@@ -317,6 +317,59 @@ describe('safety limits', () => {
         assert.deepEqual(rows.tags, ['x', 'y'])
     })
 
+    test('reading the body counts against the route timeout, wherever it is read', { timeout: 5000 }, async () => {
+        /** A body that sends a space every 20 ms, for two seconds. */
+        const trickle = () => {
+            let sent = 0
+            return new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    await wait(20)
+                    if (++sent > 100) controller.close()
+                    else controller.enqueue(new Uint8Array([0x20]))
+                },
+            })
+        }
+        let reached = false
+        const readsBody: Middleware = async (request, next) => {
+            await request.text()
+            return next(request)
+        }
+        const { call } = kernel(
+            (route) => {
+                route.post('/json', () => ((reached = true), text('ok'))).timeout('100ms')
+                route.post('/raw', async (request) => text(await request.text())).timeout('100ms')
+                route
+                    .post('/middleware', () => ((reached = true), text('ok')))
+                    .middleware(readsBody)
+                    .timeout('100ms')
+                route.put('/spoofed', () => ((reached = true), text('ok'))).timeout('100ms')
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const send = async (path: string, type: string) => {
+            const started = performance.now()
+            const response = await call(path, {
+                method: 'POST',
+                headers: { 'content-type': type, accept: 'application/json' },
+                body: trickle(),
+                duplex: 'half',
+            } as RequestInit)
+            return { status: response.status, elapsed: performance.now() - started }
+        }
+        for (const [path, type] of [
+            ['/json', 'application/json'],
+            ['/raw', 'text/plain'],
+            ['/middleware', 'text/plain'],
+            // read by spoofMethod before routing, on the clock of the route it may reach
+            ['/spoofed', 'application/x-www-form-urlencoded'],
+        ] as const) {
+            const { status, elapsed } = await send(path, type)
+            assert.equal(status, 503, path)
+            assert.ok(elapsed < 1000, `${path} answered after ${Math.round(elapsed)} ms`)
+        }
+        assert.equal(reached, false)
+    })
+
     test('a route timeout answers 503, aborts the signal and reports', async () => {
         let aborted = false
         const { call, reported } = kernel((route) =>

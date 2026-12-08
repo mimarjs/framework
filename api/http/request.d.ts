@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import { type SizeInput } from '../support/index.ts';
+import { type DurationInput, type SizeInput } from '../support/index.ts';
 import type { Output, Shape } from '../validation/index.ts';
 import { type Handler, type Method, type ResolvedRoute, type Validates } from './types.ts';
 /** A body that has not been read yet: the Node request, or a web stream, or bytes in tests. */
@@ -14,9 +14,10 @@ export interface RequestInit {
     body: BodySource;
     raw: IncomingMessage | null;
 }
-/** How much body may be read before the request is routed: the kernel works it out from the routes it may reach. */
+/** How much body may be read before the request is routed, and for how long: from the routes the request may reach. */
 export interface BodyLimitBeforeRouting {
     readonly body: SizeInput;
+    readonly timeout: DurationInput | false;
 }
 /** A size limit in bytes: `'2mb'` or a number. */
 export declare function sizeBytes(size: SizeInput): number;

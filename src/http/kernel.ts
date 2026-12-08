@@ -17,7 +17,7 @@ import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
 import { milliseconds, now } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
-import type { SizeInput } from '../support/index.ts'
+import type { DurationInput, SizeInput } from '../support/index.ts'
 import {
     type BodyLimitBeforeRouting,
     type BodySource,
@@ -75,6 +75,15 @@ class HealthCheckTimeoutError extends MimarError {
     constructor(name: string, timeout: number) {
         super('E_HEALTH_CHECK_TIMEOUT', `The health check "${name}" did not finish within ${timeout} ms.`)
     }
+}
+
+/** A route's clock: started with its first middleware, stopped once its handler has answered. */
+interface Deadline {
+    /** Rejects with the 503 when the route's time runs out. */
+    readonly reached: Promise<never>
+    /** The 503, once the time has run out. */
+    expired(): HttpError | null
+    stop(): void
 }
 
 export interface ErrorHandling {
@@ -152,6 +161,8 @@ export class HttpKernel {
     #healthRun: HealthRun | null = null
     /** Each request's own abort controller: aborted when the client leaves, the route times out or the request ends. */
     readonly #aborts = new WeakMap<HttpRequest, AbortController>()
+    /** Each routed request's clock, for routes with a timeout. */
+    readonly #deadlines = new WeakMap<HttpRequest, Deadline>()
 
     constructor(options: KernelOptions) {
         this.#options = options
@@ -438,20 +449,25 @@ export class HttpKernel {
     }
 
     /**
-     * How much body may be read before routing. spoofMethod reads a form POST's body to learn whether it becomes a PUT,
-     * PATCH or DELETE, so the most any of the routes for those methods at this path allows, or the default when none
-     * matches. Asked only when a body is read before routing.
+     * How much body may be read before routing, and for how long. spoofMethod reads a form POST's body to learn whether
+     * it becomes a PUT, PATCH or DELETE, so the most any of the routes for those methods at this path allows: the largest
+     * body limit and the longest timeout, or the default limit and no timeout of its own when none matches (the server's
+     * request timeout still holds). Asked only when a body is read before routing.
      */
     readonly #limitBeforeRouting = (request: HttpRequest<unknown>): BodyLimitBeforeRouting => {
         // As routing will see the path: a trailing slash is ignored for methods other than GET.
         const path = request.path.length > 1 ? request.path.replace(/\/+$/, '') || '/' : request.path
-        let largest: SizeInput | null = null
+        let body: SizeInput | null = null
+        let timeout: DurationInput | false | null = null
         for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
             const result = this.#options.matcher.match(method, path, request.url.hostname)
             if (result.kind !== 'found') continue
-            if (largest === null || sizeBytes(result.route.limits.body) > sizeBytes(largest)) largest = result.route.limits.body
+            const { limits, timeout: allowed } = result.route
+            if (body === null || sizeBytes(limits.body) > sizeBytes(body)) body = limits.body
+            if (timeout === null || (timeout !== false && (allowed === false || milliseconds(allowed) > milliseconds(timeout))))
+                timeout = allowed
         }
-        return { body: largest ?? defaultLimits.body }
+        return { body: body ?? defaultLimits.body, timeout: timeout ?? false }
     }
 
     #pipeline(route: ResolvedRoute): (request: HttpRequest) => Promise<HttpResponse> {
@@ -461,23 +477,60 @@ export class HttpKernel {
         const group = route.group === 'web' ? middleware.web : route.group === 'api' ? middleware.api : []
         const stack = [...group, ...route.middleware].filter((item) => !route.without.some((target) => isMiddleware(item, target)))
         const rescue = (error: unknown, request: HttpRequest) => this.#error(error, request)
-        const limit = route.timeout === false ? false : milliseconds(route.timeout)
-        pipeline = compose(
+        const run = compose(
             stack,
             async (request) => {
                 try {
-                    return await this.#handler(route, request, limit)
+                    return await this.#handler(route, request)
                 } catch (error) {
                     return rescue(error, request)
                 }
             },
             rescue,
         )
+        const limit = route.timeout === false ? false : milliseconds(route.timeout)
+        pipeline = limit === false ? run : (request) => this.#timed(route, request, limit, run)
         this.#pipelines.set(route, pipeline)
         return pipeline
     }
 
-    async #handler(route: ResolvedRoute, request: HttpRequest, limit: number | false): Promise<HttpResponse> {
+    /**
+     * Runs a route's middleware and handler on the route's clock. Time runs from its first middleware, so reading the
+     * body counts wherever that happens (csrf(), the checks before the handler, the handler itself). When it runs out,
+     * the request's signal aborts with a 503, which stops a body being read, and the handler is no longer waited for.
+     * The clock stops once the handler has answered: what middleware does with the response is not timed.
+     */
+    async #timed(
+        route: ResolvedRoute,
+        request: HttpRequest,
+        limit: number,
+        run: (request: HttpRequest) => Promise<HttpResponse>,
+    ): Promise<HttpResponse> {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let expired: HttpError | null = null
+        const reached = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+                expired = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
+                this.#aborts.get(request)?.abort(expired)
+                this.#options.errors.report(expired, { route: route.path })
+                reject(expired)
+            }, limit)
+        })
+        reached.catch(() => {})
+        const stop = () => clearTimeout(timer)
+        this.#deadlines.set(request, { reached, expired: () => expired, stop })
+        try {
+            return await run(request)
+        } finally {
+            stop()
+        }
+    }
+
+    async #handler(route: ResolvedRoute, request: HttpRequest): Promise<HttpResponse> {
+        const deadline = this.#deadlines.get(request)
+        // The route ran out of time in its middleware: the handler does not start.
+        const expired = deadline?.expired() ?? null
+        if (expired !== null) throw expired
         if (route.kind === 'mount') {
             const headers = new Headers(request.headers)
             const body = request.method === 'GET' || request.method === 'HEAD' ? null : request.stream()
@@ -492,34 +545,24 @@ export class HttpKernel {
         }
         if (route.kind === 'handler' && request.method !== 'GET' && request.method !== 'HEAD') {
             // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
+            // A body still arriving when the route's time runs out stops being read: the request's signal aborts.
             const type = mediaTypeOf(request.header('content-type'))
             if (isJsonType(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
             else if (type === 'application/x-www-form-urlencoded') await request.bytes()
         }
         const returned: unknown = route.handler(request)
         // A handler that answered at once has nothing to time out.
-        if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function') return this.#checked(returned, route)
+        if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function') {
+            deadline?.stop()
+            return this.#checked(returned, route)
+        }
         const result = Promise.resolve(returned)
-        if (limit === false) return this.#checked(await result, route)
-        const answered = await new Promise<unknown>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                const error = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
-                this.#aborts.get(request)?.abort(error)
-                this.#options.errors.report(error, { route: route.path })
-                reject(error)
-            }, limit)
-            result.then(
-                (value) => {
-                    clearTimeout(timer)
-                    resolve(value)
-                },
-                (error: unknown) => {
-                    clearTimeout(timer)
-                    reject(error)
-                },
-            )
-        })
-        return this.#checked(answered, route)
+        if (deadline === undefined) return this.#checked(await result, route)
+        try {
+            return this.#checked(await Promise.race([result, deadline.reached]), route)
+        } finally {
+            deadline.stop()
+        }
     }
 
     #checked(response: unknown, route: ResolvedRoute): HttpResponse {

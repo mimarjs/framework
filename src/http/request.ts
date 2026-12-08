@@ -3,7 +3,8 @@
 import type { IncomingMessage } from 'node:http'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { scopeSlot } from '../scope/index.ts'
-import { parseSizeBytes, type SizeInput } from '../support/index.ts'
+import { type DurationInput, parseSizeBytes, type SizeInput } from '../support/index.ts'
+import { milliseconds } from '../time/index.ts'
 import type { Output, Shape } from '../validation/index.ts'
 import { parseForm } from './form.ts'
 import { verifySignedUrl } from './signature.ts'
@@ -23,9 +24,10 @@ export interface RequestInit {
     raw: IncomingMessage | null
 }
 
-/** How much body may be read before the request is routed: the kernel works it out from the routes it may reach. */
+/** How much body may be read before the request is routed, and for how long: from the routes the request may reach. */
 export interface BodyLimitBeforeRouting {
     readonly body: SizeInput
+    readonly timeout: DurationInput | false
 }
 
 /** A size limit in bytes: `'2mb'` or a number. */
@@ -389,17 +391,55 @@ export class HttpRequest<Params = {}> {
         const source = this.#body
         this.#body = null
         if (source === null) return new Uint8Array()
+        const chunks: Uint8Array[] = []
+        for await (const chunk of this.#chunks(source)) chunks.push(chunk)
+        return Buffer.concat(chunks)
+    }
+
+    /**
+     * The body's chunks, within the size limit that holds now. Reading stops when the request's signal aborts (the route
+     * ran out of time, or the client left) and, before routing, when the most time any route the request may reach
+     * allows has passed: a body that trickles in is cut off as a slow handler is.
+     */
+    async *#chunks(source: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array, void, undefined> {
         const { size: allowed, bytes: limit } = this.#bodyLimit()
         const declared = Number(this.headers.get('content-length') ?? Number.NaN)
         if (Number.isFinite(declared) && declared > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
-        const chunks: Uint8Array[] = []
+        const timeout = this.#route === null && this.#beforeRouting !== null ? this.#beforeRouting(this).timeout : false
+        const iterator = source[Symbol.asyncIterator]()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let stop = (): void => {}
+        const stopped = new Promise<never>((_resolve, reject) => {
+            stop = () => reject(this.signal.reason)
+            if (timeout !== false)
+                timer = setTimeout(
+                    () => reject(new HttpError(503, `The request took longer than ${String(timeout)}.`)),
+                    milliseconds(timeout),
+                )
+        })
+        stopped.catch(() => {})
+        if (this.signal.aborted) stop()
+        else this.signal.addEventListener('abort', stop, { once: true })
+        let finished = false
         let size = 0
-        for await (const chunk of source) {
-            size += chunk.byteLength
-            if (size > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
-            chunks.push(chunk)
+        try {
+            for (;;) {
+                const next = await Promise.race([iterator.next(), stopped])
+                if (next.done === true) {
+                    finished = true
+                    return
+                }
+                size += next.value.byteLength
+                if (size > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
+                yield next.value
+            }
+        } finally {
+            clearTimeout(timer)
+            this.signal.removeEventListener('abort', stop)
+            // Stops reading without waiting for the client to send more. The rest is not drained: the answer to a body
+            // that was not read to its end closes the connection.
+            if (!finished) void Promise.resolve(iterator.return?.()).catch(() => {})
         }
-        return Buffer.concat(chunks)
     }
 }
 
