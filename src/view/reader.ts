@@ -659,10 +659,13 @@ export class Reader {
         this.#contents = []
     }
 
-    /** An attribute name was read. */
+    /**
+     * An attribute name was read. A browser keeps the first attribute of each name: after an object of attributes,
+     * which may hold the same name, the static value is unknown (null), as a value from a gap is.
+     */
     #nameRead(): void {
         this.#first = !this.#values.has(this.#attribute)
-        if (this.#first) this.#values.set(this.#attribute, '')
+        if (this.#first) this.#values.set(this.#attribute, this.#objects ? null : '')
     }
 
     /** The static value of the attribute being read. */

@@ -210,6 +210,10 @@ describe('html: escaping by context', () => {
             '<meta http-equiv="refresh" content="about:invalid#unsafe">',
         )
         assert.equal(
+            html`<meta ${{ 'http-equiv': 'refresh' }} http-equiv="x" content="0;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" http-equiv="x" content="about:invalid#unsafe">',
+        )
+        assert.equal(
             html`<meta http-equiv="refresh" content="${5}; url=${'/next?a=1&b=2'}">`.toString(),
             '<meta http-equiv="refresh" content="5; url=/next?a=1&amp;b=2">',
         )
@@ -415,6 +419,8 @@ describe('html: JavaScript in <script>', () => {
         assert.throws(() => html`<script type="application/json">{"a": "x ${'y'}"}</script>`, json)
         // a type written with references is read
         assert.throws(() => html`<script type="text&sol;javascript">var a = "x ${'y'} z"</script>`, json)
+        // the first type attribute counts: one from an object before the static one may make it JavaScript
+        assert.throws(() => html`<script ${{ type: 'text/javascript' }} type="text/x-template">var a = "x ${'y'} z"</script>`, json)
         // a regular expression after export default
         assert.throws(() => html`<script type="module">export default /"/; window.x = "a ${';alert(1);'} b"; //"</script>`, json)
     })
@@ -439,6 +445,10 @@ describe('html: JavaScript in <script>', () => {
         assert.equal(
             html`<script type="text/x-template"><p>It's ${'x'}</p></script>`.toString(),
             `<script type="text/x-template"><p>It's "x"</p></script>`,
+        )
+        assert.equal(
+            html`<script type="text/x-template" ${{ type: 'module' }}><p>It's ${'x'}</p></script>`.toString(),
+            `<script type="text/x-template" type="module"><p>It's "x"</p></script>`,
         )
     })
 
