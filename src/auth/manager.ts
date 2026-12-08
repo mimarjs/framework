@@ -179,6 +179,11 @@ export function newRememberToken(): string {
     return randomBytes(45).toString('base64url')
 }
 
+/** What the users table keeps of a "remember me" token: its SHA-256, in hex. The cookie holds the token itself. */
+export function rememberTokenHash(token: string): string {
+    return createHash('sha256').update(token).digest('hex')
+}
+
 export type GuardResult =
     | { readonly guard: SessionGuard; readonly problems: readonly string[] }
     | { readonly guard: null; readonly problems: readonly string[] }

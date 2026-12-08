@@ -9,7 +9,7 @@ import { type Session, sessionSlot, userSessionKey } from '../session/index.ts'
 import type { Register } from '../support/index.ts'
 import { ValidationError } from '../validation/index.ts'
 import { AuthenticationError, intendedKey } from './errors.ts'
-import { AuthManager, newRememberToken, passwordDigest, type SessionGuard } from './manager.ts'
+import { AuthManager, newRememberToken, passwordDigest, rememberTokenHash, type SessionGuard } from './manager.ts'
 import { AuthState, currentState } from './state.ts'
 
 /** The user model's rows, as `interface Register { user: User }` declares them. */
@@ -78,12 +78,12 @@ export function rememberValue(guard: SessionGuard, user: UserRow, token: string)
     return JSON.stringify([keyOf(guard, user), token, passwordDigest(user.password as string)])
 }
 
-/** Writes the remember token without touching `updatedAt`, as Laravel does. */
+/** Writes the remember token's hash without touching `updatedAt`, as Laravel does. */
 async function storeRememberToken(guard: SessionGuard, user: UserRow, token: string): Promise<void> {
     await db
         .table(guard.model.table)
         .where(guard.keyColumn, keyOf(guard, user))
-        .update({ [guard.rememberColumn!]: token })
+        .update({ [guard.rememberColumn!]: rememberTokenHash(token) })
 }
 
 function rememberColumn(guard: SessionGuard, helper: string): string {
@@ -94,7 +94,10 @@ function rememberColumn(guard: SessionGuard, helper: string): string {
     )
 }
 
-/** Gives the user a new remember token, which ends every "remember me" cookie they hold; returns it. */
+/**
+ * Gives the user a new remember token, which ends every "remember me" cookie they hold; returns it. The table keeps only
+ * its hash.
+ */
 async function rotateRememberToken(guard: SessionGuard, user: UserRow): Promise<string> {
     const token = newRememberToken()
     await storeRememberToken(guard, user, token)
@@ -113,8 +116,8 @@ async function login(user: object, options: { remember?: boolean } = {}): Promis
     state.remembered = false
     if (options.remember === true) {
         rememberColumn(guard, 'auth.login()')
-        const current = row.rememberToken
-        const token = typeof current === 'string' && current !== '' ? current : await rotateRememberToken(guard, row)
+        // The table holds only the token's hash, so the cookie gets a new token, which ends the user's earlier cookies.
+        const token = await rotateRememberToken(guard, row)
         state.cookie = { kind: 'set', value: rememberValue(guard, row, token) }
         state.remembered = true
     }
