@@ -318,6 +318,14 @@ describe('HTTP through the application', () => {
             message:
                 'APP_URL is "https://shop.example.", and its host "shop.example." cannot be matched against the requests\' Host. Outside local and testing, only requests for APP_URL\'s host are served: give it a host name without a trailing dot (shop.example) or an IP address.',
         })
+        // So is an APP_URL that is not a URL with a host; local development and tests never read it at boot.
+        for (const appUrl of ['shop.example', 'localhost:8000'])
+            await assert.rejects(fixture.fresh({ env: { ...env, APP_ENV: 'staging', APP_URL: appUrl } }).boot(), {
+                code: 'E_INVALID_APP_URL',
+                message: `APP_URL is ${JSON.stringify(appUrl)}, which is not a URL with a host. Outside local and testing, only requests for APP_URL's host are served: give it a URL such as https://shop.example.`,
+            })
+        for (const environment of ['local', 'testing'])
+            await fixture.fresh({ env: { ...env, APP_ENV: environment, APP_URL: 'shop.example' } }).boot()
     })
 
     test('routes from withRouting, the health route, and errors through withExceptions', async () => {

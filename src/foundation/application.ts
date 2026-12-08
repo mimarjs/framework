@@ -901,18 +901,25 @@ export class Application implements ScopeApplication, Services {
         )
         // APP_URL's host and its subdomains (an address has none), as Laravel's TrustHosts; not in local development and
         // tests, which are reached as localhost, 127.0.0.1 or a test host.
-        const appHost = new URL(config.app.url).hostname
-        const appHosts = appHost.startsWith('[') || isIP(appHost) !== 0 ? [appHost] : [appHost, `*.${appHost}`]
         const checksHost = config.app.environment !== 'local' && config.app.environment !== 'testing'
         let hostCheck: Middleware[] = []
-        try {
-            if (checksHost) hostCheck = [trustHosts(appHosts)]
-        } catch (error) {
-            throw new MimarError(
-                'E_INVALID_APP_URL',
-                `APP_URL is ${JSON.stringify(config.app.url)}, and its host ${JSON.stringify(appHost)} cannot be matched against the requests' Host. Outside local and testing, only requests for APP_URL's host are served: give it a host name without a trailing dot (shop.example) or an IP address.`,
-                { cause: error },
-            )
+        if (checksHost) {
+            const appHost = URL.parse(config.app.url)?.hostname ?? ''
+            if (appHost === '')
+                throw new MimarError(
+                    'E_INVALID_APP_URL',
+                    `APP_URL is ${JSON.stringify(config.app.url)}, which is not a URL with a host. Outside local and testing, only requests for APP_URL's host are served: give it a URL such as https://shop.example.`,
+                )
+            const appHosts = appHost.startsWith('[') || isIP(appHost) !== 0 ? [appHost] : [appHost, `*.${appHost}`]
+            try {
+                hostCheck = [trustHosts(appHosts)]
+            } catch (error) {
+                throw new MimarError(
+                    'E_INVALID_APP_URL',
+                    `APP_URL is ${JSON.stringify(config.app.url)}, and its host ${JSON.stringify(appHost)} cannot be matched against the requests' Host. Outside local and testing, only requests for APP_URL's host are served: give it a host name without a trailing dot (shop.example) or an IP address.`,
+                    { cause: error },
+                )
+            }
         }
         this.#middleware = new MiddlewareConfig({
             global: [securityHeaders(), ...hostCheck, cors(), maintenance({ mode: this.resolve(MaintenanceMode) }), spoofMethod()],
