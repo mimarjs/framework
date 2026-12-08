@@ -86,6 +86,8 @@ describe('html: escaping by context', () => {
             html`<input ${{ name: 'email', required: true, disabled: false, value: '"x"', href: 'javascript:y' }}>`.toString(),
             '<input name="email" required value="&quot;x&quot;" href="about:invalid#unsafe">',
         )
+        // keys that differ in case name the same attribute: each is checked
+        assert.equal(html`<a ${{ HREF: 'javascript:y', href: '/x' }}>`.toString(), '<a href="about:invalid#unsafe" href="/x">')
         assert.throws(() => html`<div ${{ onclick: 'alert(1)' }}>`, { code: 'E_UNSAFE_INTERPOLATION', message: /event handler/ })
         assert.throws(() => html`<div ${{ 'a b': 1 }}>`, { message: '"a b" is not an attribute name.' })
         assert.throws(() => html`<div ${'class="x"'}>`, { message: /interpolate an object of attributes/ })
@@ -197,6 +199,15 @@ describe('html: escaping by context', () => {
         assert.equal(
             html`<meta ${content} ${{ 'http-equiv': 'refresh' }}>`.toString(),
             '<meta content="about:invalid#unsafe" http-equiv="refresh">',
+        )
+        // a browser reads the first content of an object that names it twice: each one is checked
+        assert.equal(
+            html`<meta http-equiv="refresh" ${{ CONTENT: `0;url=${js}`, content: 'x' }}>`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe" content="x">',
+        )
+        assert.equal(
+            html`<meta ${{ content: 'x', Content: `0;url=${js}` }} http-equiv="refresh">`.toString(),
+            '<meta content="x" content="about:invalid#unsafe" http-equiv="refresh">',
         )
         // an http-equiv that may come from an object makes the static content a refresh too
         assert.equal(

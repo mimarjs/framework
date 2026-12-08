@@ -113,11 +113,12 @@ function attributeText(value: unknown): string {
 
 /**
  * An object of attributes: `true` writes the bare name, `false`, null and undefined leave it out. Returns the markup,
- * and where in it the value of `content` is when it is not checked yet: the rest of the tag can make it a refresh.
+ * and where in it each value of `content` is when it is not checked yet: the rest of the tag can make it a refresh.
+ * Keys that differ in case name the same attribute, and a browser reads the first, so every one is checked.
  */
-function attributesValue(value: unknown, place: AttributesPlace): { markup: string; content: [number, number] | null } {
-    if (value === null || value === undefined || value === false) return { markup: '', content: null }
-    if (isHtml(value)) return { markup: value.toString(), content: null }
+function attributesValue(value: unknown, place: AttributesPlace): { markup: string; contents: [number, number][] } {
+    if (value === null || value === undefined || value === false) return { markup: '', contents: [] }
+    if (isHtml(value)) return { markup: value.toString(), contents: [] }
     if (typeof value !== 'object' || Array.isArray(value)) {
         throw new UnsafeInterpolationError(
             'Inside a tag, interpolate an object of attributes: <input ${{ name: "email", required: true }}>.',
@@ -127,7 +128,7 @@ function attributesValue(value: unknown, place: AttributesPlace): { markup: stri
     const equiv = entries.find(([key]) => key.toLowerCase() === 'http-equiv')
     const refreshing = place.refresh || (equiv !== undefined && attributeText(equiv[1]).toLowerCase() === 'refresh')
     const output: string[] = []
-    let content: [number, number] | null = null
+    const contents: [number, number][] = []
     for (const [key, item] of entries) {
         const name = key.toLowerCase()
         if (!/^[a-z_:][\w:.-]*$/.test(name)) throw new UnsafeInterpolationError(`"${key.slice(0, 40)}" is not an attribute name.`)
@@ -155,11 +156,11 @@ function attributesValue(value: unknown, place: AttributesPlace): { markup: stri
         const escaped = escapeHtml(check === null || passes(check, text) ? text : unsafeUrl)
         if (name === 'content' && check === null) {
             const at = output.join(' ').length + (output.length > 0 ? 1 : 0) + 'content="'.length
-            content = [at, at + escaped.length]
+            contents.push([at, at + escaped.length])
         }
         output.push(`${name}="${escaped}"`)
     }
-    return { markup: output.join(' '), content }
+    return { markup: output.join(' '), contents }
 }
 
 /** Whether a value is markup, or a list holding markup: it is inserted as it is. */
@@ -198,8 +199,8 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
                 output += escapeHtml(attributeText(value))
                 break
             case 'attributes': {
-                const { markup, content } = attributesValue(value, place)
-                if (content !== null) written.push({ start: output.length + content[0], end: output.length + content[1], place })
+                const { markup, contents } = attributesValue(value, place)
+                for (const [from, to] of contents) written.push({ start: output.length + from, end: output.length + to, place })
                 output += markup
                 // Keep the last name from running into what follows: `${a}${b}`, `${a}class="x"`.
                 if (markup !== '' && !/^[\t\n\f\r />]/.test(next)) output += ' '
