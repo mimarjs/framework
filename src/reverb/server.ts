@@ -395,8 +395,10 @@ export class ReverbServer {
      * connection stays open, as Laravel Reverb answers it.
      *
      * A name with other characters than a channel's is refused: one with a colon would make the signed text
-     * `socket:channel:channel_data` ambiguous, and with scaling would share Redis keys with another channel. So is a
-     * subscription past the application's limit, so one connection cannot make the server hold any number of channels.
+     * `socket:channel:channel_data` ambiguous, and with scaling would share Redis keys with another channel. So is
+     * `channel_data` on a channel that is not a presence channel, where no member is named, so that the server does not
+     * rely on the application's signatures alone to keep a `user_id` off a private channel. So is a subscription past
+     * the application's limit, so one connection cannot make the server hold any number of channels.
      */
     async #subscribe(connection: Connection, message: Extract<ClientMessage, { kind: 'subscribe' }>): Promise<void> {
         const name = message.channel
@@ -408,6 +410,11 @@ export class ReverbServer {
                       ? 'Channel name is too long'
                       : 'Channel name is invalid'
             connection.send(frame('pusher:subscription_error', { type: 'InvalidChannelName', error: reason, status: 4300 }, name))
+            return
+        }
+        if (message.channelData !== null && channelKind(name) !== 'presence') {
+            const error = 'Channel data is accepted on presence channels only'
+            connection.send(frame('pusher:subscription_error', { type: 'InvalidChannelData', error, status: 4300 }, name))
             return
         }
         const { app } = connection

@@ -348,6 +348,27 @@ describe('private, presence and cache channels, and client events', () => {
         })
     })
 
+    test('channel_data is refused on a channel that is not a presence channel, even when the application signed it', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const { client, socketId } = await Client.connect(base)
+            const refused = { type: 'InvalidChannelData', error: 'Channel data is accepted on presence channels only', status: 4300 }
+            // Signed by the application with the channel data, so only the check on the channel's kind refuses it.
+            const forged = signed(socketId, 'private-orders.1', { user_id: 'admin' })
+            client.send({ event: 'pusher:subscribe', data: forged })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'private-orders.1')), refused)
+            client.send({ event: 'pusher:subscribe', data: { channel: 'news', channel_data: JSON.stringify({ user_id: 1 }) } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'news')), refused)
+            client.send({ event: 'pusher:subscribe', data: { ...signed(socketId, 'private-encrypted-orders.1', { user_id: 1 }) } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'private-encrypted-orders.1')), refused)
+            assert.deepEqual((await api(http, 'GET', '/apps/app-id/channels')).body, { channels: {} })
+            // Without it, the same channels, and a presence channel with it, are joined as before.
+            await client.join('private-orders.1')
+            await client.subscribe('news')
+            await client.join('presence-room', { user_id: 1 })
+            client.close()
+        })
+    })
+
     test('presence channels list each user once, however many tabs; the others hear when the first tab joins and the last leaves', async () => {
         await withServer(settings(), async ({ ws: base, http }) => {
             const adaFirst = await Client.connect(base)
