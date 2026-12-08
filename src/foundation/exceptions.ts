@@ -24,12 +24,18 @@ export class Exceptions {
         this.#ignored.push(...types)
     }
 
-    /** Renders errors of `type` yourself. The first matching renderer wins. */
+    /**
+     * Renders errors of `type` yourself. The first matching renderer wins; a second one for the same class replaces the
+     * first, so the application's renderer replaces a package's.
+     */
     render<E extends Error>(
         type: ErrorClass<E>,
         render: (error: E, request: HttpRequest<unknown>) => HttpResponse | Promise<HttpResponse>,
     ): void {
-        this.#renderers.push({ type, render: render as (error: never, request: HttpRequest<unknown>) => HttpResponse })
+        const entry = { type, render: render as (error: never, request: HttpRequest<unknown>) => HttpResponse }
+        const index = this.#renderers.findIndex((existing) => existing.type === type)
+        if (index === -1) this.#renderers.push(entry)
+        else this.#renderers[index] = entry
     }
 
     /** Fields never flashed back to a form after a validation error (password fields are already on the list). */

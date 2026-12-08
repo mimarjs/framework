@@ -7,7 +7,10 @@ export declare class Exceptions {
     report(hook: ReportHook): void;
     /** Errors of these classes are never reported. */
     dontReport(...types: ErrorClass[]): void;
-    /** Renders errors of `type` yourself. The first matching renderer wins. */
+    /**
+     * Renders errors of `type` yourself. The first matching renderer wins; a second one for the same class replaces the
+     * first, so the application's renderer replaces a package's.
+     */
     render<E extends Error>(type: ErrorClass<E>, render: (error: E, request: HttpRequest<unknown>) => HttpResponse | Promise<HttpResponse>): void;
     /** Fields never flashed back to a form after a validation error (password fields are already on the list). */
     dontFlash(...fields: string[]): void;
