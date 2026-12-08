@@ -461,6 +461,9 @@ describe('type detection', () => {
         // marks, embeddings, overrides and isolates that would show `report\u202Efdp.exe` as `reportexe.pdf`
         assert.equal(file('report\u202Efdp.exe\u200E\u200F\u202A\u202B\u202C\u202D\u2066\u2067\u2068\u2069\u061C').name, 'reportfdp.exe')
         assert.equal(file('é😀 ok.txt').name, 'é😀 ok.txt')
+        // line and paragraph separators, which end a line in logs and in script; joiners, which some scripts need, stay
+        assert.equal(file('a\u2028b\u2029c.txt').name, 'abc.txt')
+        assert.equal(file('क\u094D\u200Dष.txt').name, 'क\u094D\u200Dष.txt')
         // characters, not UTF-16 units: an emoji is never cut in half
         assert.equal([...file('😀'.repeat(300)).name].length, 255)
         assert.equal(file('😀'.repeat(300)).name, '😀'.repeat(255))
