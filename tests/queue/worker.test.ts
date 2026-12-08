@@ -8,7 +8,10 @@ import { context, contextKey } from 'mimarjs'
 import { db } from 'mimarjs/db'
 import {
     type AnyJob,
+    decodeEnvelope,
     defineJob,
+    encodeEnvelope,
+    QueueManager,
     queue,
     queueJobChannel,
     rateLimited,
@@ -525,6 +528,82 @@ describe('dispatching to the database queue', () => {
             assert.equal(await size(instance), 2)
             await work(instance)
             assert.notEqual(await instance.app.scope(() => Sync.dispatch({ account: 1 })), null)
+        })
+    })
+
+    test('a job larger than 16 MB when stored is refused at its dispatch, naming it and its size, and nothing is queued', async () => {
+        const runs: number[] = []
+        const Export = defineJob({
+            name: 'reports.export',
+            handle(payload: { rows: string }) {
+                runs.push(payload.rows.length)
+            },
+        })
+        await withQueue([Export, Queued], async (instance) => {
+            const rows = 'x'.repeat(16 * 1024 * 1024)
+            await instance.app.scope(async () => {
+                await assert.rejects(async () => await Export.dispatch({ rows }), {
+                    code: 'E_JOB_TOO_LARGE',
+                    message:
+                        'The job "reports.export" would be stored as 16.1 MB, more than the 16 MB a queued job may take. Pass ids in its payload and load the records inside the job, rather than the records themselves.',
+                })
+                // Inside a transaction too: at the call, not when it commits.
+                await db.transaction(async () => {
+                    await assert.rejects(async () => await Export.dispatch({ rows }), { code: 'E_JOB_TOO_LARGE' })
+                })
+                await assert.rejects(async () => await queue.chain([Export.with({ rows }), Queued.with({ n: 1 })]).dispatch(), {
+                    code: 'E_JOB_TOO_LARGE',
+                })
+                await assert.rejects(queue.bulk([Queued.with({ n: 1 }), Export.with({ rows })]), { code: 'E_JOB_TOO_LARGE' })
+                await assert.rejects(async () => await queue.batch([Queued.with({ n: 2 }), Export.with({ rows })]).dispatch(), {
+                    code: 'E_JOB_TOO_LARGE',
+                })
+                assert.equal(await db.table('job_batches').count(), 0, 'no batch is recorded')
+            })
+            assert.equal(await size(instance), 0)
+            await instance.app.scope(() => Export.dispatch({ rows: 'x'.repeat(15 * 1024 * 1024) }))
+            assert.equal((await work(instance)).processed, 1)
+            assert.deepEqual(runs, [15 * 1024 * 1024])
+        })
+    })
+
+    test('a refused unique job leaves its lock free', async () => {
+        const Sync = defineJob({
+            name: 'sync-account',
+            uniqueFor: '1 hour',
+            uniqueBy: (payload) => payload.account,
+            handle(_payload: { account: number; notes?: string }) {},
+        })
+        await withQueue([Sync], async (instance) => {
+            await instance.app.scope(async () => {
+                await assert.rejects(async () => await Sync.dispatch({ account: 1, notes: 'x'.repeat(16 * 1024 * 1024) }), {
+                    code: 'E_JOB_TOO_LARGE',
+                })
+                assert.notEqual(await Sync.dispatch({ account: 1 }), null)
+            })
+        })
+    })
+
+    test("a worker frees only the lock its job's own payload takes, whatever the stored job names", async () => {
+        const Sync = defineJob({
+            name: 'sync-account',
+            uniqueFor: '1 hour',
+            uniqueBy: (payload) => payload.account,
+            handle(_payload: { account: number }) {},
+        })
+        await withQueue([Sync], async (instance) => {
+            const manager = instance.app.resolve(QueueManager)
+            await instance.app.scope(() => Sync.dispatch({ account: 1 }).delay('1 hour'))
+            const stored = decodeEnvelope(String((await instance.app.scope(() => db.table('jobs').first()))!.payload))
+            assert.equal(stored.unique?.key, 'mimar:queue:unique:sync-account:1')
+            // A job written to the store by hand, naming the first job's lock for another account.
+            const forged = { ...stored, id: 'forged', payload: { account: 2 }, unique: stored.unique! }
+            await instance.app.scope(() => manager.driver('database').push('default', encodeEnvelope(forged), 0))
+            assert.equal((await work(instance)).processed, 1)
+            assert.equal(await instance.app.scope(() => Sync.dispatch({ account: 1 })), null, 'the first lock is still held')
+            instance.travel('1 hour')
+            assert.equal((await work(instance)).processed, 1)
+            assert.notEqual(await instance.app.scope(() => Sync.dispatch({ account: 1 })), null, 'freed when its own job ran')
         })
     })
 

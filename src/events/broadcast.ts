@@ -18,10 +18,16 @@ export interface BroadcastChannel {
     toString(): string
 }
 
-/** Thrown when a channel's name cannot work. */
+/**
+ * Thrown when a channel's name cannot work. `reason` says why: `characters` and `length` are about the name's own text,
+ * which often holds a value from the request; `name`, `prefix` and `encrypted` are about how the code names the channel.
+ */
 export class InvalidChannelError extends MimarError {
-    constructor(message: string) {
+    readonly reason: 'name' | 'prefix' | 'characters' | 'length' | 'encrypted'
+
+    constructor(message: string, reason: InvalidChannelError['reason'] = 'name') {
         super('E_INVALID_CHANNEL', message)
+        this.reason = reason
     }
 }
 
@@ -55,18 +61,21 @@ function makeChannel(kind: ChannelKind, name: unknown): BroadcastChannel {
             const rest = name.slice(prefix.length)
             throw new InvalidChannelError(
                 `${helper}('${name}'): the prefix comes from the helper. Write ${helpers[other]}('${rest}') for the channel "${name}".`,
+                'prefix',
             )
         }
     }
     if (!channelCharacters.test(name)) {
         throw new InvalidChannelError(
             `${helper}('${name}'): a channel's name has letters, digits and the characters _ - = @ , . ; only, so subscribers can name it.`,
+            'characters',
         )
     }
     const full = `${prefixes[kind]}${name}`
     if (full.length > maxChannelName) {
         throw new InvalidChannelError(
             `${helper}(): the channel "${full.slice(0, 40)}…" is ${full.length} characters long, and a channel's name is at most ${maxChannelName}, prefix included.`,
+            'length',
         )
     }
     return Object.freeze({
@@ -104,7 +113,10 @@ export function isChannel(value: unknown): value is BroadcastChannel {
 /** The channel a full name means: `private-orders.1` is `privateChannel('orders.1')`. Throws for a name that cannot be one. */
 export function channelNamed(name: string): BroadcastChannel {
     if (name.startsWith('private-encrypted-')) {
-        throw new InvalidChannelError(`The channel "${name}" is an encrypted channel, which this version does not broadcast on.`)
+        throw new InvalidChannelError(
+            `The channel "${name}" is an encrypted channel, which this version does not broadcast on.`,
+            'encrypted',
+        )
     }
     if (name.startsWith('private-')) return makeChannel('private', name.slice('private-'.length))
     if (name.startsWith('presence-')) return makeChannel('presence', name.slice('presence-'.length))

@@ -1,6 +1,8 @@
 // Path containment: every path a disk is given passes through here before any driver sees it. A path is relative to
 // the disk's root, written with forward slashes, and never leaves the root: `..`, absolute paths, drive letters,
-// backslashes, NUL and other control characters are refused rather than repaired.
+// backslashes, NUL and other control characters are refused rather than repaired. So are the names Windows does not
+// store as written (device names such as `aux.txt`, names ending in a dot or a space), on every system, so that an
+// application behaves the same on every host.
 import { MimarError } from '../errors/index.ts'
 
 /** A path a disk refuses: it could leave the disk's root, or no disk can store it. */
@@ -13,6 +15,12 @@ export class UnsafePathError extends MimarError {
 /** The longest path, in UTF-8 bytes: S3's limit for a key. */
 const maxBytes = 1024
 
+/**
+ * A name Windows opens as a device, whatever its extension and case: `con`, `AUX.txt`, `com1.log`, `LPT¹`. Windows
+ * compares the part before the first dot, without the spaces that end it.
+ */
+const deviceName = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i
+
 function check(path: unknown, kind: 'file' | 'directory'): string {
     if (typeof path !== 'string') throw new UnsafePathError(String(path), `a ${kind} path is text, not ${typeof path}`)
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what this refuses.
@@ -22,6 +30,21 @@ function check(path: unknown, kind: 'file' | 'directory'): string {
     if (new TextEncoder().encode(path).byteLength > maxBytes) throw new UnsafePathError(path, `it is longer than ${maxBytes} bytes`)
     const segments = path.split('/')
     if (segments.includes('..')) throw new UnsafePathError(path, 'it contains a .. segment')
+    for (const segment of segments) {
+        if (segment === '' || segment === '.') continue
+        if (segment.endsWith('.') || segment.endsWith(' ')) {
+            throw new UnsafePathError(
+                path,
+                `the name ${JSON.stringify(segment)} ends with a dot or a space, which Windows drops, and is refused on every system`,
+            )
+        }
+        if (deviceName.test(segment)) {
+            throw new UnsafePathError(
+                path,
+                `the name ${JSON.stringify(segment)} is reserved for a device on Windows (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), and refused on every system`,
+            )
+        }
+    }
     const normalized = segments.filter((segment) => segment !== '' && segment !== '.').join('/')
     // Checked once `.` segments are gone, so that `./c:` is refused as `c:` is.
     if (/^[a-z]:/i.test(normalized)) throw new UnsafePathError(path, 'it starts with a drive letter')

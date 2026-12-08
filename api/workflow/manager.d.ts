@@ -33,9 +33,15 @@ export declare const resumePath = "/_workflow/resume";
  * the current database transaction to commit.
  */
 export type Resumed = 'delivered' | 'buffered' | 'not-found' | 'pending';
-/** When a signed resume or webhook URL stops working: a duration from now, or a time. */
+/** A signed resume or webhook URL's limits. */
 export interface ResumeUrlOptions {
+    /** When the URL stops working: a duration from now, or a time. */
     readonly expires?: DurationInput | Temporal.Instant;
+    /**
+     * The id of the run the URL resumes: it answers 404 unless that run owns the token. Inside a workflow it is the run
+     * the code belongs to; null makes a URL for whichever run owns the token when it is requested.
+     */
+    readonly run?: string | null;
 }
 /** A step, sleep, wait or child of a run, as `workflow.find()` gives it. */
 export interface StepRecord {
@@ -126,10 +132,12 @@ export declare class WorkflowManager extends WorkflowStarter {
      */
     stubSteps(id: string, steps: Readonly<Record<string, unknown>>): void;
     /**
-     * Gives `value` to the run that owns the token. Inside a database transaction, the resume happens when it commits,
-     * and never if it rolls back.
+     * Gives `value` to the run that owns the token; with `run`, only when that run (by id) owns it. Inside a database
+     * transaction, the resume happens when it commits, and never if it rolls back.
      */
-    resume(token: TokenLike<unknown>, value: unknown): Promise<Resumed>;
+    resume(token: TokenLike<unknown>, value: unknown, options?: {
+        readonly run?: string;
+    }): Promise<Resumed>;
     /**
      * Cancels an unfinished run: no further step starts, and a step that is running finishes without its result being
      * kept. The run gives up its unique key and its tokens. False when the run does not exist or has ended.
@@ -156,7 +164,8 @@ export declare class WorkflowManager extends WorkflowStarter {
     waitingFor(token: TokenLike<unknown>): Promise<RunInfo | null>;
     /**
      * A signed URL that resumes the token with `value` when it is requested (GET or POST): for links in emails. The
-     * route answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or expired.
+     * route answers 202, 404 when the run the URL is for does not own the token (or, for a URL made outside a workflow
+     * without `run`, when no unfinished run does), and 403 when the signature is wrong or expired.
      */
     resumeUrl(token: TokenLike<unknown>, value: unknown, options?: ResumeUrlOptions): string;
     /** A signed URL that resumes the token with the JSON body POSTed to it: for services that call back. */

@@ -30,6 +30,7 @@ import {
     type ReverbActivity,
     ReverbApp,
     ReverbServer,
+    reverbWarnings,
     verifySignature,
     type WsSocket,
     wsOpen,
@@ -93,6 +94,27 @@ describe('the connection', () => {
         assert.equal(originAllowed(['shop.test'], 'https://shop.test.evil.test'), false)
         assert.equal(originAllowed(['shop.test'], 'not a url'), false)
         assert.equal(originAllowed(['shop.test'], null), false)
+    })
+
+    test("an allowed origin whose * reaches beyond one host's subdomains is warned of at startup", () => {
+        const wide = ['example.*', '*example.com', 'shop*', 'ex*ample.com', '*.com', '*.', 'shop.*.test']
+        assert.deepEqual(
+            reverbWarnings([app({ allowedOrigins: ['shop.test', '*.shop.test', 'eu-*.shop.test', '*.*.shop.test', '*'] })]),
+            [],
+        )
+        const warnings = reverbWarnings([app({ allowedOrigins: ['shop.test', ...wide] })])
+        assert.deepEqual(
+            warnings.map((warning) => /"([^"]+)"/.exec(warning)![1]),
+            wide,
+        )
+        assert.equal(
+            warnings[0],
+            'The application allows the origin "example.*", which matches the hosts of other sites too: * matches any characters, dots included, so example.* matches example.evil.com. Write the whole host, with * only at the start, as in *.example.com.',
+        )
+        assert.match(
+            reverbWarnings([app(), app({ id: 'two', key: 'two-key', allowedOrigins: ['example.*'] })])[0]!,
+            /^Application 2 \(id "two"\) allows the origin "example\.\*"/,
+        )
     })
 
     test('pusher:ping is answered with pusher:pong; other events and messages are ignored', async () => {
@@ -345,6 +367,27 @@ describe('private, presence and cache channels, and client events', () => {
             assert.equal((await client.next('Sealed', 'private-encrypted-orders.1')).data, data)
             client.close()
             other.client.close()
+        })
+    })
+
+    test('channel_data is refused on a channel that is not a presence channel, even when the application signed it', async () => {
+        await withServer(settings(), async ({ ws: base, http }) => {
+            const { client, socketId } = await Client.connect(base)
+            const refused = { type: 'InvalidChannelData', error: 'Channel data is accepted on presence channels only', status: 4300 }
+            // Signed by the application with the channel data, so only the check on the channel's kind refuses it.
+            const forged = signed(socketId, 'private-orders.1', { user_id: 'admin' })
+            client.send({ event: 'pusher:subscribe', data: forged })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'private-orders.1')), refused)
+            client.send({ event: 'pusher:subscribe', data: { channel: 'news', channel_data: JSON.stringify({ user_id: 1 }) } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'news')), refused)
+            client.send({ event: 'pusher:subscribe', data: { ...signed(socketId, 'private-encrypted-orders.1', { user_id: 1 }) } })
+            assert.deepEqual(decode(await client.next('pusher:subscription_error', 'private-encrypted-orders.1')), refused)
+            assert.deepEqual((await api(http, 'GET', '/apps/app-id/channels')).body, { channels: {} })
+            // Without it, the same channels, and a presence channel with it, are joined as before.
+            await client.join('private-orders.1')
+            await client.subscribe('news')
+            await client.join('presence-room', { user_id: 1 })
+            client.close()
         })
     })
 
@@ -1109,7 +1152,7 @@ describe('the settings and the command', () => {
                 REVERB_APP_ID: 'app-id',
                 REVERB_APP_KEY: 'app-key',
                 REVERB_APP_SECRET: 'app-secret',
-                REVERB_APP_ALLOWED_ORIGINS: '*',
+                REVERB_APP_ALLOWED_ORIGINS: '*,example.*',
             },
         })
         try {
@@ -1139,6 +1182,7 @@ describe('the settings and the command', () => {
             assert.match(output, new RegExp(`Connection ${socketId.replace('.', '\\.')} opened\\.`))
             assert.match(output, /subscribed to news\./)
             assert.match(output, /The WebSocket server stopped\./)
+            assert.match(output, /allows the origin "example\.\*", which matches the hosts of other sites too/)
         } finally {
             await instance.app.close()
         }

@@ -220,6 +220,30 @@ describe('payloads', () => {
         }
     })
 
+    test('the sync and null connections and the fake take a job of any size, as they store nothing', async () => {
+        const sizes: number[] = []
+        const Big = defineJob({
+            name: 'big',
+            handle(payload: { rows: string }) {
+                sizes.push(payload.rows.length)
+            },
+        })
+        const rows = 'x'.repeat(16 * 1024 * 1024)
+        const instance = await appWith([Big])
+        try {
+            await instance.app.scope(async () => {
+                await Big.dispatch({ rows })
+                assert.deepEqual(sizes, [rows.length])
+                assert.notEqual(await Big.dispatch({ rows }).onConnection('null'), null)
+                const queued = queue.fake()
+                await Big.dispatch({ rows }).onConnection('database')
+                queued.assertDispatched(Big)
+            })
+        } finally {
+            await instance.app.close()
+        }
+    })
+
     test('Temporal values travel and come back as Temporal values', async () => {
         const seen: unknown[] = []
         const Remind = defineJob({

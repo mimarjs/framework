@@ -28,6 +28,7 @@ import {
     openScope,
     refuseOutsideStep,
     type ScopeApplication,
+    workflowReplaySlot,
 } from '../scope/index.ts'
 import { url } from '../routing/index.ts'
 import { ulid } from '../str/index.ts'
@@ -141,9 +142,15 @@ export const resumePath = '/_workflow/resume'
  */
 export type Resumed = 'delivered' | 'buffered' | 'not-found' | 'pending'
 
-/** When a signed resume or webhook URL stops working: a duration from now, or a time. */
+/** A signed resume or webhook URL's limits. */
 export interface ResumeUrlOptions {
+    /** When the URL stops working: a duration from now, or a time. */
     readonly expires?: DurationInput | Temporal.Instant
+    /**
+     * The id of the run the URL resumes: it answers 404 unless that run owns the token. Inside a workflow it is the run
+     * the code belongs to; null makes a URL for whichever run owns the token when it is requested.
+     */
+    readonly run?: string | null
 }
 
 /** A step, sleep, wait or child of a run, as `workflow.find()` gives it. */
@@ -513,17 +520,18 @@ export class WorkflowManager extends WorkflowStarter {
     }
 
     /**
-     * Gives `value` to the run that owns the token. Inside a database transaction, the resume happens when it commits,
-     * and never if it rolls back.
+     * Gives `value` to the run that owns the token; with `run`, only when that run (by id) owns it. Inside a database
+     * transaction, the resume happens when it commits, and never if it rolls back.
      */
-    async resume(token: TokenLike<unknown>, value: unknown): Promise<Resumed> {
+    async resume(token: TokenLike<unknown>, value: unknown, options: { readonly run?: string } = {}): Promise<Resumed> {
         const key = tokenKey(token, 'workflow.resume()')
         refuseOutsideStep(`resumed the token "${key}"`)
         const encoded = this.#resumeValue(key, value)
         const deliver = async (): Promise<Resumed> => {
             const store = this.store()
             const now = this.#options.clock.now()
-            const delivery = await store.resume(key, encoded, now)
+            const delivery =
+                options.run === undefined ? await store.resume(key, encoded, now) : await store.resume(key, encoded, now, options.run)
             if (delivery.kind === 'not-found') return 'not-found'
             if (delivery.kind === 'queued') return 'buffered'
             // A run that is advancing now finds the value when it releases; its next advance is queued then.
@@ -609,22 +617,36 @@ export class WorkflowManager extends WorkflowStarter {
 
     /**
      * A signed URL that resumes the token with `value` when it is requested (GET or POST): for links in emails. The
-     * route answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or expired.
+     * route answers 202, 404 when the run the URL is for does not own the token (or, for a URL made outside a workflow
+     * without `run`, when no unfinished run does), and 403 when the signature is wrong or expired.
      */
     resumeUrl(token: TokenLike<unknown>, value: unknown, options: ResumeUrlOptions = {}): string {
         const key = tokenKey(token, 'workflow.resumeUrl()')
-        return this.#signedUrl(key, this.#resumeValue(key, value), options)
+        return this.#signedUrl('workflow.resumeUrl()', key, this.#resumeValue(key, value), options)
     }
 
     /** A signed URL that resumes the token with the JSON body POSTed to it: for services that call back. */
     webhookUrl(token: TokenLike<unknown>, options: ResumeUrlOptions = {}): string {
-        return this.#signedUrl(tokenKey(token, 'workflow.webhookUrl()'), null, options)
+        return this.#signedUrl('workflow.webhookUrl()', tokenKey(token, 'workflow.webhookUrl()'), null, options)
     }
 
-    #signedUrl(token: string, value: string | null, options: ResumeUrlOptions): string {
+    /** The run a URL is for: the one given, else the run the calling code belongs to; null for any run. */
+    #urlRun(helper: string, options: ResumeUrlOptions): string | null {
+        const run = options.run === undefined ? (workflowReplaySlot.get()?.run ?? null) : options.run
+        if (run !== null && (typeof run !== 'string' || run === '')) {
+            throw new InvalidWorkflowError(
+                `${helper} takes the id of the run the URL resumes, { run: run.id }, or null for any run that owns the token; it was given ${JSON.stringify(run)}.`,
+            )
+        }
+        return run
+    }
+
+    #signedUrl(helper: string, token: string, value: string | null, options: ResumeUrlOptions): string {
+        const run = this.#urlRun(helper, options)
         const address = new URL(url.to(resumePath))
         address.searchParams.set('workflow_token', token)
         if (value !== null) address.searchParams.set('workflow_value', value)
+        if (run !== null) address.searchParams.set('workflow_run', run)
         const { expires } = options
         const at =
             expires === undefined

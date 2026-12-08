@@ -570,6 +570,41 @@ describe('live props', () => {
         assert.deepStrictEqual(Object.keys(inside.liveProps ?? {}), ['stats.open'])
     })
 
+    test('a request value that cannot be in a channel name answers 404 and is not reported; a mistake in the code still fails', async () => {
+        const Placed = defineEvent<{ orderId: string }>('orders.placed', {
+            broadcast: { on: ({ orderId }) => privateChannel(`orders.${orderId}`) },
+        })
+        const Broken = defineEvent<{ orderId: string }>('orders.broken', {
+            broadcast: { on: ({ orderId }) => privateChannel(`private-orders.${orderId}`) },
+        })
+        const app = await inertiaApp((route) => {
+            route.get('/orders/{order}', (request) =>
+                inertia.render('Home', { status: inertia.live('placed').on(Placed, { orderId: request.param('order') }) }),
+            )
+            route.get('/broken/{order}', (request) =>
+                inertia.render('Home', { status: inertia.live('placed').on(Broken, { orderId: request.param('order') }) }),
+            )
+        })
+        const logs = app.resolve(LogManager).fake()
+        const page = (await app.get('/orders/42', { headers: visit() })).inertiaPage()
+        assert.deepStrictEqual(page.liveProps?.status, {
+            listeners: [{ channel: { name: 'orders.42', type: 'private' }, events: ['orders.placed'] }],
+        })
+        for (const order of ['a%20b', 'a:b', 'a%0Ab', '%E2%98%83', 'x'.repeat(200)]) {
+            ;(await app.get(`/orders/${order}`, { headers: visit() })).assertNotFound()
+            ;(await app.get(`/orders/${order}`)).assertNotFound()
+        }
+        logs.assertNotLogged('error', /channel/)
+        ;(await app.get('/broken/42', { headers: visit() })).assertServerError()
+        logs.assertLogged('error', /privateChannel\('private-orders\.42'\): the prefix comes from the helper/)
+        // Outside a response, .on() throws the channel's own error.
+        assert.throws(() => inertia.live(1).on(Placed, { orderId: 'a b' }), {
+            code: 'E_INVALID_CHANNEL',
+            reason: 'characters',
+            message: /a channel's name has letters/,
+        })
+    })
+
     test('one that listens for nothing fails the response, and .on() says what it needs', async () => {
         const app = await page(() => ({ status: inertia.live('shipped') }))
         const logs = app.resolve(LogManager).fake()

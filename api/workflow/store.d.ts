@@ -196,9 +196,9 @@ export interface WorkflowStore {
     /**
      * Adds a value, as plain data text, to the end of the list the token's owner keeps for it. `due` when the owner
      * waits for this value: a run that is `waiting` is then due at `now`. Of two calls for one token, each value gets a
-     * number of its own.
+     * number of its own. With `run`, the value is added only when that run owns the token; otherwise `not-found`.
      */
-    resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery>;
+    resume(token: string, value: string, now: Temporal.Instant, run?: string): Promise<Delivery>;
     /** The id of the unfinished run that owns the token and waits for a value of it now, or null. */
     waiting(token: string): Promise<string | null>;
     /** Replaces the run's attributes. False, and nothing saved, when the run is not `running` under `lease`. */
@@ -251,7 +251,7 @@ export declare class MemoryWorkflowStore implements WorkflowStore {
     record(id: string, lease: string, entry: Entry): Promise<boolean>;
     wait(id: string, lease: string, token: string, number: number): Promise<Waited>;
     stopWaiting(id: string, lease: string, token: string): Promise<boolean>;
-    resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery>;
+    resume(token: string, value: string, now: Temporal.Instant, run?: string): Promise<Delivery>;
     waiting(token: string): Promise<string | null>;
     setAttributes(id: string, lease: string, attributes: RunAttributes): Promise<boolean>;
     renew(id: string, lease: string, duration: number): Promise<boolean>;
