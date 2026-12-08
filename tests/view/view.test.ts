@@ -448,6 +448,13 @@ describe('html: JavaScript in <script>', () => {
         })
         assert.throws(() => html`<script>var a = 'x ${'y'} z'</script>`, json)
         assert.throws(() => html`<script>var a = \`x ${'y'} z\`</script>`, json)
+        const quotes = {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message: `A value inside <script> is inserted as a complete JSON literal, quotes included: remove the quotes around \${…}.`,
+        }
+        assert.throws(() => html`<script>var a = "${'y'} b"</script>`, quotes)
+        assert.throws(() => html`<script>var a = 'b ${'y'}'</script>`, quotes)
+        assert.throws(() => html`<script>var a = \`${'y'}\`</script>`, quotes)
         assert.throws(() => html`<script>var a = \`\${b} ${'y'}\`</script>`, json)
         assert.throws(() => html`<script>// note ${'y'}\n</script>`, json)
         assert.throws(() => html`<script>/* ${'y'} */</script>`, json)
