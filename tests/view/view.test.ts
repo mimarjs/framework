@@ -446,6 +446,13 @@ describe('html: SVG and MathML', () => {
             message:
                 'Markup with <title> holding other tags cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads it as SVG or MathML. Write it in the same template as the <svg>.',
         })
+        // a value in a <script> was written as JavaScript; inside SVG, a browser reads character references in it
+        assert.throws(() => html`<svg>${html`<script>x(${1})</script>`}</svg>`, {
+            ...refused,
+            message:
+                'Markup with a <script> holding code cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads character references in it there. Put the script outside the <svg>.',
+        })
+        assert.equal(html`<svg>${html`<script href="${'/a.js'}"></script>`}</svg>`.toString(), '<svg><script href="/a.js"></script></svg>')
         assert.throws(() => html`<svg>${html`<![CDATA[ > ]]>${'x'}`}</svg>`, {
             ...refused,
             message:

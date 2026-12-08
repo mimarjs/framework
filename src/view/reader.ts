@@ -855,15 +855,20 @@ export class Reader {
 
     /**
      * Markup from a value holds a tag that is raw text in HTML (where it was checked) but markup in SVG and MathML: it
-     * reads the same only when that text holds no other tag.
+     * reads the same only when that text holds no other tag. A <script>'s values were written as JavaScript, which a
+     * browser does not read as such there (it reads character references in it, as in a value inside an SVG <script>).
      */
     #checkInserted(name: string): void {
         const text = this.#text
         let end = this.#index + 1
         while (end < text.length && !(text[end] === '<' && tagAt(text, end, `</${name}`, true))) end++
         if (name === 'plaintext' || end >= text.length) end = text.length
-        if (text.slice(this.#index + 1, end).includes('<')) {
+        const content = text.slice(this.#index + 1, end)
+        if (content.includes('<')) {
             this.#refusal = `Markup with <${name}> holding other tags cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads it as SVG or MathML. Write it in the same template as the <svg>.`
+        } else if (name === 'script' && /[^\t\n\f\r ]/.test(content)) {
+            this.#refusal =
+                'Markup with a <script> holding code cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads character references in it there. Put the script outside the <svg>.'
         }
     }
 
