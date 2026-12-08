@@ -85,12 +85,37 @@ class HealthCheckTimeoutError extends MimarError {
 }
 
 /** A route's clock: started with its first middleware, stopped once its handler has answered. */
-interface Deadline {
-    /** Rejects with the 503 when the route's time runs out. */
-    readonly reached: Promise<never>
+class Deadline {
     /** The 503, once the time has run out. */
-    expired(): HttpError | null
-    stop(): void
+    expired: HttpError | null = null
+    readonly #timer: ReturnType<typeof setTimeout>
+    #reject: ((error: HttpError) => void) | null = null
+
+    constructor(limit: number, expire: () => HttpError) {
+        this.#timer = setTimeout(() => {
+            this.expired = expire()
+            this.#reject?.(this.expired)
+        }, limit)
+    }
+
+    /** The handler's answer, or the 503 when the time runs out first. The clock stops either way. */
+    async race<T>(answer: Promise<T>): Promise<T> {
+        try {
+            const reached = new Promise<never>((_resolve, reject) => {
+                // The time may have run out while the body was read.
+                if (this.expired !== null) reject(this.expired)
+                else this.#reject = reject
+            })
+            return await Promise.race([answer, reached])
+        } finally {
+            this.stop()
+        }
+    }
+
+    stop(): void {
+        clearTimeout(this.#timer)
+        this.#reject = null
+    }
 }
 
 export interface ErrorHandling {
@@ -247,16 +272,16 @@ export class HttpKernel {
                 raw: incoming,
                 signal: client.signal,
             },
-            async (response, head, signal, secure) => {
+            (response, head, signal, secure) => {
+                if (response.statusCode < 400 || incoming.complete) return writeToNode(response, outgoing, head, signal, secure)
                 // A refusal sent before the body has arrived in full (over a limit, too slow, not wanted) closes the
                 // connection once it is written: otherwise Node would go on reading whatever the client still sends.
                 // Node may hold the rest of the body already, parsed once this turn of the event loop ends: a body
                 // that has arrived in full keeps the connection, and the requests after it are answered.
-                if (response.statusCode >= 400 && !incoming.complete) {
-                    await new Promise((resolve) => setImmediate(resolve))
+                return new Promise((resolve) => setImmediate(resolve)).then(() => {
                     if (!incoming.complete) closeAfterAnswer(socket, outgoing, this.#closing)
-                }
-                return writeToNode(response, outgoing, head, signal, secure)
+                    return writeToNode(response, outgoing, head, signal, secure)
+                })
             },
         ).catch((error: unknown) => {
             this.#options.errors.report(error, { during: 'writing the response' })
@@ -559,31 +584,24 @@ export class HttpKernel {
         limit: number,
         run: (request: HttpRequest) => Promise<HttpResponse>,
     ): Promise<HttpResponse> {
-        let timer: ReturnType<typeof setTimeout> | undefined
-        let expired: HttpError | null = null
-        const reached = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
-                expired = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
-                this.#aborts.get(request)?.abort(expired)
-                this.#options.errors.report(expired, { route: route.path })
-                reject(expired)
-            }, limit)
+        const deadline = new Deadline(limit, () => {
+            const expired = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
+            this.#aborts.get(request)?.abort(expired)
+            this.#options.errors.report(expired, { route: route.path })
+            return expired
         })
-        reached.catch(() => {})
-        const stop = () => clearTimeout(timer)
-        this.#deadlines.set(request, { reached, expired: () => expired, stop })
+        this.#deadlines.set(request, deadline)
         try {
             return await run(request)
         } finally {
-            stop()
+            deadline.stop()
         }
     }
 
     async #handler(route: ResolvedRoute, request: HttpRequest): Promise<HttpResponse> {
         const deadline = this.#deadlines.get(request)
         // The route ran out of time in its middleware: the handler does not start.
-        const expired = deadline?.expired() ?? null
-        if (expired !== null) throw expired
+        if (deadline?.expired) throw deadline.expired
         if (route.kind === 'mount') return this.#mounted(route, request, deadline)
         if (route.kind === 'handler' && request.method !== 'GET' && request.method !== 'HEAD') {
             // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
@@ -600,12 +618,7 @@ export class HttpKernel {
             return this.#checked(returned, route)
         }
         const result = Promise.resolve(returned)
-        if (deadline === undefined) return this.#checked(await result, route)
-        try {
-            return this.#checked(await Promise.race([result, deadline.reached]), route)
-        } finally {
-            deadline.stop()
-        }
+        return this.#checked(await (deadline === undefined ? result : deadline.race(result)), route)
     }
 
     /**
@@ -643,15 +656,7 @@ export class HttpKernel {
             signal: request.signal,
         } as RequestInit)
         const answered = Promise.resolve((route.handler as unknown as (request: Request) => Response | Promise<Response>)(web))
-        let response: Response
-        if (deadline === undefined) response = await answered
-        else {
-            try {
-                response = await Promise.race([answered, deadline.reached])
-            } finally {
-                deadline.stop()
-            }
-        }
+        const response = await (deadline === undefined ? answered : deadline.race(answered))
         if (refused instanceof HttpError) throw refused
         return fromWebResponse(response)
     }
