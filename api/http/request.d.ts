@@ -30,7 +30,7 @@ export declare function mediaTypeOf(header: string | null): string;
 export declare function checkCharset(header: string | null): void;
 /** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
 export declare function isJsonType(type: string): boolean;
-/** Parses JSON, refusing prototype keys and nesting deeper than `depth`. */
+/** Parses JSON into objects without a prototype, refusing the `__proto__` key and nesting deeper than `depth`. */
 export declare function parseJsonBody(text: string, depth: number): unknown;
 export declare class HttpRequest<Params = {}> {
     #private;

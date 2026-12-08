@@ -233,6 +233,11 @@ describe('safety limits', () => {
         const proto = await send('{"__proto__":{"admin":true}}')
         assert.equal(proto.status, 400)
         assert.deepEqual(await proto.json(), { message: 'The JSON body contains the forbidden key "__proto__".' })
+        assert.equal((await send('{"a":{"\\u005f_proto__":{"admin":true}}}')).status, 400)
+        // Parsed objects have no prototype, so constructor and prototype are keys like any other.
+        const kept = await send('{"constructor":{"prototype":{"admin":true}},"prototype":1}')
+        assert.deepEqual(await kept.json(), { constructor: { prototype: { admin: true } }, prototype: 1 })
+        assert.equal(({} as Record<string, unknown>).admin, undefined)
         assert.deepEqual(await (await send('{"a":[1,{"b":2}]}')).json(), { a: [1, { b: 2 }] })
     })
 
@@ -340,7 +345,7 @@ describe('safety limits', () => {
 
     test('form field names never reach a prototype, and lists stay within the field limit', () => {
         const limits = { maxFields: 1000, maxDepth: 32 }
-        for (const body of ['a[__proto__][x]=1', '__proto__[x]=1', 'a[constructor][prototype][x]=1', 'a[prototype]=1', 'constructor=1']) {
+        for (const body of ['a[__proto__][x]=1', '__proto__[x]=1', '__proto__=1', 'a[b][__proto__]=1']) {
             assert.throws(
                 () => parseForm(body, limits),
                 (error: unknown) => {
@@ -352,6 +357,16 @@ describe('safety limits', () => {
         }
         assert.throws(() => buildForm([['a[__proto__][x]', '1']], limits), { status: 400 })
         assert.equal(({} as Record<string, unknown>).x, undefined)
+        // Containers have no prototype, so constructor and prototype are keys like any other.
+        const kept = parseForm('constructor=1&a[constructor][prototype][x]=2&a[prototype]=3', limits)
+        assert.equal(Object.getPrototypeOf(kept), null)
+        assert.equal(kept.constructor, '1')
+        const a = kept.a as Record<string, unknown>
+        assert.equal(Object.getPrototypeOf(a), null)
+        assert.equal(a.prototype, '3')
+        assert.deepEqual(JSON.parse(JSON.stringify(a.constructor)), { prototype: { x: '2' } })
+        assert.equal(({} as Record<string, unknown>).x, undefined)
+        assert.equal(Object.prototype.constructor, Object)
         // An index is a position in the list, up to 10,000; the holes it leaves count as items.
         assert.throws(() => parseForm('a[10001]=1', { maxFields: 100_000, maxDepth: 32 }), { status: 400 })
         assert.throws(() => parseForm('a0[999]=1&a1[999]=1', limits), {

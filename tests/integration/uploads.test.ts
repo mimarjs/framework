@@ -225,11 +225,14 @@ describe('uploads', () => {
         assert.equal((await send('multipart/form-data', 'anything')).status, 400)
         assert.equal((await send('multipart/form-data; boundary=', 'anything')).status, 400)
         const field = (name: string) => `--B\r\nContent-Disposition: form-data; name="${name}"\r\n\r\nx\r\n--B--\r\n`
-        for (const name of ['a[__proto__][x]', '__proto__', 'a[constructor][prototype]']) {
+        for (const name of ['a[__proto__][x]', '__proto__', 'a[b][__proto__]']) {
             const response = await send('multipart/form-data; boundary=B', field(name))
             assert.equal(response.status, 400, name)
             assert.match(((await response.json()) as { message: string }).message, /forbidden key/)
         }
+        // containers have no prototype: constructor and prototype are field names like any other
+        const kept = await send('multipart/form-data; boundary=B', field('a[constructor][prototype]'))
+        assert.notEqual(kept.status, 400)
         assert.equal(({} as Record<string, unknown>).x, undefined)
         await instance.app.close()
     })

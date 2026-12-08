@@ -1,8 +1,9 @@
 // Form bodies: application/x-www-form-urlencoded with Laravel's bracket notation. `tags[]=a&tags[]=b` is a list,
-// `meta[title]=x` an object, `items[0][name]=x` a list of objects. Objects have no prototype; prototype keys are refused.
+// `meta[title]=x` an object, `items[0][name]=x` a list of objects. Objects have no prototype, so `constructor` and
+// `prototype` are keys like any other; `__proto__`, which code that copies the values may still treat as the prototype, is refused.
 import { HttpError } from '../errors/index.ts'
 
-const forbidden: readonly string[] = ['__proto__', 'constructor', 'prototype']
+const forbidden: readonly string[] = ['__proto__']
 
 type Container = Record<string, unknown> | unknown[]
 

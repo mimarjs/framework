@@ -35,7 +35,9 @@ export function sizeBytes(size: SizeInput): number {
     return parseSizeBytes(String(size)) ?? Number(size)
 }
 
-const forbiddenKeys: readonly string[] = ['__proto__', 'constructor', 'prototype']
+// Parsed objects have no prototype, so `constructor` and `prototype` are keys like any other; `__proto__` is refused,
+// since code that copies the values into an ordinary object may still treat it as the prototype.
+const forbiddenKeys: readonly string[] = ['__proto__']
 
 /** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
 export function mediaTypeOf(header: string | null): string {
@@ -111,7 +113,7 @@ function typeMatches(pattern: string, type: string): boolean {
     return (patternSub === '*' && patternMain === main) || (patternMain === '*' && patternSub === sub)
 }
 
-/** Parses JSON, refusing prototype keys and nesting deeper than `depth`. */
+/** Parses JSON into objects without a prototype, refusing the `__proto__` key and nesting deeper than `depth`. */
 export function parseJsonBody(text: string, depth: number): unknown {
     let value: unknown
     try {
