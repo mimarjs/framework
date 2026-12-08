@@ -74,6 +74,23 @@ function lockTaken(error: unknown): boolean {
     return code === 'EEXIST' || (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))
 }
 
+/**
+ * Runs a file operation, again a few times on Windows while it fails with EPERM, EACCES or EBUSY: there a session file
+ * that another request holds open to read refuses to be replaced, and one being replaced refuses to be read, for a moment.
+ */
+async function retryOnWindows<T>(operation: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt++) {
+        try {
+            return await operation()
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code
+            const transient = process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')
+            if (!transient || attempt === 10) throw error
+            await wait(attempt * 5)
+        }
+    }
+}
+
 /** One file per session in a folder (storage/framework/sessions). Saves from several processes are serialized with lock files. */
 export class FileSessionStore implements SessionStore {
     readonly #directory: string
@@ -93,7 +110,7 @@ export class FileSessionStore implements SessionStore {
     async read(id: string): Promise<SessionData | null> {
         let text: string
         try {
-            text = await readFile(this.#path(id), 'utf8')
+            text = await retryOnWindows(() => readFile(this.#path(id), 'utf8'))
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
             throw error
@@ -115,7 +132,12 @@ export class FileSessionStore implements SessionStore {
         // Written next to the target and renamed, so a reader never sees half a file.
         const temporary = `${path}.${randomUUID()}.tmp`
         await writeFile(temporary, JSON.stringify({ expiresAt: expiresAt.epochMilliseconds, data }), { mode: 0o600 })
-        await rename(temporary, path)
+        try {
+            await retryOnWindows(() => rename(temporary, path))
+        } catch (error) {
+            await rm(temporary, { force: true })
+            throw error
+        }
     }
 
     async destroy(id: string): Promise<void> {

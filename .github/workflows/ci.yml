@@ -74,6 +74,8 @@ jobs:
               with:
                   node-version: "26.x"
                   check-latest: true
+                  # The job installs nothing with pnpm, and setup-node caches the packageManager's store by default.
+                  package-manager-cache: false
             - run: node tools/audit.ts
 
     # The performance budgets in benchmarks/budgets.json, measured on the runner. Servers compared with each other run in
