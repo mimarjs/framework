@@ -66,6 +66,56 @@ describe('path containment', () => {
         })
     })
 
+    test('refuses Windows device names and names ending in a dot or a space, on every system', () => {
+        const device = /is reserved for a device on Windows \(CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9\)/
+        for (const name of ['CON', 'con', 'prn', 'Aux', 'nul', 'com1', 'COM9', 'lpt1', 'LPT9', 'com\u00b9', 'LPT\u00b2', 'lpt\u00b3']) {
+            for (const path of [name, `${name}.txt`, `${name}.tar.gz`, `reports/${name}`, `reports/${name}.csv/x.txt`, `${name} .txt`]) {
+                for (const check of [filePath, directoryPath]) {
+                    assert.throws(
+                        () => check(path),
+                        (error) => error instanceof UnsafePathError && error.code === 'E_STORAGE_PATH' && device.test(error.message),
+                        path,
+                    )
+                }
+            }
+        }
+        assert.throws(() => filePath('reports/aux.txt'), {
+            message:
+                'The path "reports/aux.txt" cannot be used on a disk: the name "aux.txt" is reserved for a device on Windows (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), and refused on every system.',
+        })
+        const trailing = /ends with a dot or a space, which Windows drops/
+        for (const path of ['a.', 'report.txt.', 'a ', 'reports./x.txt', 'reports /x.txt', '...', '.. ', 'x/. ', 'x/.. ']) {
+            for (const check of [filePath, directoryPath]) {
+                assert.throws(
+                    () => check(path),
+                    (error) => error instanceof UnsafePathError && error.code === 'E_STORAGE_PATH' && trailing.test(error.message),
+                    path,
+                )
+            }
+        }
+        assert.throws(() => filePath('notes/draft.'), {
+            message:
+                'The path "notes/draft." cannot be used on a disk: the name "draft." ends with a dot or a space, which Windows drops, and is refused on every system.',
+        })
+        // Names that only look like them are names.
+        for (const path of [
+            'console.txt',
+            'auxiliary/a.txt',
+            'com10.txt',
+            'lpt0',
+            'com',
+            'nul_1.txt',
+            'my con.txt',
+            '.hidden',
+            'a.b',
+            ' a',
+            'a/./b',
+        ]) {
+            assert.equal(filePath(path), path.replace('/./', '/'), path)
+        }
+        assert.equal(directoryPath('./reports/.'), 'reports')
+    })
+
     test('joinPath checks the folder and the name, and a name holds no /', () => {
         assert.equal(joinPath('avatars', 'a.png'), 'avatars/a.png')
         assert.equal(joinPath('', 'a.png'), 'a.png')
