@@ -16,7 +16,15 @@ import { tracing } from '../tracing/index.ts'
 import { Batch, type BatchOptions, type BatchSpec, BatchStore, type ChainSpec, PendingBatch, PendingChain } from './batches.ts'
 import { DatabaseQueueDriver } from './database.ts'
 import { NullQueueDriver, type QueueDriver, type QueueDriverFactory } from './driver.ts'
-import { checkPayload, decodeEnvelope, type Envelope, encodeEnvelope, type StoredCall, type StoredChain } from './envelope.ts'
+import {
+    checkPayload,
+    decodeEnvelope,
+    type Envelope,
+    encodeEnvelope,
+    encodeStoredEnvelope,
+    type StoredCall,
+    type StoredChain,
+} from './envelope.ts'
 import { FailedJobStore } from './failed.ts'
 import { QueueFake } from './fake.ts'
 import { type AnyJob, type DispatchOptions, type AnyJobCall, JobDispatcher } from './job.ts'
@@ -242,9 +250,12 @@ export class QueueManager extends JobDispatcher {
         checkPayload(job.name, payload)
         // The context is the dispatcher's at the moment of the call.
         const envelope = this.#envelope(job, payload)
-        return (options) =>
-            this.#afterCommit(options.beforeCommit, helper, envelope.id, () =>
-                this.#push(job, envelope, this.#where(job, options), options.delay),
+        return async (options) =>
+            this.#afterCommit(
+                options.beforeCommit,
+                helper,
+                envelope.id,
+                this.#stage(job, envelope, this.#where(job, options), options.delay),
             )
     }
 
@@ -259,28 +270,37 @@ export class QueueManager extends JobDispatcher {
     }
 
     /**
-     * Queues one job now: the fake catches it, a sync connection runs it, or its driver stores it. Gives its id, or
-     * null when a unique job like it is queued already.
+     * Makes one job ready to queue, and gives what queues it: the fake catches it, a sync connection runs it, or its
+     * driver stores it. A job too large to store is refused here, at its dispatch, even when it is queued after a
+     * commit. What it gives resolves to the job's id, or to null when a unique job like it is queued already.
      */
-    async #push(job: AnyJob, envelope: Envelope, where: Where, delay: number, unique = true): Promise<string | null> {
+    #stage(job: AnyJob, envelope: Envelope, where: Where, delay: number): () => Promise<string | null> {
         if (this.#faked(job)) {
-            this.#fake!.fake.record(job, envelope, { ...where, delay })
-            return envelope.id
+            return async () => {
+                this.#fake!.fake.record(job, envelope, { ...where, delay })
+                return envelope.id
+            }
         }
         if (this.isSync(where.connection)) {
-            await this.#runSync(job, envelope, where.connection, where.queue)
-            return envelope.id
+            return async () => {
+                await this.#runSync(job, envelope, where.connection, where.queue)
+                return envelope.id
+            }
         }
         const driver = this.driver(where.connection)
-        let stored = envelope
-        if (unique && job.uniqueFor !== null) {
-            const key = this.#uniqueKey(job, envelope.payload)
-            const lock = this.cache.lock(key, `${job.uniqueFor}ms`)
-            if (!(await lock.acquire())) return null
-            stored = { ...envelope, unique: { key, owner: lock.owner } }
+        const lock = job.uniqueFor === null ? null : this.cache.lock(this.#uniqueKey(job, envelope.payload), `${job.uniqueFor}ms`)
+        const stored = lock === null ? envelope : { ...envelope, unique: { key: lock.name, owner: lock.owner } }
+        const text = this.#encode(where.connection, stored)
+        return async () => {
+            if (lock !== null && !(await lock.acquire())) return null
+            await driver.push(where.queue, text, delay)
+            return envelope.id
         }
-        await driver.push(where.queue, encodeEnvelope(stored), delay)
-        return envelope.id
+    }
+
+    /** The envelope as `connection` stores it; refused when too large, unless the connection keeps nothing (`null`). */
+    #encode(connection: string, envelope: Envelope): string {
+        return this.driver(connection) instanceof NullQueueDriver ? encodeEnvelope(envelope) : encodeStoredEnvelope(envelope)
     }
 
     /** Runs `work` now, or, inside a database transaction, once it commits, and never if it rolls back. */
@@ -317,7 +337,7 @@ export class QueueManager extends JobDispatcher {
         }
         const chain: StoredChain = { next: spec.rest, catchJob: spec.storedCatch }
         const envelope: Envelope = { ...this.#envelope(first.job, first.payload), chain }
-        return this.#afterCommit(false, 'queue.chain().dispatch()', envelope.id, () => this.#push(first.job, envelope, where, spec.delay))
+        return this.#afterCommit(false, 'queue.chain().dispatch()', envelope.id, this.#stage(first.job, envelope, where, spec.delay))
     }
 
     /**
@@ -347,17 +367,21 @@ export class QueueManager extends JobDispatcher {
             const fields = { id, name: spec.name, total, pending: total, failed: 0, failedJobIds: [] }
             return new Batch({ ...fields, createdAt: this.#options.clock.now(), cancelledAt: null, finishedAt: null }, async () => {})
         }
+        // Encoded before the batch is recorded, so that a job too large to store leaves no batch behind.
+        const prepared = spec.jobs.map((call) => {
+            const envelope: Envelope = { ...this.#envelope(call.job, call.payload), batch: id }
+            const where = this.#where(call.job, spec)
+            return { call, envelope, where, text: this.isSync(where.connection) ? null : this.#encode(where.connection, envelope) }
+        })
         const batch = await this.batches().create(id, spec.name, spec.jobs.length, spec.options)
-        const prepared = spec.jobs.map((call) => ({ call, envelope: { ...this.#envelope(call.job, call.payload), batch: id } }))
         await this.#afterCommit(false, 'queue.batch().dispatch()', undefined, async () => {
             if (prepared.length === 0) {
                 await this.#callbacks(id, spec.options, { runThen: true, runCatch: false, runFinally: true }, null)
                 return
             }
             const groups = new Map<string, Where & { envelopes: string[] }>()
-            for (const { call, envelope } of prepared) {
-                const where = this.#where(call.job, spec)
-                if (this.isSync(where.connection)) {
+            for (const { call, envelope, where, text } of prepared) {
+                if (text === null) {
                     // A job that fails is the batch's to count: the others still run.
                     await this.#runSync(call.job, envelope, where.connection, where.queue).catch((error: unknown) => {
                         this.#options.app.report(error, { job: call.job.name, id: envelope.id, batch: id })
@@ -367,7 +391,7 @@ export class QueueManager extends JobDispatcher {
                 // Batched jobs skip uniqueFor: a skipped job would leave its batch waiting for ever.
                 const key = `${where.connection}\u0000${where.queue}`
                 const group = groups.get(key) ?? { ...where, envelopes: [] }
-                group.envelopes.push(encodeEnvelope(envelope))
+                group.envelopes.push(text)
                 groups.set(key, group)
             }
             for (const group of groups.values()) await this.driver(group.connection).pushMany(group.queue, group.envelopes)
@@ -378,23 +402,28 @@ export class QueueManager extends JobDispatcher {
     /** Queues several jobs at once, with one push per queue where the driver allows it. Gives their ids, as dispatch does. */
     async bulk(jobs: readonly AnyJobCall[]): Promise<(string | null)[]> {
         refuseOutsideStep('dispatched jobs with queue.bulk()')
+        for (const call of jobs) this.#registered(call.job)
+        // Each job is made ready first, so that one too large to store refuses them all before any is queued.
         const prepared = jobs.map((call) => {
-            this.#registered(call.job)
-            return { call, envelope: this.#envelope(call.job, call.payload) }
+            const envelope = this.#envelope(call.job, call.payload)
+            const where = this.#where(call.job, { queue: null, connection: null })
+            if (this.#faked(call.job) || this.isSync(where.connection) || call.job.uniqueFor !== null) {
+                return { envelope, where, push: this.#stage(call.job, envelope, where, 0), text: null }
+            }
+            return { envelope, where, push: null, text: this.#encode(where.connection, envelope) }
         })
         const held = prepared.map(({ envelope }) => envelope.id)
         return this.#afterCommit(false, 'queue.bulk()', held, async () => {
             const ids: (string | null)[] = []
             const groups = new Map<string, Where & { envelopes: string[] }>()
-            for (const { call, envelope } of prepared) {
-                const where = this.#where(call.job, { queue: null, connection: null })
-                if (this.#faked(call.job) || this.isSync(where.connection) || call.job.uniqueFor !== null) {
-                    ids.push(await this.#push(call.job, envelope, where, 0))
+            for (const { envelope, where, push, text } of prepared) {
+                if (push !== null) {
+                    ids.push(await push())
                     continue
                 }
                 const key = `${where.connection}\u0000${where.queue}`
                 const group = groups.get(key) ?? { ...where, envelopes: [] }
-                group.envelopes.push(encodeEnvelope(envelope))
+                group.envelopes.push(text!)
                 groups.set(key, group)
                 ids.push(envelope.id)
             }
@@ -459,7 +488,7 @@ export class QueueManager extends JobDispatcher {
             ...(chain !== null && (chain.next.length > 0 || chain.catchJob !== null) ? { chain } : {}),
             ...(batchCallback !== undefined ? { batchCallback } : {}),
         }
-        await this.#push(job, envelope, this.#where(job, call), 0)
+        await this.#stage(job, envelope, this.#where(job, call), 0)()
     }
 
     /** Whether the batch `id` was cancelled, so its jobs are skipped. */

@@ -528,6 +528,59 @@ describe('dispatching to the database queue', () => {
         })
     })
 
+    test('a job larger than 16 MB when stored is refused at its dispatch, naming it and its size, and nothing is queued', async () => {
+        const runs: number[] = []
+        const Export = defineJob({
+            name: 'reports.export',
+            handle(payload: { rows: string }) {
+                runs.push(payload.rows.length)
+            },
+        })
+        await withQueue([Export, Queued], async (instance) => {
+            const rows = 'x'.repeat(16 * 1024 * 1024)
+            await instance.app.scope(async () => {
+                await assert.rejects(async () => await Export.dispatch({ rows }), {
+                    code: 'E_JOB_TOO_LARGE',
+                    message:
+                        'The job "reports.export" would be stored as 16.1 MB, more than the 16 MB a queued job may take. Pass ids in its payload and load the records inside the job, rather than the records themselves.',
+                })
+                // Inside a transaction too: at the call, not when it commits.
+                await db.transaction(async () => {
+                    await assert.rejects(async () => await Export.dispatch({ rows }), { code: 'E_JOB_TOO_LARGE' })
+                })
+                await assert.rejects(async () => await queue.chain([Export.with({ rows }), Queued.with({ n: 1 })]).dispatch(), {
+                    code: 'E_JOB_TOO_LARGE',
+                })
+                await assert.rejects(queue.bulk([Queued.with({ n: 1 }), Export.with({ rows })]), { code: 'E_JOB_TOO_LARGE' })
+                await assert.rejects(async () => await queue.batch([Queued.with({ n: 2 }), Export.with({ rows })]).dispatch(), {
+                    code: 'E_JOB_TOO_LARGE',
+                })
+                assert.equal(await db.table('job_batches').count(), 0, 'no batch is recorded')
+            })
+            assert.equal(await size(instance), 0)
+            await instance.app.scope(() => Export.dispatch({ rows: 'x'.repeat(15 * 1024 * 1024) }))
+            assert.equal((await work(instance)).processed, 1)
+            assert.deepEqual(runs, [15 * 1024 * 1024])
+        })
+    })
+
+    test('a refused unique job leaves its lock free', async () => {
+        const Sync = defineJob({
+            name: 'sync-account',
+            uniqueFor: '1 hour',
+            uniqueBy: (payload) => payload.account,
+            handle(_payload: { account: number; notes?: string }) {},
+        })
+        await withQueue([Sync], async (instance) => {
+            await instance.app.scope(async () => {
+                await assert.rejects(async () => await Sync.dispatch({ account: 1, notes: 'x'.repeat(16 * 1024 * 1024) }), {
+                    code: 'E_JOB_TOO_LARGE',
+                })
+                assert.notEqual(await Sync.dispatch({ account: 1 }), null)
+            })
+        })
+    })
+
     test('a delay holds the job until its time', async () => {
         await withQueue([Queued], async (instance) => {
             await instance.app.scope(() => Queued.dispatch({ n: 1 }).delay('10 minutes'))

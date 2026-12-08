@@ -91,6 +91,35 @@ export function encodeEnvelope(envelope: Envelope): string {
     return encodePlainData(envelope)
 }
 
+/**
+ * The most a stored job may take, in bytes of its envelope: 16 MB, well under MySQL's default `max_allowed_packet` of
+ * 64 MB, so that one dispatch cannot fill the queue's store.
+ */
+export const maxJobBytes = 16 * 1024 * 1024
+
+/** Thrown at dispatch when a job would be stored larger than `maxJobBytes`. */
+export class JobTooLargeError extends MimarError {
+    constructor(job: string, bytes: number) {
+        // Rounded up, so a job just over the limit does not read as 16.0 MB.
+        const size = Math.ceil(bytes / 104_857.6) / 10
+        super(
+            'E_JOB_TOO_LARGE',
+            `The job "${job}" would be stored as ${size.toFixed(1)} MB, more than the ${maxJobBytes / 1_048_576} MB a queued job may take. Pass ids in its payload and load the records inside the job, rather than the records themselves.`,
+        )
+    }
+}
+
+/** Encodes an envelope for a driver to store, or throws JobTooLargeError when it is larger than `maxJobBytes`. */
+export function encodeStoredEnvelope(envelope: Envelope): string {
+    const text = encodeEnvelope(envelope)
+    // A UTF-16 unit is at most three UTF-8 bytes, so most envelopes need no count.
+    if (text.length * 3 > maxJobBytes) {
+        const bytes = Buffer.byteLength(text)
+        if (bytes > maxJobBytes) throw new JobTooLargeError(envelope.name, bytes)
+    }
+    return text
+}
+
 /** Thrown when a stored job cannot be read: it was not written by this framework, or was changed. */
 export class UnreadableJobError extends MimarError {
     constructor(detail: string) {
