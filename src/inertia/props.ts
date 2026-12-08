@@ -1,5 +1,6 @@
 // The prop kinds a page can hold besides plain values and functions. Each is an immutable value: a method such as
 // `.merge()` or `.once()` returns a new one. The resolver in resolve.ts reads them.
+import { config } from '../config/index.ts'
 import { HttpError, MimarError } from '../errors/index.ts'
 import {
     type AnyEvent,
@@ -241,9 +242,10 @@ export interface LiveListener {
 /**
  * The channels an event's `broadcast.on` gives. During a request, a name its own text cannot make (a value from the
  * request with a space or a colon in it, or too long) answers 404, as a route parameter that matches nothing does;
- * every other mistake in naming a channel is the code's, and fails as it is.
+ * every other mistake in naming a channel is the code's, and fails as it is. The 404 is not reported, so with APP_DEBUG
+ * its message says why, for a name the code itself spoils; otherwise it is a plain 404, as its message is shown.
  */
-function channelsFor(on: () => unknown): unknown {
+function channelsFor(event: string, on: () => unknown): unknown {
     try {
         return on()
     } catch (error) {
@@ -252,7 +254,12 @@ function channelsFor(on: () => unknown): unknown {
             (error.reason === 'characters' || error.reason === 'length') &&
             currentScope()?.kind === 'request'
         ) {
-            throw new HttpError(404)
+            const why = config().app.debug
+                ? `The live prop's event "${event}" has no channel for this request, so it answers 404 (said because APP_DEBUG is true): ${error.message}`
+                : undefined
+            const missing = new HttpError(404, why)
+            missing.cause = error
+            throw missing
         }
         throw error
     }
@@ -317,7 +324,7 @@ export class LiveProp<T> extends InertiaProp<T> {
                     `inertia.live().on(): the event "${event.name}" is not broadcast, so a live prop cannot hear it. Give it broadcast options, or name the channels: .on(event, privateChannel('orders.1')).`,
                 )
             } else {
-                channels = channelsIn(channelsFor(() => broadcast.on(given))) ?? []
+                channels = channelsIn(channelsFor(event.name, () => broadcast.on(given))) ?? []
                 if (channels.length === 0) {
                     invalidLive(
                         `inertia.live().on(): the event "${event.name}" is broadcast on no channel for this payload, so a live prop cannot hear it. Name the channels: .on(event, privateChannel('orders.1')).`,
