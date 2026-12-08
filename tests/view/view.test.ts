@@ -394,6 +394,8 @@ describe('html: JavaScript in <script>', () => {
         assert.throws(() => html`<script>var a = b <!-- ${'y'}\n</script>`, json)
         assert.throws(() => html`<script type="module">var a = "x ${'y'}"</script>`, json)
         assert.throws(() => html`<script type="application/json">{"a": "x ${'y'}"}</script>`, json)
+        // a regular expression after export default
+        assert.throws(() => html`<script type="module">export default /"/; window.x = "a ${';alert(1);'} b"; //"</script>`, json)
     })
 
     test('a value in code is allowed, also inside the substitutions of a template literal and after a regular expression', () => {
@@ -408,6 +410,10 @@ describe('html: JavaScript in <script>', () => {
             `<script>var a = 2 / 2, b = '/'; f("x")</script>`,
         )
         assert.equal(html`<script>var a = /'/g; // it's\nf(${1})</script>`.toString(), `<script>var a = /'/g; // it's\nf(1)</script>`)
+        assert.equal(
+            html`<script type="module">export default /"/; f(${1})</script>`.toString(),
+            '<script type="module">export default /"/; f(1)</script>',
+        )
         // a script that is neither JavaScript nor JSON is not read as JavaScript
         assert.equal(
             html`<script type="text/x-template"><p>It's ${'x'}</p></script>`.toString(),

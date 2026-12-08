@@ -30,8 +30,12 @@ interface State {
     skip: number
 }
 
-/** Words after which a `/` starts a regular expression. */
+/**
+ * Words after which a `/` starts a regular expression. `default` is one: it is a reserved word, so only
+ * `export default` puts a `/` right after it (in a switch, a `:` follows it).
+ */
 const beforeRegex: readonly string[] = Object.freeze([
+    'default',
     'return',
     'typeof',
     'instanceof',
