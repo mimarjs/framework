@@ -122,6 +122,32 @@ describe('check-layers', () => {
         assert.match(problems[1]!, /config\/config\.ts:2: only src\/env reads process\.env/)
     })
 
+    test("an internal provider uses only the public Registrar, as a package's does", () => {
+        const allowed = makeRepository({
+            'src/db/provider.ts': [
+                "import type { Registrar } from '../foundation/index.ts'",
+                'export const register = (app: Registrar) => app.singleton(Pool, () => new Pool())',
+                '',
+            ].join('\n'),
+        })
+        assert.deepEqual(checkLayers(allowed), [])
+        const reaching = makeRepository({
+            'src/db/provider.ts': [
+                "import { defineProvider } from '../foundation/index.ts'",
+                'export const p = (app: Application) => app.container.singleton(Pool, () => new Pool(), { internal: true })',
+                '',
+            ].join('\n'),
+        })
+        const problems = checkLayers(reaching)
+        assert.equal(problems.length, 3)
+        assert.match(problems[0]!, /db\/provider\.ts:1: an internal provider imports `foundation` with `import type` only/)
+        assert.match(
+            problems[1]!,
+            /db\/provider\.ts:2: an internal provider uses only the public Registrar, which has no `\{ internal: true \}`/,
+        )
+        assert.match(problems[2]!, /db\/provider\.ts:2: an internal provider never reaches the Application/)
+    })
+
     test('a module missing from layers.json fails', () => {
         const root = makeRepository({ 'src/mystery/index.ts': 'export {}\n' })
         assert.match(checkLayers(root)[0]!, /module `mystery` is not listed in tools\/layers\.json/)

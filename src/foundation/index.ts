@@ -12,6 +12,7 @@ export {
 } from './discovery.ts'
 export { Exceptions, type ReportHook } from './exceptions.ts'
 export { application, resolve } from './helpers.ts'
+export { defineInstallCommand, type InstallCommandDefinition, type InstallFiles } from './install-command.ts'
 export {
     type AboutValues,
     type ConfigDraft,

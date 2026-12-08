@@ -842,9 +842,10 @@ export class DatabaseManager {
     #driver(driverName: string, connection: string): Driver {
         const factory = this.#options.drivers?.get(driverName) ?? builtInDriver(driverName)
         if (factory === undefined) {
+            const known = ['sqlite', 'pgsql', 'mysql', 'mariadb', ...(this.#options.drivers?.keys() ?? [])]
             throw new InvalidConnectionError(
                 connection,
-                `uses the driver "${driverName}", which does not exist. Use sqlite, pgsql, mysql or mariadb.`,
+                `uses the driver "${driverName}", which does not exist. Use ${known.slice(0, -1).join(', ')} or ${known.at(-1)}, or register one with app.db().extend().`,
             )
         }
         return factory()

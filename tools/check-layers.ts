@@ -11,6 +11,9 @@
 //   9. No tests in src/: they live in tests/<module>/, so src/ holds only what the package ships.
 //  10. A browser-safe module (browserSafe) imports other modules and packages with `import type` only, so its built
 //      code loads nothing from the server.
+//  11. A module's internal provider (src/<module>/provider.ts) uses only the public Registrar, as a package's provider
+//      does: it imports `foundation` with `import type` only, registers no internal binding (`{ internal: true }`) and
+//      never reaches the Application.
 import { readFileSync } from 'node:fs'
 import { dirname, join, normalize, relative, sep } from 'node:path'
 import { type LayerConfig, readJson, readLayers, report, repositoryRoot, walk } from './lib.ts'
@@ -209,6 +212,38 @@ export function checkLayers(root: string): string[] {
                 }
             })
 
+        const internalProvider = own !== null && own !== 'foundation' && file === `${own}/provider.ts`
+        if (internalProvider) {
+            for (const { specifier, line } of valueImports(source, file, src, own)) {
+                const target = specifier.startsWith('.')
+                    ? moduleOf(
+                          relative(src, normalize(join(dirname(join(src, file)), specifier)))
+                              .split(sep)
+                              .join('/'),
+                      )
+                    : null
+                if (target === 'foundation') {
+                    problems.push(
+                        `${where}:${line}: an internal provider imports \`foundation\` with \`import type\` only. It registers through the Registrar its register() is given, as a package's provider does.`,
+                    )
+                }
+            }
+            withoutComments(source)
+                .split('\n')
+                .forEach((text, index) => {
+                    if (/\binternal\s*:\s*true\b/.test(text)) {
+                        problems.push(
+                            `${where}:${index + 1}: an internal provider uses only the public Registrar, which has no \`{ internal: true }\` binding. Bind with app.singleton(), app.bind() or app.instance().`,
+                        )
+                    }
+                    if (/\bApplication\b/.test(text)) {
+                        problems.push(
+                            `${where}:${index + 1}: an internal provider never reaches the Application. Use what the Registrar (register) and Services (boot) give it.`,
+                        )
+                    }
+                })
+        }
+
         if (own !== null && config.browserSafe.includes(own)) {
             for (const { specifier, line } of valueImports(source, file, src, own)) {
                 problems.push(
@@ -260,6 +295,8 @@ export function checkLayers(root: string): string[] {
                 problems.push(`${at}: \`${own}\` must not import \`${targetModule}\`: ${forbidden.why}.`)
                 continue
             }
+            // An internal provider's type imports of foundation (Registrar, Services) are checked by rule 11.
+            if (targetModule === 'foundation' && internalProvider) continue
             if (targetModule === 'foundation' && !config.foundationImporters.includes(own)) {
                 problems.push(`${at}: nothing imports \`foundation\` except ${config.foundationImporters.join(', ')} and the CLI entry.`)
                 continue

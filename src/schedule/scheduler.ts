@@ -137,7 +137,8 @@ export class Scheduler {
                     continue
                 }
                 const { action } = state
-                if (action.kind === 'command' && this.#options.console().get(action.command.name) !== action.command) {
+                // By name, as it runs: a command the application registers under a package's command's name replaces it here too.
+                if (action.kind === 'command' && this.#options.console().get(action.command.name) === undefined) {
                     problems.push({
                         code: 'E_UNREGISTERED_COMMAND',
                         problem: `${source} schedules the command "${action.command.name}", which is not registered. Export it from a file of app/console/commands/, or add it with app.add() in a provider.`,
