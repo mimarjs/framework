@@ -20,6 +20,7 @@ import { MaintenanceMode, maintenance, spoofMethod } from '../../src/http/mainte
 import { cors, defineMiddleware, securityHeaders, trustHosts } from '../../src/http/middleware.ts'
 import { HttpRequest } from '../../src/http/request.ts'
 import { back, events, HttpResponse, json, redirect, stream, text } from '../../src/http/response.ts'
+import { statusOf } from '../../src/http/render.ts'
 import { HttpServer } from '../../src/http/server.ts'
 import type { Middleware } from '../../src/http/types.ts'
 
@@ -469,6 +470,37 @@ describe('errors', () => {
         assert.equal((await call('/teapot')).status, 418)
         await call('/missing')
         assert.deepEqual(reported, [])
+    })
+
+    test("only the framework's errors carry their status to the visitor; another error's status is a reported 500", async () => {
+        class Upstream extends Error {
+            status = 404
+        }
+        const leaky = Object.assign(new Error('upstream said: token=sk_live_123 at http://10.0.0.5/internal'), { status: 403 })
+        const { call, reported } = kernel((route) => {
+            route.get('/leaky', () => Promise.reject(leaky))
+            route.get('/upstream', () => Promise.reject(new Upstream('GET /v1/charges/ch_9 returned 404')))
+            route.get('/abort', () => Promise.reject(new HttpError(403, 'Only the author can do that.')))
+            route.get('/conflict', () => Promise.reject(new MimarError('E_TAKEN', 'That name is taken.', { status: 409 })))
+        })
+        for (const path of ['/leaky', '/upstream']) {
+            const response = await call(path, { headers: { accept: 'application/json' } })
+            assert.equal(response.status, 500, path)
+            assert.deepEqual(await response.json(), { message: 'Server Error' }, path)
+        }
+        assert.deepEqual(reported.length, 2)
+        assert.equal(reported[0], leaky)
+        const forbidden = await call('/abort', { headers: { accept: 'application/json' } })
+        assert.equal(forbidden.status, 403)
+        assert.deepEqual(await forbidden.json(), { message: 'Only the author can do that.' })
+        const conflict = await call('/conflict', { headers: { accept: 'application/json' } })
+        assert.equal(conflict.status, 409)
+        assert.deepEqual(await conflict.json(), { message: 'That name is taken.' })
+        assert.equal(reported.length, 2)
+        assert.equal(statusOf(leaky), 500)
+        assert.equal(statusOf(new HttpError(429)), 429)
+        assert.equal(statusOf({ status: 404 }), 500)
+        assert.equal(statusOf(Object.assign(new Error('renders itself'), { status: 402, render: () => null })), 402)
     })
 
     test('a handler that returns something other than a response is a clear 500', async () => {

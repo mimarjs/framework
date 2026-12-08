@@ -1,7 +1,7 @@
 // Turns a thrown value into a response. The kernel asks the application's renderers first (`exceptions.render`); this
 // is what happens when none of them answers.
 import { STATUS_CODES } from 'node:http'
-import { HttpError } from '../errors/index.ts'
+import { HttpError, MimarError } from '../errors/index.ts'
 import { escapeHtml } from '../str/index.ts'
 import type { HttpRequest } from './request.ts'
 import { HttpResponse, html, json, text } from './response.ts'
@@ -15,10 +15,22 @@ export interface RenderOptions {
     page?: (status: number, message: string) => Promise<HttpResponse | null>
 }
 
-/** The status a thrown value renders as: its `status` when that is an error status, else 500. */
+/**
+ * The status an error declares for the visitor, or null. Only the framework's errors declare one (`HttpError`, and any
+ * `MimarError` made with a `status`: validation, CSRF, throttling…), and errors that render themselves. Another
+ * library's error with a `status` (an HTTP client's 403 from another service) was not written for the visitor.
+ */
+export function declaredStatus(error: unknown): number | null {
+    if (error === null || typeof error !== 'object') return null
+    const status = (error as { status?: unknown }).status
+    if (typeof status !== 'number') return null
+    return error instanceof MimarError || typeof (error as { render?: unknown }).render === 'function' ? status : null
+}
+
+/** The status a thrown value renders as: the error status it declares (see `declaredStatus`), else 500. */
 export function statusOf(error: unknown): number {
-    const status = (error as { status?: unknown } | null)?.status
-    return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500
+    const status = declaredStatus(error)
+    return status !== null && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500
 }
 
 /** Status texts Node does not know. */

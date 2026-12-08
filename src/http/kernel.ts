@@ -19,7 +19,7 @@ import { isHiddenPath } from '../support/index.ts'
 import { milliseconds, now } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
-import { renderError, renderOwn } from './render.ts'
+import { declaredStatus, renderError, renderOwn } from './render.ts'
 import { file, fromWebResponse, HttpResponse } from './response.ts'
 import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
@@ -505,8 +505,9 @@ export class HttpKernel {
 
     async #error(error: unknown, request: HttpRequest): Promise<HttpResponse> {
         const { errors } = this.#options
-        const status = (error as { status?: unknown } | null)?.status
-        if (typeof status !== 'number' || status >= 500) errors.report(error, {})
+        // A 4xx the error declares itself (the framework's errors, an error with render()) is not reported; any other is.
+        const status = declaredStatus(error)
+        if (status === null || status >= 500) errors.report(error, {})
         // 1. the error's own render(), 2. the application's renderers, 3. its status, 4. a 500
         try {
             const own = await renderOwn(error, request)

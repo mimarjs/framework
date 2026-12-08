@@ -408,9 +408,9 @@ describe('error pages', () => {
             .assertForbidden()
             .assertInertia('Error', (page) => page.where('status', 403).where('message', 'Only the author can do that.'))
         ;(await app.get('/busy', { headers: visit() })).assertStatus(503).assertHeader('retry-after', '60')
-        // Only an HttpError's headers are its own; another error's `headers` may be anything, such as an upstream reply's.
+        // Only an HttpError's status and headers are its own; another error's may be anything, such as an upstream reply's.
         ;(await app.get('/upstream', { headers: visit() }))
-            .assertStatus(502)
+            .assertStatus(500)
             .assertHeaderMissing('x-upstream')
             .assertInertia('Error', (page) => page.where('message', 'Server Error'))
     })
