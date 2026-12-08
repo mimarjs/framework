@@ -508,6 +508,10 @@ describe('html: JavaScript in <script>', () => {
         // after } a / divides in an expression and starts a regular expression after a block: both readings count
         assert.throws(() => html`<script>if (a) {} / ${1} /.test(b)</script>`, json)
         assert.throws(() => html`<script>x = {} / 2; y = "/ ${1}"</script>`, json)
+        // so do both readings after yield, await and of, which are keywords in some code and names in other code
+        for (const word of ['yield', 'await', 'of']) {
+            assert.throws(() => template([`<script>x = ${word} / `, ' /.source</script>'], 1), json, word)
+        }
         // a regular expression after export default
         assert.throws(() => html`<script type="module">export default /"/; window.x = "a ${';alert(1);'} b"; //"</script>`, json)
     })
@@ -524,6 +528,8 @@ describe('html: JavaScript in <script>', () => {
             `<script>var a = 2 / 2, b = '/'; f("x")</script>`,
         )
         assert.equal(html`<script>var a = /'/g; // it's\nf(${1})</script>`.toString(), `<script>var a = /'/g; // it's\nf(1)</script>`)
+        // a / inside a class of a regular expression does not end it
+        assert.equal(html`<script>var a = /[/"]/; f(${1})</script>`.toString(), '<script>var a = /[/"]/; f(1)</script>')
         assert.equal(
             html`<script type="module">export default /"/; f(${1})</script>`.toString(),
             '<script type="module">export default /"/; f(1)</script>',
