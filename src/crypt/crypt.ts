@@ -185,8 +185,9 @@ export class Encrypter {
     }
 
     /**
-     * Whether `payload` is written in the current format with the current key. A value that decrypts and is current
-     * need not be encrypted again; one made with a previous key, or by an earlier release, should be.
+     * Whether a payload that already decrypted was written in the current format with the current key: such a value
+     * need not be encrypted again, one made with a previous key or by an earlier release should be. It reads only the
+     * payload's version and key id, which every purpose shares: it does not authenticate the payload, so decrypt first.
      */
     isCurrent(payload: string): boolean {
         const fields = fieldsOf(payload)
