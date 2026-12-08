@@ -67,9 +67,28 @@ describe('path containment', () => {
     })
 
     test('refuses Windows device names and names ending in a dot or a space, on every system', () => {
-        const device = /is reserved for a device on Windows \(CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9\)/
-        for (const name of ['CON', 'con', 'prn', 'Aux', 'nul', 'com1', 'COM9', 'lpt1', 'LPT9', 'com\u00b9', 'LPT\u00b2', 'lpt\u00b3']) {
-            for (const path of [name, `${name}.txt`, `${name}.tar.gz`, `reports/${name}`, `reports/${name}.csv/x.txt`, `${name} .txt`]) {
+        const device = /is reserved for a device on Windows \(CON, PRN, AUX, NUL, CONIN\$, CONOUT\$, COM0 to COM9, LPT0 to LPT9\)/
+        const names = [
+            'CON',
+            'con',
+            'prn',
+            'Aux',
+            'nul',
+            'CONIN$',
+            'conout$',
+            'com0',
+            'com1',
+            'COM9',
+            'LPT0',
+            'lpt1',
+            'LPT9',
+            'com\u00b9',
+            'LPT\u00b2',
+            'lpt\u00b3',
+        ]
+        for (const name of names) {
+            const paths = [name, `${name}.txt`, `${name}.tar.gz`, `reports/${name}`, `reports/${name}.csv/x.txt`, `${name} .txt`]
+            for (const path of [...paths, `${name}:`, `${name}::$DATA`, `reports/${name} :x`]) {
                 for (const check of [filePath, directoryPath]) {
                     assert.throws(
                         () => check(path),
@@ -81,7 +100,7 @@ describe('path containment', () => {
         }
         assert.throws(() => filePath('reports/aux.txt'), {
             message:
-                'The path "reports/aux.txt" cannot be used on a disk: the name "aux.txt" is reserved for a device on Windows (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), and refused on every system.',
+                'The path "reports/aux.txt" cannot be used on a disk: the name "aux.txt" is reserved for a device on Windows (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0 to COM9, LPT0 to LPT9), and refused on every system.',
         })
         const trailing = /ends with a dot or a space, which Windows drops/
         for (const path of ['a.', 'report.txt.', 'a ', 'reports./x.txt', 'reports /x.txt', '...', '.. ', 'x/. ', 'x/.. ']) {
@@ -102,7 +121,8 @@ describe('path containment', () => {
             'console.txt',
             'auxiliary/a.txt',
             'com10.txt',
-            'lpt0',
+            'lpt00.txt',
+            'conin.txt',
             'com',
             'nul_1.txt',
             'my con.txt',

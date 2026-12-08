@@ -16,10 +16,10 @@ export class UnsafePathError extends MimarError {
 const maxBytes = 1024
 
 /**
- * A name Windows opens as a device, whatever its extension and case: `con`, `AUX.txt`, `com1.log`, `LPT¹`. Windows
- * compares the part before the first dot, without the spaces that end it.
+ * A name Windows opens as a device, whatever its extension and case: `con`, `AUX.txt`, `com1.log`, `LPT¹`, `CONIN$`,
+ * and `nul:` or `nul::$DATA`. Windows compares the part before the first dot or colon, without the spaces that end it.
  */
-const deviceName = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]) *(?:\.|$)/i
+const deviceName = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3]) *(?:[.:]|$)/i
 
 function check(path: unknown, kind: 'file' | 'directory'): string {
     if (typeof path !== 'string') throw new UnsafePathError(String(path), `a ${kind} path is text, not ${typeof path}`)
@@ -41,7 +41,7 @@ function check(path: unknown, kind: 'file' | 'directory'): string {
         if (deviceName.test(segment)) {
             throw new UnsafePathError(
                 path,
-                `the name ${JSON.stringify(segment)} is reserved for a device on Windows (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9), and refused on every system`,
+                `the name ${JSON.stringify(segment)} is reserved for a device on Windows (CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0 to COM9, LPT0 to LPT9), and refused on every system`,
             )
         }
     }
