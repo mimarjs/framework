@@ -907,6 +907,86 @@ describe('the server', () => {
         assert.notEqual((await pending).status, 200)
     })
 
+    /**
+     * Sends `head`, then `chunk` every `every` ms, until the server closes the connection or three seconds pass: what the
+     * server answered, and after how many milliseconds it answered and closed the connection (null if it did not).
+     */
+    function flood(
+        port: number,
+        head: string,
+        chunk: string,
+        every = 1,
+    ): Promise<{ reply: string; answeredAfter: number | null; closedAfter: number | null }> {
+        return new Promise((resolve) => {
+            const started = performance.now()
+            let reply = ''
+            let answeredAfter: number | null = null
+            let sending: ReturnType<typeof setInterval> | undefined
+            const socket = connect(port, '127.0.0.1', () => {
+                socket.write(head)
+                sending = setInterval(() => socket.writable && socket.write(chunk), every)
+            })
+            const finish = (closedAfter: number | null) => {
+                clearInterval(sending)
+                clearTimeout(giveUp)
+                socket.destroy()
+                resolve({ reply, answeredAfter, closedAfter })
+            }
+            const giveUp = setTimeout(() => finish(null), 3000)
+            socket.on('data', (data) => {
+                reply += data
+                answeredAfter ??= performance.now() - started
+            })
+            // a server that stops reading may reset the connection
+            socket.on('error', () => {})
+            socket.on('close', () => finish(performance.now() - started))
+        })
+    }
+
+    test('a refused body is not read to its end: the answer comes at once and the connection closes', async () => {
+        const { server, port } = await serve((route) => {
+            route.post('/upload', () => text('ok')).limits({ body: '1kb' })
+            route.post('/slow', () => text('ok')).timeout('100ms')
+        })
+        const json = 'Content-Type: application/json\r\n'
+        try {
+            const cases = [
+                // over the limit as it streams in, and the client keeps sending
+                ['/upload', `${json}Transfer-Encoding: chunked`, `400\r\n${'x'.repeat(1024)}\r\n`, 1, 413],
+                // over the limit by its Content-Length
+                ['/upload', `${json}Content-Length: 100000000`, 'x'.repeat(1024), 1, 413],
+                // too slow for the route's timeout
+                ['/slow', `${json}Content-Length: 100000`, ' ', 20, 503],
+            ] as const
+            for (const [path, headers, chunk, every, status] of cases) {
+                const { reply, answeredAfter, closedAfter } = await flood(
+                    port,
+                    `POST ${path} HTTP/1.1\r\nHost: x\r\n${headers}\r\n\r\n`,
+                    chunk,
+                    every,
+                )
+                assert.match(reply, new RegExp(`^HTTP/1\\.1 ${status} `), headers)
+                assert.match(reply, /\r\nconnection: close\r\n/i, headers)
+                assert.ok(answeredAfter !== null && answeredAfter < 1000, `${headers}: answered after ${answeredAfter} ms`)
+                assert.ok(closedAfter !== null && closedAfter < 1000, `${headers}: closed after ${closedAfter} ms`)
+            }
+            // A body that arrived in full keeps the connection open, even when it is refused.
+            const reply = await new Promise<string>((resolve) => {
+                const socket = connect(port, '127.0.0.1', () =>
+                    socket.write(`POST /upload HTTP/1.1\r\nHost: x\r\n${json}Content-Length: 3\r\n\r\n{"a`),
+                )
+                socket.on('data', (data) => {
+                    resolve(String(data))
+                    socket.destroy()
+                })
+            })
+            assert.match(reply, /^HTTP\/1\.1 400 /)
+            assert.doesNotMatch(reply, /\r\nconnection: close\r\n/i)
+        } finally {
+            await server.stop()
+        }
+    })
+
     test('a text body is sent with the length of its bytes', async () => {
         const { server, port } = await serve((route) => route.get('/', () => text('مرحبا ✓')))
         try {

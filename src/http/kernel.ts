@@ -209,7 +209,12 @@ export class HttpKernel {
                 raw: incoming,
                 signal: client.signal,
             },
-            (response, head, signal, secure) => writeToNode(response, outgoing, head, signal, secure),
+            (response, head, signal, secure) => {
+                // A refusal sent before the body has arrived in full (over a limit, too slow, not wanted) closes the
+                // connection once it is written: otherwise Node would go on reading whatever the client still sends.
+                if (response.statusCode >= 400 && !incoming.complete) outgoing.setHeader('connection', 'close')
+                return writeToNode(response, outgoing, head, signal, secure)
+            },
         ).catch((error: unknown) => {
             this.#options.errors.report(error, { during: 'writing the response' })
             if (!outgoing.headersSent) outgoing.writeHead(500).end()
