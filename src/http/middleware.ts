@@ -1,6 +1,5 @@
 // Middleware: defineMiddleware, the global/web/api stacks, and the built-in middleware that needs no session.
 import { HttpError, MimarError } from '../errors/index.ts'
-import { matches } from '../str/index.ts'
 import type { HttpRequest } from './request.ts'
 import { HttpResponse, withFrameworkHeaders } from './response.ts'
 import { InvalidSignatureError, verifySignedUrl } from './signature.ts'
@@ -232,6 +231,18 @@ export interface CorsOptions {
     maxAge?: number
 }
 
+/** Whether a path matches one of `patterns`, where `*` matches any run of characters; each is compiled once. */
+function pathPatterns(patterns: readonly string[]): (path: string) => boolean {
+    const expressions = patterns.map((one) => {
+        const source = one
+            .split('*')
+            .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+            .join('.*')
+        return new RegExp(`^${source}$`, 's')
+    })
+    return (path) => expressions.some((expression) => expression.test(path))
+}
+
 /** A copy of `response` whose Vary names `name` too, after the names it already had. */
 function varyOn(response: HttpResponse, name: string): HttpResponse {
     const names = (response.headers.vary ?? '')
@@ -247,7 +258,7 @@ function varyOn(response: HttpResponse, name: string): HttpResponse {
  * says `Vary: Origin`, refusals and requests without an Origin included: the answer depends on that header.
  */
 export const cors = defineMiddleware((options: CorsOptions = {}): Middleware => {
-    const paths = options.paths ?? ['/api/*', '/api']
+    const onPath = pathPatterns(options.paths ?? ['/api/*', '/api'])
     const origins = options.origins ?? ['*']
     const anyOrigin = origins.includes('*')
     if (options.credentials && anyOrigin) {
@@ -257,7 +268,7 @@ export const cors = defineMiddleware((options: CorsOptions = {}): Middleware => 
         )
     }
     return async (request, next) => {
-        if (!matches(paths, request.path)) return next(request)
+        if (!onPath(request.path)) return next(request)
         const origin = request.header('origin')
         const allowedOrigin = anyOrigin ? '*' : origin !== null && origins.includes(origin) ? origin : null
         if (allowedOrigin === null) return varyOn(await next(request), 'Origin')
