@@ -152,6 +152,27 @@ function isTrusted(list: BlockList | 'all' | null, address: string): boolean {
     return isIP(plain) !== 0 && list.check(plain, type)
 }
 
+/** How long a connection closed after a refused body goes on dropping what the client sends, so it sees the answer. */
+const lingerMilliseconds = 1000
+
+/**
+ * Closes the connection once the answer is written, as `Connection: close` does, but first reads and drops what the
+ * client still sends, for a second at most. Closing a connection with unread data makes the operating system reset it,
+ * and a client still sending may then lose the answer it was sent.
+ */
+function closeAfterAnswer(outgoing: ServerResponse): void {
+    outgoing.setHeader('connection', 'close')
+    const socket = outgoing.socket
+    if (socket === null) return
+    // Node ends a `Connection: close` connection with destroySoon() once the answer is written.
+    socket.destroySoon = () => {
+        socket.end()
+        socket.resume()
+        const timer = setTimeout(() => socket.destroy(), lingerMilliseconds)
+        socket.once('close', () => clearTimeout(timer))
+    }
+}
+
 export class HttpKernel {
     readonly #options: KernelOptions
     readonly #proxies: BlockList | 'all' | null
@@ -212,7 +233,7 @@ export class HttpKernel {
             (response, head, signal, secure) => {
                 // A refusal sent before the body has arrived in full (over a limit, too slow, not wanted) closes the
                 // connection once it is written: otherwise Node would go on reading whatever the client still sends.
-                if (response.statusCode >= 400 && !incoming.complete) outgoing.setHeader('connection', 'close')
+                if (response.statusCode >= 400 && !incoming.complete) closeAfterAnswer(outgoing)
                 return writeToNode(response, outgoing, head, signal, secure)
             },
         ).catch((error: unknown) => {

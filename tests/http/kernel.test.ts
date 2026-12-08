@@ -1000,19 +1000,21 @@ describe('the server', () => {
     /**
      * Sends `head`, then `chunk` every `every` ms, until the server closes the connection or three seconds pass: what the
      * server answered, and after how many milliseconds it answered and closed the connection (null if it did not).
+     * `stubborn` goes on sending after the server has said it is done (a client that ignores its end of the connection).
      */
     function flood(
         port: number,
         head: string,
         chunk: string,
         every = 1,
+        stubborn = false,
     ): Promise<{ reply: string; answeredAfter: number | null; closedAfter: number | null }> {
         return new Promise((resolve) => {
             const started = performance.now()
             let reply = ''
             let answeredAfter: number | null = null
             let sending: ReturnType<typeof setInterval> | undefined
-            const socket = connect(port, '127.0.0.1', () => {
+            const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: stubborn }, () => {
                 socket.write(head)
                 sending = setInterval(() => socket.writable && socket.write(chunk), every)
             })
@@ -1060,6 +1062,17 @@ describe('the server', () => {
                 assert.ok(answeredAfter !== null && answeredAfter < 1000, `${headers}: answered after ${answeredAfter} ms`)
                 assert.ok(closedAfter !== null && closedAfter < 1000, `${headers}: closed after ${closedAfter} ms`)
             }
+            // A client that goes on sending after the answer is cut off within a second or so: what it sends meanwhile is
+            // dropped, so that it can read the answer before the connection is reset.
+            const stubborn = await flood(
+                port,
+                `POST /upload HTTP/1.1\r\nHost: x\r\n${json}Content-Length: 100000000\r\n\r\n`,
+                'x'.repeat(1024),
+                1,
+                true,
+            )
+            assert.match(stubborn.reply, /^HTTP\/1\.1 413 /)
+            assert.ok(stubborn.closedAfter !== null && stubborn.closedAfter < 2000, `closed after ${stubborn.closedAfter} ms`)
             // A body that arrived in full keeps the connection open, even when it is refused.
             const reply = await new Promise<string>((resolve) => {
                 const socket = connect(port, '127.0.0.1', () =>
