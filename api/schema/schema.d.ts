@@ -40,7 +40,8 @@ export interface Migration {
 }
 /**
  * A migration: `export default defineMigration(async () => { await schema.create('posts', …) })`. Its name is its file
- * name, `YYYY_MM_DD_HHMMSS_snake_name.ts`; migrations run in that order, once each, and only forward.
+ * name, `YYYY_MM_DD_HHMMSS_snake_name.ts` (`.js` in a published package); migrations run in that order, once each, and
+ * only forward.
  */
 export declare function defineMigration(run: () => unknown, options?: MigrationOptions): Migration;
 export declare function isMigration(value: unknown): value is Migration;
