@@ -1,7 +1,7 @@
 // The WebSocket server's command: reverb:start, which serves Laravel Echo and pusher-js until stopped.
 import { defineCommand, flag } from '../console/index.ts'
 import { type RedisClient, RedisManager } from '../redis/index.ts'
-import { loadWs, type ReverbActivity, type ReverbScaling, ReverbServer, reverbProblems } from '../reverb/index.ts'
+import { loadWs, type ReverbActivity, type ReverbScaling, ReverbServer, reverbProblems, reverbWarnings } from '../reverb/index.ts'
 import { currentApplication } from '../scope/index.ts'
 import type { Application } from './application.ts'
 
@@ -60,6 +60,7 @@ const start = defineCommand({
             for (const problem of problems) io.error(problem)
             return 1
         }
+        for (const warning of reverbWarnings(config.apps)) io.warn(warning)
         // With scaling, the processes meet in Redis: one client for commands, and one that only listens to the others.
         const { scaling } = config.server
         let subscriber: RedisClient | null = null

@@ -30,6 +30,7 @@ import {
     type ReverbActivity,
     ReverbApp,
     ReverbServer,
+    reverbWarnings,
     verifySignature,
     type WsSocket,
     wsOpen,
@@ -93,6 +94,27 @@ describe('the connection', () => {
         assert.equal(originAllowed(['shop.test'], 'https://shop.test.evil.test'), false)
         assert.equal(originAllowed(['shop.test'], 'not a url'), false)
         assert.equal(originAllowed(['shop.test'], null), false)
+    })
+
+    test("an allowed origin whose * reaches beyond one host's subdomains is warned of at startup", () => {
+        const wide = ['example.*', '*example.com', 'shop*', 'ex*ample.com', '*.com', '*.', 'shop.*.test']
+        assert.deepEqual(
+            reverbWarnings([app({ allowedOrigins: ['shop.test', '*.shop.test', 'eu-*.shop.test', '*.*.shop.test', '*'] })]),
+            [],
+        )
+        const warnings = reverbWarnings([app({ allowedOrigins: ['shop.test', ...wide] })])
+        assert.deepEqual(
+            warnings.map((warning) => /"([^"]+)"/.exec(warning)![1]),
+            wide,
+        )
+        assert.equal(
+            warnings[0],
+            'The application allows the origin "example.*", which matches the hosts of other sites too: * matches any characters, dots included, so example.* matches example.evil.com. Write the whole host, with * only at the start, as in *.example.com.',
+        )
+        assert.match(
+            reverbWarnings([app(), app({ id: 'two', key: 'two-key', allowedOrigins: ['example.*'] })])[0]!,
+            /^Application 2 \(id "two"\) allows the origin "example\.\*"/,
+        )
     })
 
     test('pusher:ping is answered with pusher:pong; other events and messages are ignored', async () => {
@@ -1130,7 +1152,7 @@ describe('the settings and the command', () => {
                 REVERB_APP_ID: 'app-id',
                 REVERB_APP_KEY: 'app-key',
                 REVERB_APP_SECRET: 'app-secret',
-                REVERB_APP_ALLOWED_ORIGINS: '*',
+                REVERB_APP_ALLOWED_ORIGINS: '*,example.*',
             },
         })
         try {
@@ -1160,6 +1182,7 @@ describe('the settings and the command', () => {
             assert.match(output, new RegExp(`Connection ${socketId.replace('.', '\\.')} opened\\.`))
             assert.match(output, /subscribed to news\./)
             assert.match(output, /The WebSocket server stopped\./)
+            assert.match(output, /allows the origin "example\.\*", which matches the hosts of other sites too/)
         } finally {
             await instance.app.close()
         }

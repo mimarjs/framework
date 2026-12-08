@@ -75,6 +75,34 @@ export function reverbProblems(apps: readonly Frozen<ReverbAppConfig>[]): string
     return problems
 }
 
+/**
+ * Whether an allowed origin stays within one host or its subdomains: `shop.test`, `*.shop.test`, `eu-*.shop.test`. A
+ * `*` matches dots too, so only what follows the last one bounds a match: it must be a dot and a host of two labels or
+ * more. A lone `*` is the documented way to accept every origin.
+ */
+function withinOneHost(pattern: string): boolean {
+    const at = pattern.lastIndexOf('*')
+    return pattern === '*' || at === -1 || /^\.[^.]+(?:\.[^.]+)+$/.test(pattern.slice(at + 1))
+}
+
+/**
+ * What the settings allow but likely do not mean, printed when the server starts: an allowed origin whose `*` reaches
+ * the hosts of other sites, as `example.*` matches `example.evil.com`.
+ */
+export function reverbWarnings(apps: readonly Frozen<ReverbAppConfig>[]): string[] {
+    const warnings: string[] = []
+    apps.forEach((app, index) => {
+        const which = apps.length === 1 ? 'The application' : `Application ${index + 1} (id "${app.id}")`
+        for (const pattern of app.allowedOrigins) {
+            if (withinOneHost(pattern)) continue
+            warnings.push(
+                `${which} allows the origin "${pattern}", which matches the hosts of other sites too: * matches any characters, dots included, so example.* matches example.evil.com. Write the whole host, with * only at the start, as in *.example.com.`,
+            )
+        }
+    })
+    return warnings
+}
+
 /** A path segment, unescaped; null when its escapes are malformed. */
 function decoded(segment: string): string | null {
     try {
