@@ -397,6 +397,16 @@ describe('html: SVG and MathML', () => {
             html`<div>${html.raw('<svg>')}<title><a href="${js}">x</a></title></div>`.toString(),
             `<div><svg><title><a href="${unsafe}">x</a></title></div>`,
         )
+        // markup that opens an element whose content is not markup, or <noscript>
+        for (const element of ['noscript', 'xmp', 'iframe', 'noembed', 'noframes', 'title', 'textarea']) {
+            assert.throws(
+                () => template(['', `<a title="</${element}><img src=x onerror='`, `'>"></a></${element}>`], html.raw(`<${element}>`), 'alert(1)'),
+                refused,
+                element,
+            )
+        }
+        assert.throws(() => html`${html.raw('<script>')}var a = "x ${'y'} z"</script>`, refused)
+        assert.throws(() => html`${html.raw('<STYLE media="print">')}${'x'}</style>`, refused)
     })
 })
 

@@ -68,6 +68,10 @@ export const urlAttributes: readonly string[] = Object.freeze([
 /** SVG elements that set another attribute over time: their to, from, by and values can be URLs. */
 export const animationElements: readonly string[] = Object.freeze(['animate', 'set', 'animatemotion', 'animatetransform'])
 
+/** Start tags after which a browser reads what follows in another way: inserted markup with one is read again. */
+const opensReading =
+    /<(?:svg|math|noscript|script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext|template|select)(?![^\t\n\f\r />])/i
+
 /** In HTML, elements whose content is not markup: it ends only at the element's own end tag (<plaintext> never ends). */
 const rawElements: readonly string[] = Object.freeze([
     'script',
@@ -424,10 +428,11 @@ export class Reader {
 
     /**
      * Markup from a value, inserted as it is: read as static text where how a browser reads it decides how it reads the
-     * rest (inside <svg>, <math> and <noscript>, or markup that opens them). Returns why it cannot go here, if so.
+     * rest (inside <svg>, <math> and <noscript>, or markup that opens them or an element whose content is not markup).
+     * Returns why it cannot go here, if so.
      */
     insert(markup: string): string | null {
-        if (this.#stack.length === 0 && !this.#noscript && !/<(?:svg|math)/i.test(markup)) return null
+        if (this.#stack.length === 0 && !this.#noscript && !opensReading.test(markup)) return null
         return this.read(markup, true)
     }
 
