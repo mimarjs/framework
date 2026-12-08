@@ -36,7 +36,7 @@ export declare class DatabaseWorkflowStore implements WorkflowStore {
     record(id: string, lease: string, entry: Entry): Promise<boolean>;
     wait(id: string, lease: string, token: string, number: number): Promise<Waited>;
     stopWaiting(id: string, lease: string, token: string): Promise<boolean>;
-    resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery>;
+    resume(token: string, value: string, now: Temporal.Instant, run?: string): Promise<Delivery>;
     waiting(token: string): Promise<string | null>;
     setAttributes(id: string, lease: string, attributes: RunAttributes): Promise<boolean>;
     renew(id: string, lease: string, duration: number): Promise<boolean>;

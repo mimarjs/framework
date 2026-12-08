@@ -378,7 +378,7 @@ class Drive {
             const handle = this.#facade()
             const { workflow, input, scope } = this.#options
             const handled = runInScope(scope, () =>
-                workflowReplaySlot.with({ workflow: this.#workflow, step: null }, () =>
+                workflowReplaySlot.with({ workflow: this.#workflow, run: this.#options.record.id, step: null }, () =>
                     Promise.resolve().then(() => workflow.handler(handle, input)),
                 ),
             )
@@ -732,7 +732,7 @@ class Drive {
         })
         this.#stops.add(stop)
         const called = workflowReplaySlot
-            .with({ workflow: this.#workflow, step: name }, () => Promise.resolve().then(() => work(info)))
+            .with({ workflow: this.#workflow, run: record.id, step: name }, () => Promise.resolve().then(() => work(info)))
             .then(
                 (value) => ({ ok: true as const, value }),
                 (error: unknown) => ({ ok: false as const, error }),

@@ -99,6 +99,8 @@ export declare function scopeSlot<T>(name: string): ScopeSlot<T>;
 export interface WorkflowReplay {
     /** The workflow's name, for the error. */
     readonly workflow: string;
+    /** The id of the run being advanced. */
+    readonly run: string;
     /** The step whose function runs, where I/O belongs; null in the workflow's own code. */
     readonly step: string | null;
 }

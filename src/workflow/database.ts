@@ -423,26 +423,26 @@ export class DatabaseWorkflowStore implements WorkflowStore {
         })
     }
 
-    async resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery> {
+    async resume(token: string, value: string, now: Temporal.Instant, run?: string): Promise<Delivery> {
         const connection = this.#connection()
         const owner = await this.#waits(connection).where('token', token).value<string>('run_id')
-        if (owner === null) return { kind: 'not-found' }
-        const run = String(owner)
+        if (owner === null || (run !== undefined && String(owner) !== run)) return { kind: 'not-found' }
+        const id = String(owner)
         // The run's row is locked first, as every write under a lease locks it, and before any read in the transaction:
         // on MySQL a transaction's first plain read fixes what the later ones see, which must be the data as it stands
         // under the lock. The token's row is read again there, as its owner may have ended meanwhile.
         return connection.transaction(async (): Promise<Delivery> => {
-            const row = await this.#runs(connection).select('status', 'wake_at').where('id', run).lockForUpdate().first()
-            const wait = await this.#waits(connection).select('waiting_for').where('token', token).where('run_id', run).first()
+            const row = await this.#runs(connection).select('status', 'wake_at').where('id', id).lockForUpdate().first()
+            const wait = await this.#waits(connection).select('waiting_for').where('token', token).where('run_id', id).first()
             if (row === null || wait === null) return { kind: 'not-found' }
-            const number = (await this.#resumes(connection).where('run_id', run).where('token', token).count()) + 1
-            await this.#resumes(connection).insert({ run_id: run, token, number, value, created_at: now.epochMilliseconds })
+            const number = (await this.#resumes(connection).where('run_id', id).where('token', token).count()) + 1
+            await this.#resumes(connection).insert({ run_id: id, token, number, value, created_at: now.epochMilliseconds })
             // Due for exactly the value it waits for: a second resume for a wait that has its value is only kept.
-            if (wait.waiting_for === null || Number(wait.waiting_for) !== number) return { kind: 'queued', run }
+            if (wait.waiting_for === null || Number(wait.waiting_for) !== number) return { kind: 'queued', run: id }
             if (String(row.status) === 'waiting' && (row.wake_at === null || Number(row.wake_at) > now.epochMilliseconds)) {
-                await this.#runs(connection).where('id', run).update({ wake_at: now.epochMilliseconds })
+                await this.#runs(connection).where('id', id).update({ wake_at: now.epochMilliseconds })
             }
-            return { kind: 'due', run }
+            return { kind: 'due', run: id }
         })
     }
 

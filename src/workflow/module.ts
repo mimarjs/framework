@@ -84,6 +84,8 @@ export async function resumeRequest(request: HttpRequest<unknown>): Promise<Http
             }
         }
     }
-    const resumed = await manager('the workflow resume route').resume(token, value)
+    // A URL made for one run resumes it only while it owns the token.
+    const run = request.url.searchParams.get('workflow_run')
+    const resumed = await manager('the workflow resume route').resume(token, value, run === null ? {} : { run })
     return json({ resumed }, resumed === 'not-found' ? 404 : 202)
 }
