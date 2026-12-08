@@ -8,6 +8,11 @@ import { Translator } from '../../src/view/translate.ts'
 
 const hostile = `"><script>alert(1)</script><img src=x onerror=alert(2)>'&`
 
+/** `html` with static parts built at run time. */
+function template(strings: readonly string[], ...values: unknown[]): string {
+    return html(Object.assign([...strings], { raw: [...strings] }), ...values).toString()
+}
+
 describe('html: escaping by context', () => {
     test('element text: markup characters are escaped', () => {
         assert.equal(
@@ -193,6 +198,176 @@ describe('html: escaping by context', () => {
     test('two attribute objects in a row do not run together', () => {
         assert.equal(html`<a ${{ o: true }}${{ nclick: 'x' }}>`.toString(), '<a o nclick="x">')
         assert.equal(html`<a ${{ id: 'y' }}class="z">`.toString(), '<a id="y" class="z">')
+    })
+})
+
+describe('html: SVG and MathML', () => {
+    const js = 'javascript:alert(1)'
+    const unsafe = 'about:invalid#unsafe'
+    const refused = { code: 'E_UNSAFE_INTERPOLATION' }
+
+    test('inside <svg>, title, textarea and the like hold markup, which is checked', () => {
+        for (const element of ['title', 'desc', 'foreignObject', 'textarea', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']) {
+            assert.equal(
+                template([`<svg><${element}><a href="`, `">x</a></${element}></svg>`], js),
+                `<svg><${element}><a href="${unsafe}">x</a></${element}></svg>`,
+                element,
+            )
+        }
+        assert.equal(html`<svg><title/><a href="${js}">x</a></svg>`.toString(), `<svg><title/><a href="${unsafe}">x</a></svg>`)
+        assert.equal(
+            html`<math><mi><a href="${js}">x</a></mi><annotation-xml encoding="text/html"><a href="${js}">y</a></annotation-xml></math>`.toString(),
+            `<math><mi><a href="${unsafe}">x</a></mi><annotation-xml encoding="text/html"><a href="${unsafe}">y</a></annotation-xml></math>`,
+        )
+        // text stays text, escaped
+        assert.equal(
+            html`<svg><title>${'<b>'}</title><text>${'a & b'}</text></svg>`.toString(),
+            '<svg><title>&lt;b&gt;</title><text>a &amp; b</text></svg>',
+        )
+    })
+
+    test('a value inside an SVG or MathML <script> or <style> is refused', () => {
+        assert.throws(() => html`<svg><script>${'alert(1)'}</script></svg>`, {
+            ...refused,
+            message:
+                'A value cannot go inside <script> or <style> within <svg> or <math>: a browser reads character references there and runs or applies the text. Put the value in a data- attribute, or the script or style outside the <svg>.',
+        })
+        assert.throws(() => html`<svg><style>${'x'}</style></svg>`, refused)
+        assert.throws(() => html`<math><style>${'x'}</style></math>`, refused)
+        // a CDATA section's text is the script's text, as it is written
+        assert.throws(() => html`<svg><script><![CDATA[ var a = ${'1; alert(1)'} ]]></script></svg>`, refused)
+        assert.throws(() => html`<svg><style><![CDATA[ a { color: ${'red'} } ]]></style></svg>`, refused)
+        // a script in the HTML content of an SVG is an HTML script
+        assert.equal(
+            html`<svg><foreignObject><script>var a = ${'</script>'}</script></foreignObject></svg>`.toString(),
+            '<svg><foreignObject><script>var a = "\\u003c/script\\u003e"</script></foreignObject></svg>',
+        )
+    })
+
+    test('<![CDATA[ … ]]> inside <svg> holds text up to ]]>', () => {
+        assert.equal(html`<svg><text><![CDATA[${'a < b'}]]></text></svg>`.toString(), '<svg><text><![CDATA[a &lt; b]]></text></svg>')
+        // in HTML it is a comment up to the first >, as before
+        assert.throws(() => html`<p><![CDATA[${'x'}]]></p>`, { message: 'A value cannot go inside <!…> or <?…>.' })
+        // what follows ]]> is markup
+        assert.equal(
+            html`<svg><![CDATA[ > <title> ]]><a href="${js}">x</a></svg>`.toString(),
+            `<svg><![CDATA[ > <title> ]]><a href="${unsafe}">x</a></svg>`,
+        )
+        // a value cannot complete the ]]> that ends it
+        assert.throws(() => html`<svg><![CDATA[${']]'}><a href="${js}">]]></svg>`, {
+            ...refused,
+            message: 'A value inside <![CDATA[ … ]]> cannot be next to "]" or ">": it could end the section.',
+        })
+        assert.throws(() => html`<svg><![CDATA[]${']'}>]]></svg>`, refused)
+        assert.throws(() => html`<svg><![CDATA[]${''}]><a href="${js}">]]></svg>`, refused)
+    })
+
+    test('the HTML tags that end SVG and MathML content end it', () => {
+        assert.equal(
+            html`<svg><p><textarea><a title="</textarea><a href='${js}'>">x</a></textarea></p></svg>`.toString(),
+            `<svg><p><textarea><a title="</textarea><a href='${unsafe}'>">x</a></textarea></p></svg>`,
+        )
+        // font ends it only with color, face or size
+        assert.equal(
+            html`<svg><font color="red"><textarea>${'</textarea>'}</textarea></font></svg>`.toString(),
+            '<svg><font color="red"><textarea>&lt;/textarea&gt;</textarea></font></svg>',
+        )
+        assert.equal(
+            html`<svg><font><title><a href="${js}">x</a></title></font></svg>`.toString(),
+            `<svg><font><title><a href="${unsafe}">x</a></title></font></svg>`,
+        )
+        assert.throws(() => html`<svg><font ${{ color: 'red' }}><title></title></font></svg>`, refused)
+        // </svg> and </foreignObject> end their elements
+        assert.equal(html`<svg></svg><title>${'</title>'}</title>`.toString(), '<svg></svg><title>&lt;/title&gt;</title>')
+        assert.equal(
+            html`<svg><foreignObject><p>${'<'}</p></foreignObject><title><a href="${js}">x</a></title></svg>`.toString(),
+            `<svg><foreignObject><p>&lt;</p></foreignObject><title><a href="${unsafe}">x</a></title></svg>`,
+        )
+    })
+
+    test('SVG animation attributes are checked like URLs', () => {
+        assert.equal(
+            html`<svg><animate attributeName="href" to="${js}"/></svg>`.toString(),
+            `<svg><animate attributeName="href" to="${unsafe}"/></svg>`,
+        )
+        assert.equal(
+            html`<svg><set attributeName="href" from="${js}"/></svg>`.toString(),
+            `<svg><set attributeName="href" from="${unsafe}"/></svg>`,
+        )
+        assert.equal(html`<svg><animate by="${js}"/></svg>`.toString(), `<svg><animate by="${unsafe}"/></svg>`)
+        assert.equal(html`<svg><animate values="${`#a;${js}`}"/></svg>`.toString(), `<svg><animate values="${unsafe}"/></svg>`)
+        assert.equal(
+            html`<svg><set ${{ attributeName: 'href', to: js }}/></svg>`.toString(),
+            `<svg><set attributename="href" to="${unsafe}"/></svg>`,
+        )
+        assert.equal(html`<svg><animate values="${'#a;#b'}" to="${'1'}"/></svg>`.toString(), '<svg><animate values="#a;#b" to="1"/></svg>')
+    })
+
+    test('where html cannot tell how a browser reads the rest, later values are refused', () => {
+        const unsure = { ...refused, message: /^A value cannot follow / }
+        assert.throws(() => html`<math><annotation-xml encoding="${'text/html'}"></annotation-xml></math>`, refused)
+        assert.throws(() => html`<math><annotation-xml ${{ encoding: 'text/html' }}></annotation-xml></math>`, refused)
+        assert.throws(() => html`<svg></g><title><a href="${js}">x</a></title></svg>`, {
+            ...refused,
+            message:
+                'A value cannot follow </g> inside <svg>: it has no start tag there, and a browser may read the rest of the template in another way than html does. Close each element inside <svg> or <math> with its own end tag.',
+        })
+        assert.throws(() => html`<svg><foreignObject><table><tr><td>${'x'}</td></tr></table></foreignObject></svg>`, unsure)
+        assert.throws(() => html`<svg><foreignObject><p><b>x</p>y</foreignObject><title><a href="${js}">x</a></title></svg>`, unsure)
+        // values before the doubt are fine
+        assert.equal(html`<svg><text>${'a'}</text></g></svg>`.toString(), '<svg><text>a</text></g></svg>')
+    })
+
+    test('markup from another template is read where it lands', () => {
+        assert.equal(
+            html`<svg>${html`<title>${'Logo'}</title>`}<a href="${js}">x</a></svg>`.toString(),
+            `<svg><title>Logo</title><a href="${unsafe}">x</a></svg>`,
+        )
+        // markup checked as HTML that a browser reads as SVG
+        assert.throws(() => html`<svg>${html`<title><a href="${js}">x</a></title>`}</svg>`, {
+            ...refused,
+            message:
+                'Markup with <title> holding other tags cannot go inside <svg> or <math>: it was checked as HTML, and a browser reads it as SVG or MathML. Write it in the same template as the <svg>.',
+        })
+        assert.throws(() => html`<svg>${html`<![CDATA[ > ]]>`}</svg>`, refused)
+        // markup that ends the SVG content: what follows is read as HTML
+        assert.equal(
+            html`<svg>${html`<p>x</p>`}<textarea>${'</textarea>'}</textarea></svg>`.toString(),
+            '<svg><p>x</p><textarea>&lt;/textarea&gt;</textarea></svg>',
+        )
+        // markup that starts SVG content
+        assert.equal(
+            html`<div>${html.raw('<svg>')}<title><a href="${js}">x</a></title></div>`.toString(),
+            `<div><svg><title><a href="${unsafe}">x</a></title></div>`,
+        )
+    })
+})
+
+describe('html: noscript', () => {
+    test('noscript content is read as markup, and checked', () => {
+        const js = 'javascript:alert(1)'
+        assert.equal(
+            html`<noscript><a href="${js}">x</a></noscript>`.toString(),
+            '<noscript><a href="about:invalid#unsafe">x</a></noscript>',
+        )
+        assert.throws(() => html`<noscript><img src="x.png" onerror="${'alert(1)'}"></noscript>`, { message: /event handler/ })
+        assert.equal(
+            html`<noscript><p>${'</noscript>'}</p></noscript><p>${'<'}</p>`.toString(),
+            '<noscript><p>&lt;/noscript&gt;</p></noscript><p>&lt;</p>',
+        )
+        // with scripting on, a browser ends <noscript> at the first </noscript, wherever it is
+        const unsure = { code: 'E_UNSAFE_INTERPOLATION', message: /^A value cannot follow / }
+        assert.throws(() => html`<noscript><a title="</noscript><a href='${js}'>">x</a></noscript>`, {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message:
+                'A value cannot follow a </noscript that does not end the <noscript> element as markup: with scripting on, a browser ends the element there, and reads the rest of the template in another way than html does. Keep </noscript out of attributes, comments and elements such as <style> inside <noscript>.',
+        })
+        assert.throws(() => html`<noscript><style></noscript><a href="${js}"></style></noscript>`, unsure)
+        assert.throws(() => html`<noscript><!-- </noscript> --><p>${'x'}</p></noscript>`, unsure)
+        assert.throws(() => html`<noscript><a title="</nos${'cript '}"></noscript>`, {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message: 'A value inside <noscript> cannot follow "<" or "</": it could end the element.',
+        })
     })
 })
 
