@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { type SizeInput } from '../support/index.ts';
 import type { Output, Shape } from '../validation/index.ts';
 import { type Handler, type Method, type ResolvedRoute, type Validates } from './types.ts';
 /** A body that has not been read yet: the Node request, or a web stream, or bytes in tests. */
@@ -13,6 +14,12 @@ export interface RequestInit {
     body: BodySource;
     raw: IncomingMessage | null;
 }
+/** How much body may be read before the request is routed: the kernel works it out from the routes it may reach. */
+export interface BodyLimitBeforeRouting {
+    readonly body: SizeInput;
+}
+/** A size limit in bytes: `'2mb'` or a number. */
+export declare function sizeBytes(size: SizeInput): number;
 /** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
 export declare function mediaTypeOf(header: string | null): string;
 /** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
@@ -36,6 +43,11 @@ export declare class HttpRequest<Params = {}> {
     get method(): Method;
     /** spoofMethod() turns a form's POST into the PUT, PATCH or DELETE its `_method` field asks for, before routing. */
     static overrideMethod(request: HttpRequest<unknown>, method: 'PUT' | 'PATCH' | 'DELETE'): void;
+    /**
+     * The kernel says how much body may be read before the route is known (by spoofMethod): the most any route the
+     * request may reach allows. The route's own limit is checked again once it is attached.
+     */
+    static limitBeforeRouting(request: HttpRequest<unknown>, limit: (request: HttpRequest<unknown>) => BodyLimitBeforeRouting): void;
     /** The kernel attaches the matched route and its parameters. */
     static attachRoute(request: HttpRequest<unknown>, route: ResolvedRoute, params: Readonly<Record<string, string>>): void;
     /** A cookie as the client sent it, before encryptCookies() decrypted anything: for code that protects its own cookie. */

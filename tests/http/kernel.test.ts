@@ -250,6 +250,28 @@ describe('safety limits', () => {
         assert.equal(reached, false)
     })
 
+    test('a body read before routing (method spoofing) may be as large as the largest route at its path allows', async () => {
+        const { call } = kernel(
+            (route) => {
+                route.post('/videos', async (request) => text(`post ${(await request.bytes()).length}`))
+                route.put('/videos', async (request) => text(`put ${(await request.bytes()).length}`)).limits({ body: '10mb' })
+                route.post('/notes', async (request) => text(`post ${(await request.bytes()).length}`))
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const send = (path: string, body: string) =>
+            call(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body })
+        const large = 'x'.repeat(3 * 1024 * 1024)
+        const put = await send('/videos', `_method=PUT&file=${large}`)
+        assert.equal(put.status, 200)
+        assert.equal(await put.text(), `put ${large.length + 17}`)
+        // read under the PUT route's limit, then held to the POST route's own
+        assert.equal((await send('/videos', `file=${large}`)).status, 413)
+        assert.equal((await send('/videos/', `_method=PUT&file=${large}`)).status, 200)
+        // no route allows more than the default
+        assert.equal((await send('/notes', `_method=PUT&file=${large}`)).status, 413)
+    })
+
     test('the media type decides how a body is read, never a word elsewhere in Content-Type', async () => {
         const { call } = kernel((route) =>
             route.post('/data', async (request) => {

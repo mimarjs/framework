@@ -17,7 +17,17 @@ import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
 import { milliseconds, now } from '../time/index.ts'
 import { compose, isMiddleware } from './middleware.ts'
-import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
+import type { SizeInput } from '../support/index.ts'
+import {
+    type BodyLimitBeforeRouting,
+    type BodySource,
+    HttpRequest,
+    isJsonType,
+    mediaTypeOf,
+    parseJsonBody,
+    requestSlot,
+    sizeBytes,
+} from './request.ts'
 import { renderError, renderOwn } from './render.ts'
 import { file, fromWebResponse, HttpResponse } from './response.ts'
 import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
@@ -247,6 +257,7 @@ export class HttpKernel {
             else incoming.signal?.addEventListener('abort', () => abort.abort(incoming.signal?.reason), { once: true })
             request = this.#wrap(incoming, abort.signal)
             this.#aborts.set(request, abort)
+            HttpRequest.limitBeforeRouting(request, this.#limitBeforeRouting)
             handle = openScope(app, 'request', {
                 signal: abort.signal,
                 slots: [
@@ -424,6 +435,23 @@ export class HttpKernel {
         } catch {
             return null
         }
+    }
+
+    /**
+     * How much body may be read before routing. spoofMethod reads a form POST's body to learn whether it becomes a PUT,
+     * PATCH or DELETE, so the most any of the routes for those methods at this path allows, or the default when none
+     * matches. Asked only when a body is read before routing.
+     */
+    readonly #limitBeforeRouting = (request: HttpRequest<unknown>): BodyLimitBeforeRouting => {
+        // As routing will see the path: a trailing slash is ignored for methods other than GET.
+        const path = request.path.length > 1 ? request.path.replace(/\/+$/, '') || '/' : request.path
+        let largest: SizeInput | null = null
+        for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+            const result = this.#options.matcher.match(method, path, request.url.hostname)
+            if (result.kind !== 'found') continue
+            if (largest === null || sizeBytes(result.route.limits.body) > sizeBytes(largest)) largest = result.route.limits.body
+        }
+        return { body: largest ?? defaultLimits.body }
     }
 
     #pipeline(route: ResolvedRoute): (request: HttpRequest) => Promise<HttpResponse> {

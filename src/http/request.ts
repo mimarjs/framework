@@ -3,7 +3,7 @@
 import type { IncomingMessage } from 'node:http'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { scopeSlot } from '../scope/index.ts'
-import { parseSizeBytes } from '../support/index.ts'
+import { parseSizeBytes, type SizeInput } from '../support/index.ts'
 import type { Output, Shape } from '../validation/index.ts'
 import { parseForm } from './form.ts'
 import { verifySignedUrl } from './signature.ts'
@@ -21,6 +21,16 @@ export interface RequestInit {
     signal: AbortSignal
     body: BodySource
     raw: IncomingMessage | null
+}
+
+/** How much body may be read before the request is routed: the kernel works it out from the routes it may reach. */
+export interface BodyLimitBeforeRouting {
+    readonly body: SizeInput
+}
+
+/** A size limit in bytes: `'2mb'` or a number. */
+export function sizeBytes(size: SizeInput): number {
+    return parseSizeBytes(String(size)) ?? Number(size)
 }
 
 const forbiddenKeys: readonly string[] = ['__proto__', 'constructor', 'prototype']
@@ -124,6 +134,7 @@ export class HttpRequest<Params = {}> {
     #params: Readonly<Record<string, string>> = Object.freeze({})
     #route: ResolvedRoute | null = null
     #limits: Readonly<Limits> = defaultLimits
+    #beforeRouting: ((request: HttpRequest<unknown>) => BodyLimitBeforeRouting) | null = null
     #body: BodySource
     #bytes: Promise<Uint8Array> | null = null
     #cookies: Map<string, string> | null = null
@@ -151,6 +162,14 @@ export class HttpRequest<Params = {}> {
         if (request.#method !== 'POST')
             throw new MimarError('E_METHOD_OVERRIDE', `Only a POST can become ${method}, not a ${request.#method}.`)
         request.#method = method
+    }
+
+    /**
+     * The kernel says how much body may be read before the route is known (by spoofMethod): the most any route the
+     * request may reach allows. The route's own limit is checked again once it is attached.
+     */
+    static limitBeforeRouting(request: HttpRequest<unknown>, limit: (request: HttpRequest<unknown>) => BodyLimitBeforeRouting): void {
+        request.#beforeRouting = limit
     }
 
     /** The kernel attaches the matched route and its parameters. */
@@ -328,11 +347,11 @@ export class HttpRequest<Params = {}> {
     /** The raw body, read once, within the route's size limit. */
     bytes(): Promise<Uint8Array> {
         this.#bytes ??= this.#read()
-        // Middleware that runs before routing (spoofMethod) may have read the body under the default limit; the route's
-        // own limit, attached since, still holds.
-        const limit = this.#limitBytes()
+        // Middleware that runs before routing (spoofMethod) may have read the body under the limit of another route the
+        // request could have reached; the route's own limit, attached since, still holds.
+        const { size, bytes: limit } = this.#bodyLimit()
         return this.#bytes.then((bytes) => {
-            if (bytes.byteLength > limit) throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
+            if (bytes.byteLength > limit) throw new HttpError(413, `The request body is larger than the ${size} limit.`)
             return bytes
         })
     }
@@ -360,23 +379,24 @@ export class HttpRequest<Params = {}> {
         return source
     }
 
-    #limitBytes(): number {
-        return parseSizeBytes(String(this.#limits.body)) ?? Number(this.#limits.body)
+    /** The body limit that holds now: the route's, or before routing the most of any route the request may reach. */
+    #bodyLimit(): { size: SizeInput; bytes: number } {
+        const size = this.#route === null && this.#beforeRouting !== null ? this.#beforeRouting(this).body : this.#limits.body
+        return { size, bytes: sizeBytes(size) }
     }
 
     async #read(): Promise<Uint8Array> {
         const source = this.#body
         this.#body = null
         if (source === null) return new Uint8Array()
-        const limit = this.#limitBytes()
+        const { size: allowed, bytes: limit } = this.#bodyLimit()
         const declared = Number(this.headers.get('content-length') ?? Number.NaN)
-        if (Number.isFinite(declared) && declared > limit)
-            throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
+        if (Number.isFinite(declared) && declared > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
         const chunks: Uint8Array[] = []
         let size = 0
         for await (const chunk of source) {
             size += chunk.byteLength
-            if (size > limit) throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
+            if (size > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
             chunks.push(chunk)
         }
         return Buffer.concat(chunks)
