@@ -88,7 +88,12 @@ export declare class QueueManager extends JobDispatcher {
     failedForGood(envelope: Envelope): Promise<void>;
     /** Whether the batch `id` was cancelled, so its jobs are skipped. */
     batchCancelled(id: string): Promise<boolean>;
-    /** Frees a unique job's lock: it is done, or failed for good. */
+    /**
+     * Frees a unique job's lock: it is done, or failed for good. The lock's key is worked out again from the job's
+     * definition and payload, as at dispatch, so a stored job frees only the lock its own job and payload take; one that
+     * names another key, or a job this application does not know, frees nothing. A key that no longer matches after a
+     * deploy changed `uniqueBy` is left to expire after `uniqueFor`.
+     */
     releaseUnique(envelope: Envelope): Promise<void>;
     /** Reads a stored job back, with its dispatcher's context. */
     restore(text: string): RestoredJob;

@@ -10,9 +10,13 @@ export interface BroadcastChannel {
     readonly name: string;
     toString(): string;
 }
-/** Thrown when a channel's name cannot work. */
+/**
+ * Thrown when a channel's name cannot work. `reason` says why: `characters` and `length` are about the name's own text,
+ * which often holds a value from the request; `name`, `prefix` and `encrypted` are about how the code names the channel.
+ */
 export declare class InvalidChannelError extends MimarError {
-    constructor(message: string);
+    readonly reason: 'name' | 'prefix' | 'characters' | 'length' | 'encrypted';
+    constructor(message: string, reason?: InvalidChannelError['reason']);
 }
 /** The longest channel name, prefix included, that Pusher accepts. */
 export declare const maxChannelName = 164;

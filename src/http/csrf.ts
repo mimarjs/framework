@@ -50,7 +50,9 @@ async function tokenOf(request: HttpRequest<unknown>, encrypter: () => Encrypter
         const { data } = await HttpRequest.parsedBody(request)
         const token = (data as Record<string, unknown> | null)?._token
         return typeof token === 'string' ? token : null
-    } catch {
+    } catch (error) {
+        // The route ran out of time while the body arrived: that is the answer, not a missing token.
+        if (request.signal.aborted) throw error
         return null
     }
 }

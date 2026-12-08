@@ -102,6 +102,8 @@ export declare function passwordDigest(hash: string): string;
 export declare function sameText(a: string, b: string): boolean;
 /** A new "remember me" token: 60 random characters. */
 export declare function newRememberToken(): string;
+/** What the users table keeps of a "remember me" token: its SHA-256, in hex. The cookie holds the token itself. */
+export declare function rememberTokenHash(token: string): string;
 export type GuardResult = {
     readonly guard: SessionGuard;
     readonly problems: readonly string[];

@@ -183,7 +183,7 @@ describe('maintenance mode', () => {
         const instance = await app()
         const file = join(instance.app.basePath, 'storage', 'framework', 'down')
         try {
-            const down = await instance.command('down', ['--secret=let-me-in', '--retry=60'])
+            const down = await instance.command('down', ['--secret=let-me-in-a1b2c3d4', '--retry=60'])
             down.assertSuccessful()
             down.assertOutputContains('maintenance mode')
             ;(await instance.get('/post', { headers: { accept: 'text/html' } }))
@@ -192,11 +192,30 @@ describe('maintenance mode', () => {
                 .assertSee('Our fault (503)')
             // the health route still answers, so the load balancer keeps the instance
             ;(await instance.get('/up')).assertOk()
-            ;(await instance.get('/let-me-in')).assertRedirect('/')
+            ;(await instance.get('/let-me-in-a1b2c3d4')).assertRedirect('/')
             ;(await instance.get('/post')).assertOk()
             ;(await instance.command('up')).assertSuccessful()
             assert.equal(existsSync(file), false)
             ;(await instance.withUnencryptedCookie('mimar_maintenance', '').get('/post')).assertOk()
+        } finally {
+            rmSync(file, { force: true })
+        }
+        await instance.app.close()
+    })
+
+    test('down refuses a secret shorter than 16 characters, and stays up', async () => {
+        const instance = await app()
+        const file = join(instance.app.basePath, 'storage', 'framework', 'down')
+        try {
+            for (const secret of ['let-me-in', '123456789012345', '']) {
+                ;(await instance.command('down', [`--secret=${secret}`]))
+                    .assertExitCode(1)
+                    .assertErrorOutputContains(
+                        'The secret must be at least 16 characters long, so it cannot be guessed. Run "npx mimar down --with-secret" to have one made for you.',
+                    )
+                assert.equal(existsSync(file), false, secret)
+            }
+            ;(await instance.command('down', ['--secret=1234567890123456'])).assertSuccessful()
         } finally {
             rmSync(file, { force: true })
         }
@@ -249,10 +268,32 @@ describe('head metadata and translations', () => {
         response.assertSee('<title>Hello &lt;World&gt; · Fixture</title>')
         response.assertSee('<meta name="description" content="A &quot;post&quot;">')
         response.assertSee('<meta name="robots" content="noindex">')
-        response.assertSee('<link rel="canonical" href="http://localhost/post">')
+        response.assertSee('<link rel="canonical" href="http://localhost:8000/post">')
         response.assertSee('<meta property="og:type" content="article">')
         response.assertSee('<meta property="og:site_name" content="Fixture">')
         await instance.app.close()
+    })
+
+    test('canonical: true is built on APP_URL, whatever Host the request names', async () => {
+        const instance = await app({ APP_URL: 'https://acme.test/app' })
+        const response = await instance.get('/post?page=2', { headers: { host: 'evil.example' } })
+        response.assertSee('<link rel="canonical" href="https://acme.test/post">')
+        response.assertSee('<meta property="og:url" content="https://acme.test/post">')
+        response.assertDontSee('evil.example')
+        await instance.app.close()
+    })
+
+    test('canonical: true needs an http or https APP_URL', async () => {
+        for (const url of ['acme.test', 'localhost:8000', 'ftp://acme.test']) {
+            const instance = await app({ APP_URL: url, APP_DEBUG: 'true' })
+            const response = await instance.get('/post', { headers: { accept: 'application/json' } })
+            response.assertStatus(500)
+            assert.equal(
+                response.json<{ message: string }>().message,
+                `canonical: true builds the page's URL on APP_URL, which must be an http or https URL such as https://example.com, not "${url}".`,
+            )
+            await instance.app.close()
+        }
     })
 
     test('t() uses lang/<locale>.json', async () => {

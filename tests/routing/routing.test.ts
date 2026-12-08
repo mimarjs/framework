@@ -287,6 +287,44 @@ describe('URL generation', () => {
         )
     })
 
+    test('url.to() makes URLs on this site only', () => {
+        const request = { url: new URL('https://shop.test/posts'), method: 'GET', header: () => null } as unknown as HttpRequest
+        const to = (path: string) => run(table, () => requestSlot.with(request, () => url.to(path)))
+        assert.equal(to('/pricing?plan=pro#faq'), 'https://shop.test/pricing?plan=pro#faq')
+        assert.equal(to('pricing'), 'https://shop.test/pricing')
+        assert.equal(to('https://shop.test/cart'), 'https://shop.test/cart')
+        assert.equal(to('//shop.test/cart'), 'https://shop.test/cart')
+        for (const path of [
+            '//evil.test/x',
+            'https://evil.test/',
+            'http://shop.test/cart',
+            'https://shop.test.evil.test/',
+            '/\\evil.test',
+            ' //evil.test',
+            '/\t/evil.test',
+            'javascript:alert(1)',
+            'mailto:ada@example.com',
+        ]) {
+            assert.throws(() => to(path), { code: 'E_EXTERNAL_URL' }, path)
+        }
+        assert.throws(() => to('//evil.test/x'), {
+            message:
+                'url.to() makes URLs on this site, and "//evil.test/x" is on another (https://evil.test). Give it a path such as \'/pricing\'; write a URL to another site out in full.',
+        })
+        // A blob: URL has the origin of the page that made it, and is still not a page of this site.
+        assert.throws(() => to('blob:https://shop.test/0b1c'), {
+            code: 'E_EXTERNAL_URL',
+            message:
+                'url.to() makes http and https URLs on this site, and "blob:https://shop.test/0b1c" is a blob: URL. Give it a path such as \'/pricing\'.',
+        })
+        // Outside a request, the application URL is the site.
+        assert.equal(
+            run(table, () => url.to('/pricing')),
+            'http://localhost:8000/pricing',
+        )
+        assert.throws(() => run(table, () => url.to('https://evil.test/')), { code: 'E_EXTERNAL_URL' })
+    })
+
     test('url.previous() is the Referer only when it is a web page of this site', () => {
         const previous = (referer: string) => {
             const request = { url: new URL('https://shop.test/posts'), method: 'GET', header: () => referer } as unknown as HttpRequest

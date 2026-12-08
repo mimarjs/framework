@@ -20,11 +20,13 @@ export declare const workflow: Readonly<{
      */
     resume: <T>(token: Token<T> | string, value: NoInfer<T>) => Promise<Resumed>;
     /**
-     * A signed URL that resumes the token with `value` when it is requested: for an "Approve" link in an email. Its route
-     * answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or has expired.
+     * A signed URL that resumes the token with `value` when it is requested: for an "Approve" link in an email. Inside a
+     * workflow it is bound to the run that makes it; `{ run }` names another, and `{ run: null }` any run. Its route
+     * answers 202, 404 when the run it is bound to does not own the token (for an unbound URL, when no unfinished run
+     * does), and 403 when the signature is wrong or has expired.
      */
     resumeUrl: <T>(token: Token<T> | string, value: NoInfer<T>, options?: ResumeUrlOptions) => string;
-    /** A signed URL that resumes the token with the JSON body POSTed to it: for a service that calls back. */
+    /** A signed URL that resumes the token with the JSON body POSTed to it, for a service that calls back; bound as resumeUrl() is. */
     webhookUrl: (token: TokenLike<unknown>, options?: ResumeUrlOptions) => string;
     /** The unfinished run that waits for the token now, or null. */
     waitingFor: (token: TokenLike<unknown>) => Promise<RunInfo | null>;

@@ -7,6 +7,7 @@ import { after, before, describe, test as nodeTest } from 'node:test'
 import type { SessionConfig } from '../../config/index.ts'
 import { Encrypter, generateKey, parseKey } from '../../crypt/index.ts'
 import { HttpResponse } from '../../http/index.ts'
+import type { JsonValue } from '../../support/index.ts'
 import { type Session, SessionManager, type SessionStoreFactory } from '../../session/index.ts'
 import { duration, TestClock } from '../../time/index.ts'
 
@@ -64,11 +65,12 @@ export function testSessionDriver(name: string, driver: SessionStoreFactory | 'c
                 table: 'sessions',
                 ...options.config,
             }
+            const encrypter = new Encrypter(parseKey(generateKey()))
             const manager = new SessionManager({
                 config,
                 basePath,
                 clock,
-                encrypter: new Encrypter(parseKey(generateKey())),
+                encrypter,
                 drivers: driver === 'cookie' ? new Map() : new Map([[name, driver]]),
             })
             /** One request: opens the session the cookie names, runs `work`, saves, and returns the new cookie. */
@@ -79,7 +81,16 @@ export function testSessionDriver(name: string, driver: SessionStoreFactory | 'c
                 return response.cookies.find((item) => item.name === 'conformance-session')!.value
             }
             const read = async (cookie: string | null) => (await manager.open(cookie)).all()
-            return { manager, clock, request, read }
+            /** A manager with the same key and store, whose cookie has another name. */
+            const renamed = () =>
+                new SessionManager({
+                    config: { ...config, cookie: 'other-session' },
+                    basePath,
+                    clock,
+                    encrypter,
+                    drivers: driver === 'cookie' ? new Map() : new Map([[name, () => manager.store()!]]),
+                })
+            return { manager, clock, request, read, renamed, sessionEncrypter: encrypter.forPurpose('session') }
         }
 
         test('a value put in one request is there in the next', async () => {
@@ -111,6 +122,26 @@ export function testSessionDriver(name: string, driver: SessionStoreFactory | 'c
             assert.equal(tampered.has('secret'), false)
             assert.notEqual(tampered.id(), first.id())
             assert.equal((await manager.open('not a session')).has('secret'), false)
+        })
+
+        test('a cookie opens a session only under the name it was made for', async () => {
+            const { request, read, renamed, sessionEncrypter } = build()
+            const cookie = await request(null, (session) => session.put('secret', 'x'))
+            assert.equal((await read(cookie)).secret, 'x')
+            assert.equal((await renamed().open(cookie)).has('secret'), false)
+            // A cookie of an earlier release, which did not name its cookie, starts a new session.
+            const { n: _name, ...unnamed } = sessionEncrypter.decrypt<Record<string, JsonValue>>(cookie)
+            assert.equal((await read(sessionEncrypter.encrypt(unnamed))).secret, undefined)
+        })
+
+        test('a session that keeps its id keeps its cookie', {
+            skip: driver === 'cookie' && 'the cookie holds the session itself',
+        }, async () => {
+            const { request } = build()
+            const cookie = await request(null, (session) => session.put('a', 1))
+            assert.equal(await request(cookie), cookie)
+            assert.equal(await request(cookie, (session) => session.put('b', 2)), cookie)
+            assert.notEqual(await request(cookie, (session) => session.regenerate()), cookie)
         })
 
         test('flashed values last for exactly one more request', async () => {

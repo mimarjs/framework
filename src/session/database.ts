@@ -69,6 +69,19 @@ export class DatabaseSessionStore implements SessionStore {
         }
     }
 
+    /**
+     * Whether the table exists: false only when the database answered that it does not, null when the database could
+     * not be asked (it is down, or refused the query for another reason).
+     */
+    async tableExists(): Promise<boolean | null> {
+        try {
+            await this.#rows().select('id').first()
+            return true
+        } catch (error) {
+            return error instanceof QueryError && error.kind === 'unknownTable' ? false : null
+        }
+    }
+
     async read(id: string): Promise<SessionData | null> {
         const row = await this.#run(() =>
             this.#rows()

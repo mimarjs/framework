@@ -1,6 +1,7 @@
 // Loads and saves sessions. Server-side drivers keep the values in a store and only the id in the cookie; the cookie
 // driver keeps everything in the cookie. Either way the cookie is encrypted with the application key's `session`
-// sub-key, whatever other middleware runs.
+// sub-key, whatever other middleware runs, and names the cookie it was made for: `{ n, i }`, or `{ n, i, d, e }` with
+// the cookie driver. A cookie opens a session only under that name.
 //
 // Concurrent requests on one session do not lose writes: a save applies only the keys this request changed, on top of
 // what the store holds at that moment, while holding the session's lock.
@@ -54,6 +55,11 @@ export class SessionManager {
     readonly #dontFlash: () => readonly string[]
     readonly #database: ((name: string | null) => DatabaseConnection) | undefined
     readonly #redis: (() => RedisManager) | undefined
+    /**
+     * The cookie a session of a server-side driver came with, and the id it names: while the id stays, the same cookie
+     * is sent back rather than encrypted again.
+     */
+    readonly #cookies = new WeakMap<Session, { readonly id: string; readonly cookie: string }>()
     #store: SessionStore | null | undefined
 
     constructor(options: {
@@ -155,7 +161,10 @@ export class SessionManager {
         if (sealed === null) return new Session(newSessionId(), null)
         // An id the store does not know is not adopted: a new session gets a new id (no session fixation).
         const data = await store.read(sealed.i)
-        return data === null ? new Session(newSessionId(), null) : new Session(sealed.i, data)
+        if (data === null) return new Session(newSessionId(), null)
+        const session = new Session(sealed.i, data)
+        if (this.#encrypter.isCurrent(cookie!)) this.#cookies.set(session, { id: sealed.i, cookie: cookie! })
+        return session
     }
 
     /** Saves the session and sets its cookie on the response. */
@@ -163,15 +172,19 @@ export class SessionManager {
         const changes = Session.changes(session)
         const expiresAt = this.#clock.now().add({ milliseconds: milliseconds(this.config.lifetime) })
         const store = this.store()
+        const name = this.config.cookie
         let value: string
         if (store === null) {
-            value = this.#encrypter.encrypt({ i: changes.id, d: changes.data, e: expiresAt.epochMilliseconds })
+            value = this.#encrypter.encrypt({ n: name, i: changes.id, d: changes.data, e: expiresAt.epochMilliseconds })
         } else {
             await this.#write(store, changes, expiresAt)
-            value = this.#encrypter.encrypt({ i: changes.id })
+            const incoming = this.#cookies.get(session)
+            value =
+                incoming !== undefined && incoming.id === changes.id ? incoming.cookie : this.#encrypter.encrypt({ n: name, i: changes.id })
+            this.#cookies.set(session, { id: changes.id, cookie: value })
         }
         Session.saved(session)
-        const cookie = { name: this.config.cookie, value, options: this.cookieOptions() }
+        const cookie = { name, value, options: this.cookieOptions() }
         const bytes = serializeCookie(cookie, false).split(';')[0]!.length
         if (bytes > cookieLimit) throw new SessionTooLargeError(bytes)
         if (store !== null && Math.random() < 0.02) store.prune?.().catch((error: unknown) => report(error, { during: 'pruning sessions' }))
@@ -238,7 +251,9 @@ export class SessionManager {
         if (cookie === null || cookie === '') return null
         try {
             const sealed = this.#encrypter.decrypt<unknown>(cookie)
-            if (!isRecord(sealed) || typeof sealed.i !== 'string' || !sessionIdPattern.test(sealed.i)) return null
+            if (!isRecord(sealed) || sealed.n !== this.config.cookie || typeof sealed.i !== 'string' || !sessionIdPattern.test(sealed.i)) {
+                return null
+            }
             return sealed as { i: string; d?: unknown; e?: unknown }
         } catch {
             return null

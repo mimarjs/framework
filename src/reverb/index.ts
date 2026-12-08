@@ -33,5 +33,6 @@ export {
     type ReverbServerOptions,
     reverbActivityChannel,
     reverbProblems,
+    reverbWarnings,
 } from './server.ts'
 export { loadWs, type WsModule, type WsServer, type WsSocket, wsOpen } from './ws.ts'

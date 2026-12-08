@@ -34,12 +34,14 @@ export const workflow = Object.freeze({
      */
     resume: <T>(token: Token<T> | string, value: NoInfer<T>): Promise<Resumed> => manager('workflow.resume()').resume(token, value),
     /**
-     * A signed URL that resumes the token with `value` when it is requested: for an "Approve" link in an email. Its route
-     * answers 202, 404 when no unfinished run owns the token, and 403 when the signature is wrong or has expired.
+     * A signed URL that resumes the token with `value` when it is requested: for an "Approve" link in an email. Inside a
+     * workflow it is bound to the run that makes it; `{ run }` names another, and `{ run: null }` any run. Its route
+     * answers 202, 404 when the run it is bound to does not own the token (for an unbound URL, when no unfinished run
+     * does), and 403 when the signature is wrong or has expired.
      */
     resumeUrl: <T>(token: Token<T> | string, value: NoInfer<T>, options?: ResumeUrlOptions): string =>
         manager('workflow.resumeUrl()').resumeUrl(token, value, options),
-    /** A signed URL that resumes the token with the JSON body POSTed to it: for a service that calls back. */
+    /** A signed URL that resumes the token with the JSON body POSTed to it, for a service that calls back; bound as resumeUrl() is. */
     webhookUrl: (token: TokenLike<unknown>, options?: ResumeUrlOptions): string =>
         manager('workflow.webhookUrl()').webhookUrl(token, options),
     /** The unfinished run that waits for the token now, or null. */
@@ -84,6 +86,8 @@ export async function resumeRequest(request: HttpRequest<unknown>): Promise<Http
             }
         }
     }
-    const resumed = await manager('the workflow resume route').resume(token, value)
+    // A URL made for one run resumes it only while it owns the token.
+    const run = request.url.searchParams.get('workflow_run')
+    const resumed = await manager('the workflow resume route').resume(token, value, run === null ? {} : { run })
     return json({ resumed }, resumed === 'not-found' ? 404 : 202)
 }

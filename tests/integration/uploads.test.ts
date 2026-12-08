@@ -1,14 +1,29 @@
 // Uploads: multipart parsing within the route's limits, types detected from the bytes, file rules, temporary files removed.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import {
+    existsSync,
+    lstatSync,
+    lutimesSync,
+    mkdirSync,
+    readFileSync,
+    mkdtempSync,
+    readdirSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { after, describe, test } from 'node:test'
 import { generateKey } from 'mimarjs/crypt'
-import { type HttpRequest, json, sniff, UploadedFile } from 'mimarjs/http'
+import { type HttpRequest, HttpServer, json, sniff, UploadedFile } from 'mimarjs/http'
 import { createTestApp, fakeFile } from 'mimarjs/testing'
-import { anyone, input, v } from 'mimarjs/validation'
+import { anyone, input, v, ValidationError, validate } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
 // Each test file runs in its own process: its uploads go to a temporary folder of its own, so the folders other
@@ -83,6 +98,9 @@ const application = setup
             route.post('/fields', async (request) => json(await request.validate(Fields))).limits({ body: '100b' })
             route.post('/pair', async (request) => json(await request.validate(Pair))).limits({ uploads: '200b' })
             route.post('/where', where)
+            route.post('/name', async (request) =>
+                json({ name: (await request.validate(input({ file: v.file().required() }).authorize(anyone))).file.name }),
+            )
         })
     })
     .create()
@@ -209,11 +227,14 @@ describe('uploads', () => {
         assert.equal((await send('multipart/form-data', 'anything')).status, 400)
         assert.equal((await send('multipart/form-data; boundary=', 'anything')).status, 400)
         const field = (name: string) => `--B\r\nContent-Disposition: form-data; name="${name}"\r\n\r\nx\r\n--B--\r\n`
-        for (const name of ['a[__proto__][x]', '__proto__', 'a[constructor][prototype]']) {
+        for (const name of ['a[__proto__][x]', '__proto__', 'a[b][__proto__]']) {
             const response = await send('multipart/form-data; boundary=B', field(name))
             assert.equal(response.status, 400, name)
             assert.match(((await response.json()) as { message: string }).message, /forbidden key/)
         }
+        // containers have no prototype: constructor and prototype are field names like any other
+        const kept = await send('multipart/form-data; boundary=B', field('a[constructor][prototype]'))
+        assert.notEqual(kept.status, 400)
         assert.equal(({} as Record<string, unknown>).x, undefined)
         await instance.app.close()
     })
@@ -258,7 +279,9 @@ describe('uploads', () => {
             multipart: { avatar: fakeFile.image('a.png', 5, 5) },
         })
         await wait(20)
-        const leftovers = existsSync(join(tmpdir(), 'mimar-uploads')) ? readdirSync(join(tmpdir(), 'mimar-uploads')) : []
+        const shared = join(tmpdir(), 'mimar-uploads')
+        // the sweep's marker stays; no request folder does
+        const leftovers = existsSync(shared) ? readdirSync(shared).filter((name) => name !== '.swept') : []
         assert.deepEqual(leftovers, [])
         await instance.app.close()
     })
@@ -295,6 +318,115 @@ describe('uploads', () => {
         await instance.app.close()
     })
 
+    test('the request stops the moment it passes a limit: the answer comes at once and the connection closes', async () => {
+        const instance = await app()
+        const server = new HttpServer(instance.app.http, { host: '127.0.0.1', port: 0, shutdownTimeoutMs: 1000 })
+        const { port } = await server.listen()
+        const part =
+            '--B\r\nContent-Disposition: form-data; name="avatar"; filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\n'
+        const head = `POST /api/small HTTP/1.1\r\nHost: x\r\nAccept: application/json\r\nContent-Type: multipart/form-data; boundary=B\r\nTransfer-Encoding: chunked\r\n\r\n${part.length.toString(16)}\r\n${part}\r\n`
+        try {
+            // a file that never ends, well past the route's 200 byte upload limit
+            const outcome = await new Promise<{ reply: string; closed: boolean }>((resolve) => {
+                let reply = ''
+                let sending: ReturnType<typeof setInterval> | undefined
+                const socket = connect(port, '127.0.0.1', () => {
+                    socket.write(head)
+                    sending = setInterval(() => socket.writable && socket.write(`400\r\n${'x'.repeat(1024)}\r\n`), 1)
+                })
+                const finish = (closed: boolean) => {
+                    clearInterval(sending)
+                    clearTimeout(giveUp)
+                    socket.destroy()
+                    resolve({ reply, closed })
+                }
+                const giveUp = setTimeout(() => finish(false), 2000)
+                socket.on('data', (data) => (reply += data))
+                socket.on('error', () => {})
+                socket.on('close', () => finish(true))
+            })
+            assert.match(outcome.reply, /^HTTP\/1\.1 413 /)
+            assert.match(outcome.reply, /is larger than the 200b limit\./)
+            assert.equal(outcome.closed, true, 'the connection was still open after 2 seconds')
+        } finally {
+            await server.stop()
+            await instance.app.close()
+        }
+    })
+
+    test('folders a stopped process left behind are swept away, at most once an hour', { skip: process.platform === 'win32' }, async () => {
+        const instance = await app()
+        const shared = join(temporary, 'mimar-uploads')
+        mkdirSync(shared, { recursive: true, mode: 0o700 })
+        rmSync(join(shared, '.swept'), { force: true })
+        const now = (performance.timeOrigin + performance.now()) / 1000
+        const twoHoursAgo = now - 2 * 3600
+        /** A folder in the shared one holding a file; `old` makes both two hours old. */
+        const folder = (name: string, old: boolean) => {
+            const path = join(shared, name)
+            mkdirSync(path)
+            writeFileSync(join(path, 'file'), 'x')
+            if (old) {
+                utimesSync(join(path, 'file'), twoHoursAgo, twoHoursAgo)
+                utimesSync(path, twoHoursAgo, twoHoursAgo)
+            }
+            return path
+        }
+        const left = folder(randomUUID(), true)
+        const recent = folder(randomUUID(), false)
+        const notOurs = folder('backups', true)
+        // a folder whose file is still being written
+        const writing = folder(randomUUID(), true)
+        utimesSync(join(writing, 'file'), now, now)
+        // a link named like a request folder, and as old as `left`: neither it nor what it points to is touched
+        const elsewhere = mkdtempSync(join(temporary, 'elsewhere-'))
+        writeFileSync(join(elsewhere, 'keep'), 'x')
+        utimesSync(join(elsewhere, 'keep'), twoHoursAgo, twoHoursAgo)
+        utimesSync(elsewhere, twoHoursAgo, twoHoursAgo)
+        const link = join(shared, randomUUID())
+        symlinkSync(elsewhere, link)
+        lutimesSync(link, twoHoursAgo, twoHoursAgo)
+        const upload = async () => (await instance.post('/api/where', { multipart: { file: fakeFile.image('a.png', 1, 1) } })).assertOk()
+        const created: string[] = [recent, notOurs, writing, link]
+        try {
+            await upload()
+            assert.equal(existsSync(left), false)
+            for (const path of [recent, notOurs, writing]) assert.equal(existsSync(path), true, path)
+            assert.ok(lstatSync(link).isSymbolicLink())
+            assert.deepEqual(readdirSync(elsewhere), ['keep'])
+            // within the hour, what is left behind waits for the next sweep
+            const later = folder(randomUUID(), true)
+            created.push(later)
+            await upload()
+            assert.equal(existsSync(later), true)
+            // a folder another user owns is left alone (the sweep is told so: only an administrator can make one)
+            rmSync(join(shared, '.swept'))
+            const getuid = process.getuid!
+            process.getuid = () => (/at (async )?sweep \(/.test(new Error().stack ?? '') ? getuid() + 1 : getuid())
+            try {
+                await upload()
+            } finally {
+                process.getuid = getuid
+            }
+            assert.equal(existsSync(later), true)
+            // a link where the sweep records its last run is not followed: what it points to stays as it is
+            rmSync(join(shared, '.swept'))
+            const precious = join(elsewhere, 'precious')
+            writeFileSync(precious, 'keep me')
+            utimesSync(precious, twoHoursAgo, twoHoursAgo)
+            symlinkSync(precious, join(shared, '.swept'))
+            lutimesSync(join(shared, '.swept'), twoHoursAgo, twoHoursAgo)
+            created.push(join(shared, '.swept'))
+            await upload()
+            assert.equal(readFileSync(precious, 'utf8'), 'keep me')
+            assert.equal(Math.round(statSync(precious).mtimeMs / 1000), Math.round(twoHoursAgo))
+            assert.ok(lstatSync(join(shared, '.swept')).isSymbolicLink())
+        } finally {
+            for (const path of created) rmSync(path, { recursive: true, force: true })
+            await instance.app.close()
+        }
+    })
+
     test('no temporary file survives a client that leaves', async () => {
         const instance = await app()
         seen.length = 0
@@ -321,6 +453,87 @@ describe('type detection', () => {
         assert.equal(sniff(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).type, 'image/svg+xml')
         assert.equal(sniff(new TextEncoder().encode('plain words')).type, 'text/plain')
         assert.equal(sniff(new Uint8Array([0, 1, 2, 3])).type, 'application/octet-stream')
+    })
+
+    test("the client's file name loses control and bidirectional characters, and is cut to 255 characters", async () => {
+        const file = (name: string) => new UploadedFile({ name, size: 0, clientMimeType: '', path: '/tmp/x', head: new Uint8Array() })
+        assert.equal(file('a\u0000b\u0007c\u001fd\u007fe\u0085f\u009f.png').name, 'abcdef.png')
+        // marks, embeddings, overrides and isolates that would show `report\u202Efdp.exe` as `reportexe.pdf`
+        assert.equal(file('report\u202Efdp.exe\u200E\u200F\u202A\u202B\u202C\u202D\u2066\u2067\u2068\u2069\u061C').name, 'reportfdp.exe')
+        assert.equal(file('é😀 ok.txt').name, 'é😀 ok.txt')
+        // line and paragraph separators, which end a line in logs and in script; joiners, which some scripts need, stay
+        assert.equal(file('a\u2028b\u2029c.txt').name, 'abc.txt')
+        assert.equal(file('क\u094D\u200Dष.txt').name, 'क\u094D\u200Dष.txt')
+        // characters, not UTF-16 units: an emoji is never cut in half
+        assert.equal([...file('😀'.repeat(300)).name].length, 255)
+        assert.equal(file('😀'.repeat(300)).name, '😀'.repeat(255))
+        // as a browser sends it
+        const instance = await app()
+        const body = `--B\r\nContent-Disposition: form-data; name="file"; filename*=UTF-8''a%00b%E2%80%AEc.png\r\nContent-Type: image/png\r\n\r\nx\r\n--B--\r\n`
+        const response = await instance.app.http.fetch(
+            new Request('http://localhost/api/name', {
+                method: 'POST',
+                headers: { 'content-type': 'multipart/form-data; boundary=B', accept: 'application/json' },
+                body,
+            }),
+        )
+        assert.deepEqual(await response.json(), { name: 'abc.png' })
+        await instance.app.close()
+    })
+
+    test('image() takes raster images; SVG, a document that can run script, only with { svg: true }', async () => {
+        const file = (head: Uint8Array) =>
+            new UploadedFile({ name: 'x', size: head.length, clientMimeType: 'image/png', path: '/tmp/x', head })
+        const svg = file(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'))
+        const png = file(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+        assert.equal(svg.mimeType, 'image/svg+xml')
+        assert.equal(svg.isImage(), false)
+        assert.equal(svg.isImage({ svg: true }), true)
+        assert.equal(png.isImage(), true)
+        await assert.rejects(validate({ avatar: v.file().image() }, { avatar: svg }), (error: unknown) => {
+            assert.ok(error instanceof ValidationError)
+            assert.deepEqual(error.errors, { avatar: ['The avatar field must be an image.'] })
+            return true
+        })
+        assert.equal((await validate({ avatar: v.file().image({ svg: true }) }, { avatar: svg })).avatar, svg)
+        assert.equal((await validate({ avatar: v.file().image() }, { avatar: png })).avatar, png)
+    })
+
+    test('ISO media files are told apart by their brands', () => {
+        /** An `ftyp` box with these brands, and the start of the next box. */
+        const ftyp = (major: string, ...compatible: string[]) => {
+            const size = 16 + 4 * compatible.length
+            const bytes = new Uint8Array(size + 8)
+            new DataView(bytes.buffer).setUint32(0, size)
+            bytes.set(new TextEncoder().encode(`ftyp${major}\0\0\0\0${compatible.join('')}`), 4)
+            return bytes
+        }
+        const cases: [Uint8Array, string, string][] = [
+            [ftyp('isom', 'isom', 'iso2', 'avc1', 'mp41'), 'video/mp4', 'mp4'],
+            [ftyp('mp42', 'mp42', 'isom'), 'video/mp4', 'mp4'],
+            [ftyp('iso5', 'iso6', 'mp41'), 'video/mp4', 'mp4'],
+            [ftyp('dash', 'iso6'), 'video/mp4', 'mp4'],
+            [ftyp('M4V ', 'M4V ', 'mp42', 'isom'), 'video/mp4', 'mp4'],
+            [ftyp('qt  ', 'qt  '), 'video/quicktime', 'mov'],
+            [ftyp('M4A ', 'M4A ', 'mp42', 'isom'), 'audio/mp4', 'm4a'],
+            [ftyp('3gp5', '3gp5', 'isom'), 'video/3gpp', '3gp'],
+            [ftyp('3g2a', '3g2a'), 'video/3gpp2', '3g2'],
+            [ftyp('heic', 'mif1', 'heic'), 'image/heic', 'heic'],
+            [ftyp('mif1', 'mif1', 'heic'), 'image/heic', 'heic'],
+            [ftyp('mif1', 'mif1', 'miaf'), 'image/heif', 'heif'],
+            [ftyp('avif', 'avif', 'mif1', 'miaf'), 'image/avif', 'avif'],
+            [ftyp('avis', 'avis', 'msf1'), 'image/avif', 'avif'],
+            [ftyp('mif1', 'mif1', 'avif', 'miaf'), 'image/avif', 'avif'],
+        ]
+        for (const [bytes, type, extension] of cases) {
+            assert.deepEqual(sniff(bytes), { type, extension }, new TextDecoder().decode(bytes.subarray(8, 12)))
+        }
+        // a brand nobody knows is not an MP4, and a box cut short is read without failing
+        assert.deepEqual(sniff(ftyp('abcd', 'abcd')), { type: 'application/octet-stream', extension: 'bin' })
+        assert.notEqual(sniff(ftyp('isom').subarray(0, 10)).type, 'video/mp4')
+        const huge = ftyp('mif1', 'heic')
+        new DataView(huge.buffer).setUint32(0, 0xffffffff)
+        assert.equal(sniff(huge).type, 'image/heic')
     })
 
     test('an UploadedFile serializes without its path', () => {

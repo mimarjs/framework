@@ -1,5 +1,6 @@
 // Rate limiting over HTTP: the `throttle` middleware and the `rateLimit` helper, on the application's RateLimiter (a
 // token bucket per key, kept in the default cache store: see cache/rate-limiter.ts).
+import { isIP } from 'node:net'
 import { type Attempt, type Limit, RateLimiter } from '../cache/index.ts'
 import { HttpError } from '../errors/index.ts'
 import { currentApplication, currentUser } from '../scope/index.ts'
@@ -47,11 +48,40 @@ export type ThrottleOptions = Limit & {
     name?: string
 }
 
+/**
+ * Whom a limit by address counts: an IPv4 address as it is (also written as IPv6, IPv4-mapped or NAT64), an IPv6 address by its
+ * /64, the block one subscriber is given, so that sending from another of its 2^64 addresses is not a new bucket.
+ */
+function clientOf(ip: string): string {
+    if (isIP(ip) !== 6) return ip
+    let canonical: string
+    try {
+        // The URL parser writes an IPv6 address one way: lower case, no leading zeros, `::` for the longest zero run.
+        canonical = new URL(`http://[${ip.split('%', 1)[0]}]`).hostname.slice(1, -1)
+    } catch {
+        return ip
+    }
+    const [head = '', tail] = canonical.split('::')
+    const left = head === '' ? [] : head.split(':')
+    const right = tail === undefined || tail === '' ? [] : tail.split(':')
+    const zeros = Array<string>(8 - left.length - right.length).fill('0')
+    const groups = [...left, ...zeros, ...right].map((group) => Number.parseInt(group, 16))
+    // An IPv4 client written as IPv6: IPv4-mapped (::ffff:a.b.c.d), or through a NAT64 gateway (64:ff9b::a.b.c.d).
+    const mapped = groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff
+    const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((group) => group === 0)
+    if (mapped || nat64) {
+        const [high = 0, low = 0] = groups.slice(6)
+        return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`
+    }
+    const network = groups.slice(0, 4).map((group) => group.toString(16))
+    return `${network.join(':')}::/64`
+}
+
 function keyOf(request: HttpRequest<unknown>, by: ThrottleOptions['by']): string {
-    if (typeof by === 'function') return `key:${by(request) ?? request.ip}`
+    if (typeof by === 'function') return `key:${by(request) ?? clientOf(request.ip)}`
     const user = currentUser() as { id?: unknown } | null
     if (by !== 'ip' && user !== null && user.id !== undefined) return `user:${String(user.id)}`
-    return `ip:${request.ip}`
+    return `ip:${clientOf(request.ip)}`
 }
 
 /** Limits how often a route is called. Responses carry X-RateLimit-Limit and X-RateLimit-Remaining; a 429 carries Retry-After. */

@@ -1,5 +1,5 @@
 import { type Handler, type Limits, type Method, type Middleware } from '../http/index.ts';
-import type { DurationInput } from '../support/index.ts';
+import { type DurationInput } from '../support/index.ts';
 import { type PathParams } from './paths.ts';
 import type { HeadData } from '../view/index.ts';
 /** A test a parameter must pass for the route to match. */

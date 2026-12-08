@@ -58,6 +58,17 @@ export declare class JobPayloadError extends MimarError {
 /** Encodes a payload, or throws JobPayloadError naming where it is not plain data. */
 export declare function checkPayload(job: string, payload: unknown): void;
 export declare function encodeEnvelope(envelope: Envelope): string;
+/**
+ * The most a stored job may take, in bytes of its envelope: 16 MB, well under MySQL's default `max_allowed_packet` of
+ * 64 MB, so that one dispatch cannot fill the queue's store.
+ */
+export declare const maxJobBytes: number;
+/** Thrown at dispatch when a job would be stored larger than `maxJobBytes`. */
+export declare class JobTooLargeError extends MimarError {
+    constructor(job: string, bytes: number);
+}
+/** Encodes an envelope for a driver to store, or throws JobTooLargeError when it is larger than `maxJobBytes`. */
+export declare function encodeStoredEnvelope(envelope: Envelope): string;
 /** Thrown when a stored job cannot be read: it was not written by this framework, or was changed. */
 export declare class UnreadableJobError extends MimarError {
     constructor(detail: string);

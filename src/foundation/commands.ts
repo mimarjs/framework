@@ -10,6 +10,7 @@ import { inspect } from 'node:util'
 import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { generateKey } from '../crypt/index.ts'
+import { StartupError } from '../errors/index.ts'
 import { MaintenanceMode } from '../http/index.ts'
 import { processEnvironment } from '../env/index.ts'
 import { log } from '../log/index.ts'
@@ -109,17 +110,24 @@ const serve = defineCommand({
             }
             return
         }
-        await application.serve({
-            signal: io.signal,
-            ...(flags.host !== undefined ? { host: flags.host } : {}),
-            ...(flags.port !== undefined ? { port: flags.port } : {}),
-            ...(cluster.isWorker
-                ? {}
-                : {
-                      onListening: (address: string) =>
-                          io.line(`Mimar is serving ${application.config.app.name} at ${address} (Ctrl+C to stop)`),
-                  }),
-        })
+        try {
+            await application.serve({
+                signal: io.signal,
+                ...(flags.host !== undefined ? { host: flags.host } : {}),
+                ...(flags.port !== undefined ? { port: flags.port } : {}),
+                ...(cluster.isWorker
+                    ? {}
+                    : {
+                          onListening: (address: string) =>
+                              io.line(`Mimar is serving ${application.config.app.name} at ${address} (Ctrl+C to stop)`),
+                      }),
+            })
+        } catch (error) {
+            // A problem found before listening (a missing sessions table) is shown as the problems found at boot are.
+            if (!(error instanceof StartupError)) throw error
+            io.error(error.message)
+            return 1
+        }
     },
 })
 
@@ -330,17 +338,28 @@ const docs = defineCommand({
     },
 })
 
+/** The shortest secret `down --secret` takes: a short one could be guessed by trying paths. */
+const minimumSecretLength = 16
+
 const down = defineCommand({
     name: 'down',
     description: 'Put the application into maintenance mode: every request gets 503 until "npx mimar up".',
     flags: {
-        secret: flag.string('A path segment that lets a browser in while the application is down (visit /<secret>).').optional(),
+        secret: flag
+            .string('A path segment of at least 16 characters that lets a browser in while the application is down (visit /<secret>).')
+            .optional(),
         'with-secret': flag.boolean('Generate the secret and print it.'),
         retry: flag.number('Seconds for the Retry-After header.').optional(),
     },
     run({ flags, io }) {
         const application = app()
         const secret = flags['with-secret'] ? randomBytes(18).toString('base64url') : (flags.secret ?? null)
+        if (secret !== null && secret.length < minimumSecretLength) {
+            io.error(
+                `The secret must be at least ${minimumSecretLength} characters long, so it cannot be guessed. Run "npx mimar down --with-secret" to have one made for you.`,
+            )
+            return 1
+        }
         if (secret !== null && !/^[\w-]+$/.test(secret)) {
             io.error('The secret may contain only letters, digits, - and _: it becomes a path, /<secret>.')
             return 1

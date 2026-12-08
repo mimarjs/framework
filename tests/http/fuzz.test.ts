@@ -241,6 +241,7 @@ describe('multipart uploads', () => {
         // Temporary files go when the response finishes; give the last removals a moment.
         await wait(50)
         const uploads = join(temporary, 'mimar-uploads')
-        assert.deepEqual(existsSync(uploads) ? readdirSync(uploads) : [], [])
+        // the sweep's marker stays; no request folder does
+        assert.deepEqual(existsSync(uploads) ? readdirSync(uploads).filter((name) => name !== '.swept') : [], [])
     })
 })

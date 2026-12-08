@@ -844,6 +844,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
                 'SESSION_SAME_SITE is none, which browsers accept only on secure cookies. Set SESSION_SECURE_COOKIE=true (and serve the site over https), or use lax.',
         })
     }
+    problems.push(...sessionCookieProblems(config.session))
     const memoryLimit = config.cache.memoryLimit
     if (!Number.isInteger(memoryLimit) || memoryLimit < 1) {
         problems.push({ key: 'CACHE_MEMORY_LIMIT', message: `CACHE_MEMORY_LIMIT is ${memoryLimit}. Use a whole number of at least 1.` })
@@ -873,6 +874,58 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
         })
     }
     return { config, problems }
+}
+
+/** What RFC 6265 allows in a cookie's name: a token. */
+const cookieName = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+/** What RFC 6265 allows in a cookie's Path and Domain: printable ASCII other than ";". */
+const cookieAttribute = /^[\x20-\x3a\x3c-\x7e]*$/
+
+/** The session cookie's settings that a browser would misread or refuse, as the http module would refuse them later. */
+function sessionCookieProblems(session: SessionConfig): ConfigProblem[] {
+    const problems: ConfigProblem[] = []
+    const { cookie, path, domain, secure } = session
+    if (!cookieName.test(cookie)) {
+        problems.push({
+            key: 'SESSION_COOKIE',
+            message: `SESSION_COOKIE is ${JSON.stringify(cookie)}, which is not a cookie name. Use letters, digits and "-", such as my-shop-session.`,
+        })
+    }
+    if (!path.startsWith('/') || !cookieAttribute.test(path)) {
+        problems.push({
+            key: 'SESSION_PATH',
+            message: `SESSION_PATH is ${JSON.stringify(path)}, which is not a cookie path. Use one that starts with "/" and holds printable ASCII characters other than ";", such as /.`,
+        })
+    }
+    if (domain !== null && !cookieAttribute.test(domain)) {
+        problems.push({
+            key: 'SESSION_DOMAIN',
+            message: `SESSION_DOMAIN is ${JSON.stringify(domain)}, which is not a cookie domain. Use printable ASCII characters other than ";", and write an internationalized domain in punycode (xn--…).`,
+        })
+    }
+    // Cookie name prefixes (RFC 6265bis), which browsers match without regard to case.
+    const prefix = /^__host-/i.test(cookie) ? '__Host-' : /^__secure-/i.test(cookie) ? '__Secure-' : null
+    if (prefix !== null && !secure) {
+        problems.push({
+            key: 'SESSION_COOKIE',
+            message: `SESSION_COOKIE has the ${prefix} prefix, which browsers accept only on secure cookies. Set SESSION_SECURE_COOKIE=true (and serve the site over https), or rename the cookie.`,
+        })
+    }
+    if (prefix === '__Host-' && domain) {
+        problems.push({
+            key: 'SESSION_COOKIE',
+            message:
+                'SESSION_COOKIE has the __Host- prefix, which browsers accept only without a domain. Remove SESSION_DOMAIN, or rename the cookie.',
+        })
+    }
+    if (prefix === '__Host-' && path !== '/') {
+        problems.push({
+            key: 'SESSION_COOKIE',
+            message:
+                'SESSION_COOKIE has the __Host- prefix, which browsers accept only with the path "/". Set SESSION_PATH=/, or rename the cookie.',
+        })
+    }
+    return problems
 }
 
 /** One Redis connection from the REDIS_ variables, on `database`. */

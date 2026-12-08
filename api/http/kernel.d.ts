@@ -12,6 +12,11 @@ export interface IncomingRequest {
     target: string;
     headers: Headers;
     remoteAddress: string;
+    /**
+     * False when the caller did not say who sent the request (`fetch()` without an address): `remoteAddress` is then a
+     * stand-in, and is never trusted as a proxy.
+     */
+    peerKnown?: boolean;
     /** Whether the connection itself was TLS. */
     encrypted: boolean;
     body: BodySource;
@@ -79,8 +84,9 @@ export declare class HttpKernel {
     /** A Node request listener. */
     readonly listener: (incoming: IncomingMessage, outgoing: ServerResponse) => void;
     /**
-     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `slots` are scope values
-     * the request starts with (the test harness's signed-in user).
+     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `remoteAddress` is the
+     * connecting peer: without it, `request.ip` reads 127.0.0.1 and no forwarded header is believed, whatever
+     * TRUSTED_PROXIES says. `slots` are scope values the request starts with (the test harness's signed-in user).
      */
     fetch(request: Request, remoteAddress?: string, options?: {
         slots?: readonly [symbol, unknown][];

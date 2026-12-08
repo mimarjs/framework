@@ -2,8 +2,10 @@
 // deferred, merge, once, scroll and live prop kinds, at the top level and nested.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
+import { HttpError } from 'mimarjs'
 import { channel, presenceChannel, privateChannel } from 'mimarjs/broadcast'
 import { defineEvent } from 'mimarjs/events'
+import { json } from 'mimarjs/http'
 import { inertia } from 'mimarjs/inertia'
 import { LogManager } from 'mimarjs/log'
 import { CursorPaginator, Paginator, SimplePaginator } from 'mimarjs/model'
@@ -568,6 +570,80 @@ describe('live props', () => {
         const inside = (await app.get('/', { headers: partial('Home', { only: ['stats.total'] }) })).inertiaPage()
         assert.deepStrictEqual(inside.props.stats, { total: 3, open: 2 })
         assert.deepStrictEqual(Object.keys(inside.liveProps ?? {}), ['stats.open'])
+    })
+
+    test('a request value that cannot be in a channel name answers 404 and is not reported; a mistake in the code still fails', async () => {
+        const Placed = defineEvent<{ orderId: string }>('orders.placed', {
+            broadcast: { on: ({ orderId }) => privateChannel(`orders.${orderId}`) },
+        })
+        const Broken = defineEvent<{ orderId: string }>('orders.broken', {
+            broadcast: { on: ({ orderId }) => privateChannel(`private-orders.${orderId}`) },
+        })
+        const app = await inertiaApp((route) => {
+            route.get('/orders/{order}', (request) =>
+                inertia.render('Home', { status: inertia.live('placed').on(Placed, { orderId: request.param('order') }) }),
+            )
+            route.get('/broken/{order}', (request) =>
+                inertia.render('Home', { status: inertia.live('placed').on(Broken, { orderId: request.param('order') }) }),
+            )
+        })
+        const logs = app.resolve(LogManager).fake()
+        const page = (await app.get('/orders/42', { headers: visit() })).inertiaPage()
+        assert.deepStrictEqual(page.liveProps?.status, {
+            listeners: [{ channel: { name: 'orders.42', type: 'private' }, events: ['orders.placed'] }],
+        })
+        for (const order of ['a%20b', 'a:b', 'a%0Ab', '%E2%98%83', 'x'.repeat(200)]) {
+            ;(await app.get(`/orders/${order}`, { headers: visit() })).assertNotFound()
+            ;(await app.get(`/orders/${order}`)).assertNotFound()
+        }
+        logs.assertNotLogged('error', /channel/)
+        ;(await app.get('/broken/42', { headers: visit() })).assertServerError()
+        logs.assertLogged('error', /privateChannel\('private-orders\.42'\): the prefix comes from the helper/)
+        // Outside a response, .on() throws the channel's own error.
+        assert.throws(() => inertia.live(1).on(Placed, { orderId: 'a b' }), {
+            code: 'E_INVALID_CHANNEL',
+            reason: 'characters',
+            message: /a channel's name has letters/,
+        })
+    })
+
+    test('with APP_DEBUG the 404 says which channel name the request value broke; without it, the 404 is plain', async () => {
+        const Spaced = defineEvent<{ orderId: string }>('orders.spaced', {
+            broadcast: { on: ({ orderId }) => privateChannel(`orders ${orderId}`) },
+        })
+        const routes: RouteFile = (route) => {
+            route.get('/orders/{order}', (request) =>
+                inertia.render('Home', { status: inertia.live('placed').on(Spaced, { orderId: request.param('order') }) }),
+            )
+        }
+        const debug = await inertiaApp(routes, { env: { APP_DEBUG: 'true' } })
+        const logs = debug.resolve(LogManager).fake()
+        ;(await debug.get('/orders/42', { headers: visit() })).assertNotFound().assertSee('orders.spaced').assertSee('has letters, digits')
+        const body = (await debug.get('/orders/42', { headers: { accept: 'application/json' } })).assertNotFound().json() as {
+            message: string
+        }
+        assert.equal(
+            body.message,
+            'The live prop\'s event "orders.spaced" has no channel for this request, so it answers 404 (said because APP_DEBUG is true): ' +
+                "privateChannel('orders 42'): a channel's name has letters, digits and the characters _ - = @ , . ; only, so subscribers can name it.",
+        )
+        logs.assertNotLogged('error', /channel/)
+
+        const plain = await inertiaApp(routes)
+        ;(await plain.get('/orders/42', { headers: visit() })).assertNotFound().assertSee('Not Found').assertDontSee('channel')
+        ;(await plain.get('/orders/42', { headers: { accept: 'application/json' } }))
+            .assertNotFound()
+            .assertExactJson({ message: 'Not Found' })
+        // The channel's error is the 404's cause, for a renderer or a reporter of the application's own.
+        const rendered = await inertiaApp(routes, {
+            configure: (builder) =>
+                builder.withExceptions((exceptions) => {
+                    exceptions.render(HttpError, (error) =>
+                        json({ cause: (error.cause as { code?: string } | undefined)?.code ?? null }, 404),
+                    )
+                }),
+        })
+        ;(await rendered.get('/orders/42')).assertNotFound().assertExactJson({ cause: 'E_INVALID_CHANNEL' })
     })
 
     test('one that listens for nothing fails the response, and .on() says what it needs', async () => {

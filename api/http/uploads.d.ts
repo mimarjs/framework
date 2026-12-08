@@ -4,6 +4,13 @@ export declare function sniff(bytes: Uint8Array): {
     type: string;
     extension: string;
 };
+/**
+ * A client's file name as it may be shown: without control characters (C0, DEL, C1), the line and paragraph
+ * separators (U+2028, U+2029, which end a line in logs and in script), and the characters that reorder text
+ * (bidirectional marks, embeddings, overrides and isolates, which can show `report\u202Efdp.exe` as `reportexe.pdf`),
+ * and at most 255 characters.
+ */
+export declare function clientFileName(name: string): string;
 /** Width and height of a PNG, GIF, JPEG or WebP image, read from its header. */
 export declare function imageSize(bytes: Uint8Array): {
     width: number;
@@ -22,7 +29,10 @@ export declare abstract class UploadedFileStore {
 /** A file from a multipart request, already on disk in a temporary folder that is removed after the response. */
 export declare class UploadedFile {
     #private;
-    /** The client's name for the file. Untrusted: shown to people, never used for a path. */
+    /**
+     * The client's name for the file, without control or bidirectional characters and at most 255 characters long.
+     * Untrusted: shown to people, never used for a path.
+     */
     readonly name: string;
     readonly size: number;
     /** The type detected from the file's bytes. */
@@ -40,8 +50,13 @@ export declare class UploadedFile {
         path: string;
         head: Uint8Array;
     });
-    /** Whether the detected type is an image. */
-    isImage(): boolean;
+    /**
+     * Whether the detected type is an image that cannot run script: JPEG, PNG, GIF, WebP, AVIF, HEIC or HEIF, BMP, ICO.
+     * An SVG is a document that runs script when opened on its own: it counts only with `{ svg: true }`.
+     */
+    isImage(options?: {
+        svg?: boolean;
+    }): boolean;
     /** Width and height, for images whose header can be read. */
     dimensions(): {
         width: number;

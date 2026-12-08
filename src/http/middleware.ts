@@ -1,6 +1,5 @@
 // Middleware: defineMiddleware, the global/web/api stacks, and the built-in middleware that needs no session.
 import { HttpError, MimarError } from '../errors/index.ts'
-import { matches } from '../str/index.ts'
 import type { HttpRequest } from './request.ts'
 import { HttpResponse, withFrameworkHeaders } from './response.ts'
 import { InvalidSignatureError, verifySignedUrl } from './signature.ts'
@@ -149,10 +148,20 @@ export function compose(
     }, last)
 }
 
+/**
+ * The headers `securityHeaders()` sets with its defaults, minus HSTS. Answers made before the global stack runs (the
+ * health route, a 501 for an unknown method, a 400 for a malformed request) carry them as they are.
+ */
+export const fixedSecurityHeaders: Readonly<Record<string, string>> = Object.freeze({
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'x-frame-options': 'SAMEORIGIN',
+})
+
 /** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */
 export const securityHeaders = defineMiddleware(
     (options: { hsts?: boolean; frameOptions?: 'DENY' | 'SAMEORIGIN' | false } = {}): Middleware => {
-        const frameOptions = options.frameOptions === false ? false : (options.frameOptions ?? 'SAMEORIGIN')
+        const frameOptions = options.frameOptions === false ? false : (options.frameOptions ?? fixedSecurityHeaders['x-frame-options']!)
         const hsts = options.hsts ?? true
         return async (request, next) => {
             const response = await next(request)
@@ -160,11 +169,11 @@ export const securityHeaders = defineMiddleware(
             const missing: Record<string, string> = {}
             let count = 0
             if (headers['x-content-type-options'] === undefined) {
-                missing['x-content-type-options'] = 'nosniff'
+                missing['x-content-type-options'] = fixedSecurityHeaders['x-content-type-options']!
                 count++
             }
             if (headers['referrer-policy'] === undefined) {
-                missing['referrer-policy'] = 'strict-origin-when-cross-origin'
+                missing['referrer-policy'] = fixedSecurityHeaders['referrer-policy']!
                 count++
             }
             if (frameOptions !== false && headers['x-frame-options'] === undefined) {
@@ -181,17 +190,34 @@ export const securityHeaders = defineMiddleware(
     'securityHeaders',
 )
 
-/** Answers 400 for a Host header that is not the application's host or one of its subdomains. */
-export const trustHosts = defineMiddleware(
-    (hosts: readonly string[]): Middleware =>
-        async (request, next) => {
-            const host = request.url.hostname.toLowerCase()
-            const allowed = hosts.some((one) => host === one.toLowerCase() || host.endsWith(`.${one.toLowerCase()}`))
-            if (!allowed) throw new HttpError(400, `The host ${host} is not served by this application.`)
-            return next(request)
-        },
-    'trustHosts',
-)
+/** A host as trustHosts() takes it: a name or a bracketed address, or `*.` and a name for the name's subdomains. */
+const hostPattern = /^(?:\[[0-9a-f:.]+\]|(?:\*\.)?[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)$/i
+
+/**
+ * Answers 400 for a request to a host not in `hosts`: `example.com` is that host only, `*.example.com` its subdomains
+ * (not `example.com` itself). The default global stack lists APP_URL's host and its subdomains, outside local and testing.
+ */
+export const trustHosts = defineMiddleware((hosts: readonly string[]): Middleware => {
+    const exact = new Set<string>()
+    const suffixes: string[] = []
+    for (const pattern of hosts) {
+        if (!hostPattern.test(pattern)) {
+            throw new MimarError(
+                'E_INVALID_TRUSTED_HOST',
+                `trustHosts(): ${JSON.stringify(pattern)} is not a host pattern. Write a host (example.com) for that host only, or *.example.com for its subdomains.`,
+            )
+        }
+        const host = pattern.toLowerCase()
+        if (host.startsWith('*.')) suffixes.push(host.slice(1))
+        else exact.add(host)
+    }
+    return async (request, next) => {
+        const host = request.url.hostname.toLowerCase()
+        const allowed = exact.has(host) || suffixes.some((suffix) => host.length > suffix.length && host.endsWith(suffix))
+        if (!allowed) throw new HttpError(400, `The host ${host} is not served by this application.`)
+        return next(request)
+    }
+}, 'trustHosts')
 
 export interface CorsOptions {
     /** Paths CORS applies to, with `*` wildcards. Default: `/api/*`. */
@@ -205,33 +231,63 @@ export interface CorsOptions {
     maxAge?: number
 }
 
-/** Cross-origin resource sharing, including preflight requests. */
-export const cors = defineMiddleware(
-    (options: CorsOptions = {}): Middleware =>
-        async (request, next) => {
-            const paths = options.paths ?? ['/api/*', '/api']
-            const origin = request.header('origin')
-            if (origin === null || !matches(paths, request.path)) return next(request)
-            const origins = options.origins ?? ['*']
-            const allowedOrigin =
-                origins.includes('*') && !options.credentials ? '*' : origins.includes(origin) || origins.includes('*') ? origin : null
-            if (allowedOrigin === null) return next(request)
-            const headers: Record<string, string> = { 'access-control-allow-origin': allowedOrigin }
+/** Whether a path matches one of `patterns`, where `*` matches any run of characters; each is compiled once. */
+function pathPatterns(patterns: readonly string[]): (path: string) => boolean {
+    const expressions = patterns.map((one) => {
+        const source = one
+            .split('*')
+            .map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+            .join('.*')
+        return new RegExp(`^${source}$`, 's')
+    })
+    return (path) => expressions.some((expression) => expression.test(path))
+}
+
+/** A copy of `response` whose Vary names `name` too, after the names it already had. */
+function varyOn(response: HttpResponse, name: string): HttpResponse {
+    const names = (response.headers.vary ?? '')
+        .split(',')
+        .map((one) => one.trim())
+        .filter(Boolean)
+    if (names.some((one) => one === '*' || one.toLowerCase() === name.toLowerCase())) return response
+    return withFrameworkHeaders(response, { vary: [...names, name].join(', ') })
+}
+
+/**
+ * Cross-origin resource sharing, including preflight requests. With a list of origins, every answer on the CORS paths
+ * says `Vary: Origin`, refusals and requests without an Origin included: the answer depends on that header.
+ */
+export const cors = defineMiddleware((options: CorsOptions = {}): Middleware => {
+    const onPath = pathPatterns(options.paths ?? ['/api/*', '/api'])
+    const origins = options.origins ?? ['*']
+    const anyOrigin = origins.includes('*')
+    if (options.credentials && anyOrigin) {
+        throw new MimarError(
+            'E_CORS_CREDENTIALS_FOR_ANY_ORIGIN',
+            "cors(): credentials: true needs the list of origins that may read responses made with the visitor's cookies; with `*`, any site could. Name them: cors({ origins: ['https://app.example.com'], credentials: true }).",
+        )
+    }
+    return async (request, next) => {
+        if (!onPath(request.path)) return next(request)
+        const origin = request.header('origin')
+        const allowedOrigin = anyOrigin ? '*' : origin !== null && origins.includes(origin) ? origin : null
+        if (allowedOrigin === null) return varyOn(await next(request), 'Origin')
+        if (origin === null) return next(request)
+        const headers: Record<string, string> = { 'access-control-allow-origin': allowedOrigin }
+        if (options.credentials) headers['access-control-allow-credentials'] = 'true'
+        if (request.method === 'OPTIONS' && request.header('access-control-request-method') !== null) {
+            headers['access-control-allow-methods'] = (options.methods ?? ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ')
+            const requested = request.header('access-control-request-headers') ?? '*'
+            headers['access-control-allow-headers'] = (options.headers ?? [requested]).join(', ')
+            headers['access-control-max-age'] = String(options.maxAge ?? 600)
             if (allowedOrigin !== '*') headers.vary = 'Origin'
-            if (options.credentials) headers['access-control-allow-credentials'] = 'true'
-            if (request.method === 'OPTIONS' && request.header('access-control-request-method') !== null) {
-                headers['access-control-allow-methods'] = (options.methods ?? ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']).join(', ')
-                headers['access-control-allow-headers'] = (
-                    options.headers ?? [request.header('access-control-request-headers') ?? '*']
-                ).join(', ')
-                headers['access-control-max-age'] = String(options.maxAge ?? 600)
-                return new HttpResponse(204, { kind: 'empty' }, headers)
-            }
-            if (options.exposedHeaders?.length) headers['access-control-expose-headers'] = options.exposedHeaders.join(', ')
-            return (await next(request)).withHeaders(headers)
-        },
-    'cors',
-)
+            return new HttpResponse(204, { kind: 'empty' }, headers)
+        }
+        if (options.exposedHeaders?.length) headers['access-control-expose-headers'] = options.exposedHeaders.join(', ')
+        const response = (await next(request)).withHeaders(headers)
+        return allowedOrigin === '*' ? response : varyOn(response, 'Origin')
+    }
+}, 'cors')
 
 /** Answers 403 unless the URL carries a valid signature (from `signedRoute` or `temporarySignedRoute`). */
 export const validateSignature = defineMiddleware(

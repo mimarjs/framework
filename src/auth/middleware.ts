@@ -8,7 +8,7 @@ import { type Session, sessionSlot } from '../session/index.ts'
 import { milliseconds } from '../time/index.ts'
 import { type AuthUser, loginRecord, type SessionLogin, sessionKey } from './auth.ts'
 import { AuthenticationError, pagePath, rememberIntended, wantsJson } from './errors.ts'
-import { AuthManager, passwordDigest, type SessionGuard, sameText } from './manager.ts'
+import { AuthManager, passwordDigest, rememberTokenHash, type SessionGuard, sameText } from './manager.ts'
 import { AuthState } from './state.ts'
 
 type Row = { readonly [property: string]: unknown }
@@ -51,8 +51,15 @@ function parseRemember(cookie: string): [id: unknown, token: string, digest: str
 async function fromCookie(guard: SessionGuard, cookie: string, session: Session, state: AuthState): Promise<void> {
     const parsed = parseRemember(cookie)
     const user = parsed === null ? null : await find(guard, parsed[0])
+    // The table keeps the token's hash; the cookie holds the token.
     const stored = user?.rememberToken
-    if (user === null || parsed === null || typeof stored !== 'string' || !sameText(stored, parsed[1]) || !digestMatches(user, parsed[2])) {
+    if (
+        user === null ||
+        parsed === null ||
+        typeof stored !== 'string' ||
+        !sameText(stored, rememberTokenHash(parsed[1])) ||
+        !digestMatches(user, parsed[2])
+    ) {
         state.cookie = { kind: 'clear' }
         return
     }

@@ -2,11 +2,13 @@
 // middleware, throttled sign-in and the test helpers. Run by auth.test.ts on SQLite, and by the integration database
 // suite on PostgreSQL and MySQL, one suite after another on the shared test database.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { after, before, beforeEach, describe, test } from 'node:test'
 import { auth } from 'mimarjs/auth'
+import { Encrypter } from 'mimarjs/crypt'
 import { db } from 'mimarjs/db'
 import { Hasher, Password, type PasswordHash } from 'mimarjs/hash'
-import { rateLimit } from 'mimarjs/http'
+import { decryptCookie, rateLimit } from 'mimarjs/http'
 import { log } from 'mimarjs/log'
 import { schema } from 'mimarjs/schema'
 import { createTestApp, TestApplication, type TestResponse } from 'mimarjs/testing'
@@ -49,6 +51,13 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 }),
             )
         const reload = (user: User) => unit(async () => (await User.find(user.id)) as User)
+        /** What a "remember me" cookie, as the response sent it, holds: the user's id, the token and the password digest. */
+        const remembered = (cookie: string) =>
+            JSON.parse(decryptCookie(instance.app.resolve(Encrypter).forPurpose('cookies'), rememberCookie, cookie)!) as [
+                number,
+                string,
+                string,
+            ]
         const signIn = async (client: TestApplication, email: string, options: { remember?: boolean; to?: string } = {}) =>
             (await client.post('/login', { form: { email, password, ...(options.remember ? { remember: 1 } : {}) } })).assertRedirect(
                 options.to ?? '/home',
@@ -203,13 +212,36 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 login.assertCookie(rememberCookie)
                 const cookie = wireCookie(login, rememberCookie)
                 const token = (await reload(user)).rememberToken
-                assert.equal(token?.length, 60)
+                // The table keeps the SHA-256 of the token the cookie holds.
+                const [, raw] = remembered(cookie)
+                assert.equal(raw.length, 60)
+                assert.equal(token, createHash('sha256').update(raw).digest('hex'))
 
                 // A browser that kept only the remember cookie.
                 const later = browser().withUnencryptedCookie(rememberCookie, cookie)
                 ;(await later.get('/whoami')).assertJson({ check: true, email: 'ada@example.com' })
                 await later.assertAuthenticated(await reload(user))
                 assert.equal((await reload(user)).rememberToken, token, 'signing in from the cookie keeps the token')
+            })
+
+            test('the token as the table keeps it signs nobody in', async () => {
+                const user = await createUser('ada@example.com')
+                const [id, , digest] = remembered(
+                    wireCookie(await signIn(browser(), 'ada@example.com', { remember: true }), rememberCookie),
+                )
+                const stored = (await reload(user)).rememberToken
+                const forged = browser().withCookie(rememberCookie, JSON.stringify([id, stored, digest]))
+                ;(await forged.get('/whoami')).assertJson({ check: false }).assertCookieExpired(rememberCookie)
+            })
+
+            test('signing in with "remember me" gives a new token, which ends the earlier cookies', async () => {
+                const user = await createUser('ada@example.com')
+                const laptop = wireCookie(await signIn(browser(), 'ada@example.com', { remember: true }), rememberCookie)
+                const token = (await reload(user)).rememberToken
+                const phone = wireCookie(await signIn(browser(), 'ada@example.com', { remember: true }), rememberCookie)
+                assert.notEqual((await reload(user)).rememberToken, token)
+                ;(await browser().withUnencryptedCookie(rememberCookie, laptop).get('/whoami')).assertJson({ check: false })
+                ;(await browser().withUnencryptedCookie(rememberCookie, phone).get('/whoami')).assertJson({ check: true })
             })
 
             test('signing in from the cookie gives a session someone else planted a new id', async () => {

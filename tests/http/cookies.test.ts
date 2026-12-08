@@ -1,7 +1,8 @@
-// Cookies: the flags an ordinary cookie gets, and the attributes serializeCookie() refuses.
+// Cookies: the flags an ordinary cookie gets, the attributes serializeCookie() refuses, and encryption.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { type CookieOptions, serializeCookie, text } from 'mimarjs/http'
+import { Encrypter } from 'mimarjs/crypt'
+import { type CookieOptions, decryptCookie, type HttpRequest, serializeCookie, text } from 'mimarjs/http'
 import { createTestApp } from 'mimarjs/testing'
 import { setup } from '../fixtures/app/bootstrap.ts'
 
@@ -9,6 +10,9 @@ const application = setup
     .withRouting((routing) => {
         routing.web((route) => {
             route.get('/theme', () => text('ok').cookie('theme', 'dark'))
+            route.get('/set/{value}', (request: HttpRequest<{ value: string }>) =>
+                text(request.cookie('theme') ?? 'none').cookie('theme', request.param('value')),
+            )
         })
     })
     .create()
@@ -55,6 +59,11 @@ describe('invalid cookies', () => {
             'The domain of the cookie "a" may contain only printable ASCII characters other than ";". Write an internationalized domain in punycode (xn--…).'
         for (const value of ['x.com; SameSite=None', 'x.com\r\nSet-Cookie: b=1', 'bücher.example', 'x.com\t'])
             refuses('a', { domain: value }, domain)
+    })
+
+    test('a path that does not start with "/"', () => {
+        for (const path of ['', 'admin', ' /admin', '*'])
+            refuses('a', { path }, 'The path of the cookie "a" must start with "/", such as "/" or "/admin".')
     })
 
     test('a maxAge that is not a whole number of seconds', () => {
@@ -107,5 +116,21 @@ describe('invalid cookies', () => {
             'The cookie "__host-id" has the __Host- prefix, which browsers accept only with the path "/". Use path: \'/\', or rename it.',
         )
         assert.equal(serialize('__Host-id', { secure: true }), '__Host-id=v; Path=/; Secure; HttpOnly; SameSite=Lax')
+    })
+})
+
+describe('encrypted cookies', () => {
+    test('a cookie set to another value than the request carried is encrypted anew, with the new value', async () => {
+        const instance = await createTestApp(application, { env: { LOG_CHANNEL: 'null' } })
+        const wire = (response: { cookies(): { name: string; value: string }[] }) =>
+            response.cookies().find((cookie) => cookie.name === 'theme')!.value
+        const dark = await instance.get('/set/dark')
+        // The request carries the dark cookie; the handler sets light.
+        const light = await instance.get('/set/light')
+        light.assertSee('dark')
+        assert.notEqual(wire(light), wire(dark))
+        assert.equal(decryptCookie(instance.app.resolve(Encrypter).forPurpose('cookies'), 'theme', wire(light)), 'light')
+        ;(await instance.get('/set/light')).assertSee('light')
+        await instance.app.close()
     })
 })

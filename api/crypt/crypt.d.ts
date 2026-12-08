@@ -29,6 +29,12 @@ export declare class Encrypter {
     get keyId(): string;
     encryptString(text: string): string;
     decryptString(payload: string): string;
+    /**
+     * Whether a payload that already decrypted was written in the current format with the current key: such a value
+     * need not be encrypted again, one made with a previous key or by an earlier release should be. It reads only the
+     * payload's version and key id, which every purpose shares: it does not authenticate the payload, so decrypt first.
+     */
+    isCurrent(payload: string): boolean;
     encrypt(value: JsonValue): string;
     decrypt<T = JsonValue>(payload: string): T;
     /** An HMAC-SHA256 signature of `text`, base64url, with the current key. */

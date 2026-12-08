@@ -460,6 +460,22 @@ export function testWorkflowStore(
             })
         })
 
+        test('a resume for one run keeps its value only while that run owns the token', async () => {
+            await run(async () => {
+                const store = await factory()
+                const token = named('bound')
+                const owner = newRun(named('bound'), { tokens: [token] })
+                await store.create(owner)
+                assert.deepEqual(await store.resume(token, '"other"', at(1), id()), { kind: 'not-found' })
+                assert.deepEqual(await store.resume(token, '"mine"', at(2), owner.id), { kind: 'queued', run: owner.id })
+                const { lease } = await claimed(store, owner.id)
+                assert.deepEqual(await store.wait(owner.id, lease, token, 1), { kind: 'value', value: '"mine"' })
+                assert.deepEqual(await store.wait(owner.id, lease, token, 2), { kind: 'waiting' })
+                assert.ok(await store.cancel(owner.id, null, at(3)))
+                assert.deepEqual(await store.resume(token, '"late"', at(4), owner.id), { kind: 'not-found' })
+            })
+        })
+
         test('wait claims the token and notes the wait; another unfinished run waiting for it finds it taken', async () => {
             await run(async () => {
                 const store = await factory()

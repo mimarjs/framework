@@ -3,10 +3,12 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { describe, test } from 'node:test'
+import { Application, type StartupError } from 'mimarjs'
 import { back, type HttpRequest, json, redirect, text } from 'mimarjs/http'
 import { log } from 'mimarjs/log'
 import { errors, FileSessionStore, flash, MemorySessionStore, old, SessionTooLargeError, session } from 'mimarjs/session'
-import { createTestApp } from 'mimarjs/testing'
+import { Encrypter, generateKey } from 'mimarjs/crypt'
+import { createTestApp, type TestResponse } from 'mimarjs/testing'
 import { testSessionDriver } from 'mimarjs/testing/conformance'
 import { anyone, input, v } from 'mimarjs/validation'
 import { join } from 'node:path'
@@ -30,6 +32,23 @@ const application = setup
             route.get('/status', () => json({ status: flash.get('status') ?? null }))
             route.get('/sign-up', () => json({ errors: errors.all(), email: old('email') ?? null, password: old('password') ?? null }))
             route.post('/sign-up', async (request: HttpRequest) => json(await request.validate(SignUp)))
+            route.get('/errors', () =>
+                json(
+                    ['constructor', 'toString', 'email'].map((field) => ({
+                        has: errors.has(field),
+                        get: errors.get(field),
+                        first: errors.first(field),
+                        inAll: typeof errors.all()[field],
+                    })),
+                ),
+            )
+            route.get('/old', () =>
+                json(
+                    Object.fromEntries(
+                        ['constructor', 'toString', 'name.constructor'].map((path) => [path, old(path) ?? typeof old(path)]),
+                    ),
+                ),
+            )
             route.post('/back', () => back('/fallback'))
             route.post('/regenerate', () => {
                 const before = session.id()
@@ -103,6 +122,27 @@ describe('sessions over HTTP', () => {
         await instance.app.close()
     })
 
+    test('errors gives the messages of the fields that failed, and nothing an object inherits', async () => {
+        const instance = await app()
+        const none = { has: false, get: [], first: null, inAll: 'undefined' }
+        ;(await instance.get('/errors')).assertJson([none, none, none])
+        await instance.post('/sign-up', { form: { email: 'nope', password: 'long enough' }, headers: { accept: 'text/html' } })
+        const email = (await instance.get('/errors')).json<{ has: boolean; first: string; inAll: string }[]>()[2]!
+        assert.deepEqual([email.has, email.inAll], [true, 'object'])
+        assert.match(email.first, /valid email/)
+        ;(await instance.get('/errors')).assertJson([none, none, none])
+        await instance.app.close()
+    })
+
+    test('old() gives the fields that were sent, constructor included, and nothing an object inherits', async () => {
+        const instance = await app()
+        await instance.post('/sign-up', { form: { email: 'nope', name: 'Ada' }, headers: { accept: 'text/html' } })
+        ;(await instance.get('/old')).assertJson({ constructor: 'undefined', toString: 'undefined', 'name.constructor': 'undefined' })
+        await instance.post('/sign-up', { form: { email: 'nope', constructor: 'kept' }, headers: { accept: 'text/html' } })
+        ;(await instance.get('/old')).assertJson({ constructor: 'kept', toString: 'undefined', 'name.constructor': 'undefined' })
+        await instance.app.close()
+    })
+
     test('back() goes to the Referer on this site, else the last page viewed, else the fallback', async () => {
         const instance = await app()
         ;(await instance.post('/back')).assertRedirect('/fallback')
@@ -126,6 +166,20 @@ describe('sessions over HTTP', () => {
         assert.deepEqual(now.cart, [9])
         assert.notEqual(now._token, before._token)
         await instance.app.close()
+    })
+
+    test('the session cookie stays the same while its id does, until the key changes', async () => {
+        const wire = (response: TestResponse) => response.cookies().find((item) => item.name === 'mimar-session')!.value
+        const instance = await app({ SESSION_DRIVER: 'file' })
+        const cookie = wire(await instance.post('/cart'))
+        assert.equal(wire(await instance.post('/cart')), cookie)
+        const rotated = await app({ SESSION_DRIVER: 'file', APP_KEY: generateKey(), APP_PREVIOUS_KEYS: instance.config.app.key })
+        const moved = await rotated.withUnencryptedCookie('mimar-session', cookie).get('/cart')
+        moved.assertJson([1, 1])
+        assert.notEqual(wire(moved), cookie)
+        assert.equal(rotated.app.resolve(Encrypter).forPurpose('session').isCurrent(wire(moved)), true)
+        await instance.app.close()
+        await rotated.app.close()
     })
 
     test('withSession() starts the request with values', async () => {
@@ -210,6 +264,28 @@ describe('encrypted cookies', () => {
         await instance.app.close()
         await other.app.close()
     })
+
+    test('a cookie set again with the value it came with is sent as it came, unless an older key made it', async () => {
+        const instance = await app()
+        const wire = (response: TestResponse, name: string) => response.cookies().find((item) => item.name === name)!.value
+        const first = await instance.get('/theme')
+        const second = await instance.get('/theme')
+        second.assertSee('dark')
+        assert.equal(wire(second, 'theme'), wire(first, 'theme'))
+        assert.equal(wire(second, 'XSRF-TOKEN'), wire(first, 'XSRF-TOKEN'))
+        // A new value is encrypted.
+        ;(await instance.withUnencryptedCookie('theme', wire(first, 'theme')).get('/colour')).assertSee('none')
+
+        // After a key rotation, a cookie made with the previous key is encrypted again with the new one.
+        const rotated = await app({ APP_KEY: generateKey(), APP_PREVIOUS_KEYS: instance.config.app.key })
+        const moved = await rotated.withUnencryptedCookie('theme', wire(first, 'theme')).get('/theme')
+        moved.assertSee('dark')
+        const value = wire(moved, 'theme')
+        assert.notEqual(value, wire(first, 'theme'))
+        assert.equal(rotated.app.resolve(Encrypter).forPurpose('cookies').isCurrent(value), true)
+        await instance.app.close()
+        await rotated.app.close()
+    })
 })
 
 describe('session configuration', () => {
@@ -262,6 +338,57 @@ describe('session configuration', () => {
             },
         )
         await assert.rejects(app({ SESSION_SAME_SITE: 'none' }), /SESSION_SAME_SITE is none, which browsers accept only on secure cookies/)
+    })
+
+    test('the server does not start while the database says the sessions table is missing', async () => {
+        const env = { SESSION_DRIVER: 'database', DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' }
+        const instance = await app(env)
+        const stop = new AbortController()
+        const serve = () => instance.app.serve({ host: '127.0.0.1', port: 0, signal: stop.signal, onListening: () => stop.abort() })
+        await assert.rejects(serve(), (error: StartupError) => {
+            assert.deepEqual(error.problems, [
+                {
+                    code: 'E_NO_SESSION_TABLE',
+                    message:
+                        'SESSION_DRIVER is database, and the table "sessions" does not exist on the database connection "default". Make it with a migration that calls await session.createTable() (session from mimarjs/session), then run npx mimar migrate; or keep sessions elsewhere: SESSION_DRIVER=file.',
+                },
+            ])
+            return true
+        })
+        // `serve` shows it as the problems found at boot are shown, and is not logged as an error.
+        const logged = await instance.app.scope(async () => log.fake())
+        ;(await instance.app.command('serve --host 127.0.0.1 --port 0'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('Mimar could not start. 1 problem was found:')
+            .assertErrorOutputContains('SESSION_DRIVER is database, and the table "sessions" does not exist')
+        assert.deepEqual(logged.records, [])
+        await instance.app.scope(() => session.createTable())
+        await serve()
+        assert.equal(stop.signal.aborted, true, 'the server listened')
+        await instance.app.close()
+
+        // An application whose routes never use the session (an API) starts without the table.
+        const api = Application.configure({ basePath: join(import.meta.dirname, '..', 'fixtures', 'app') })
+            .withRouting((routing) => routing.api((route) => route.get('/ping', () => json({}))))
+            .create()
+        const apiOnly = await createTestApp(api, { env: { LOG_CHANNEL: 'null', ...env } })
+        const listened = new AbortController()
+        await apiOnly.app.serve({ host: '127.0.0.1', port: 0, signal: listened.signal, onListening: () => listened.abort() })
+        assert.equal(listened.signal.aborted, true, 'the server listened')
+        await apiOnly.app.close()
+
+        // A database that cannot be reached says nothing here: requests and the health route report it.
+        const unreachable = await app({
+            SESSION_DRIVER: 'database',
+            DB_CONNECTION: 'pgsql',
+            DB_HOST: '127.0.0.1',
+            DB_PORT: '1',
+            DB_DATABASE: 'none',
+        })
+        const later = new AbortController()
+        await unreachable.app.serve({ host: '127.0.0.1', port: 0, signal: later.signal, onListening: () => later.abort() })
+        assert.equal(later.signal.aborted, true, 'the server listened')
+        await unreachable.app.close()
     })
 
     test('the database driver without its table says how to make it', async () => {

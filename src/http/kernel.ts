@@ -10,17 +10,29 @@ import { randomUUID } from 'node:crypto'
 import diagnostics from 'node:diagnostics_channel'
 import { existsSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { BlockList, isIP } from 'node:net'
+import { BlockList, isIP, type Socket } from 'node:net'
 import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
+import { isHiddenPath } from '../support/index.ts'
 import { milliseconds, now } from '../time/index.ts'
-import { compose, isMiddleware } from './middleware.ts'
-import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
-import { renderError, renderOwn } from './render.ts'
-import { file, fromWebResponse, HttpResponse } from './response.ts'
-import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
+import { compose, fixedSecurityHeaders, isMiddleware } from './middleware.ts'
+import type { DurationInput, SizeInput } from '../support/index.ts'
+import {
+    type BodyLimitBeforeRouting,
+    type BodySource,
+    checkCharset,
+    HttpRequest,
+    isJsonType,
+    mediaTypeOf,
+    parseJsonBody,
+    requestSlot,
+    sizeBytes,
+} from './request.ts'
+import { declaredStatus, renderError, renderOwn } from './render.ts'
+import { file, fromWebResponse, HttpResponse, withFrameworkHeaders } from './response.ts'
+import { defaultLimits, defaultTimeout, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
 
 /** The request as the kernel receives it from a Node server, `app.fetch` or the test client. */
@@ -30,6 +42,11 @@ export interface IncomingRequest {
     target: string
     headers: Headers
     remoteAddress: string
+    /**
+     * False when the caller did not say who sent the request (`fetch()` without an address): `remoteAddress` is then a
+     * stand-in, and is never trusted as a proxy.
+     */
+    peerKnown?: boolean
     /** Whether the connection itself was TLS. */
     encrypted: boolean
     body: BodySource
@@ -64,6 +81,40 @@ interface HealthRun {
 class HealthCheckTimeoutError extends MimarError {
     constructor(name: string, timeout: number) {
         super('E_HEALTH_CHECK_TIMEOUT', `The health check "${name}" did not finish within ${timeout} ms.`)
+    }
+}
+
+/** A route's clock: started with its first middleware, stopped once its handler has answered. */
+class Deadline {
+    /** The 503, once the time has run out. */
+    expired: HttpError | null = null
+    readonly #timer: ReturnType<typeof setTimeout>
+    #reject: ((error: HttpError) => void) | null = null
+
+    constructor(limit: number, expire: () => HttpError) {
+        this.#timer = setTimeout(() => {
+            this.expired = expire()
+            this.#reject?.(this.expired)
+        }, limit)
+    }
+
+    /** The handler's answer, or the 503 when the time runs out first. The clock stops either way. */
+    async race<T>(answer: Promise<T>): Promise<T> {
+        try {
+            const reached = new Promise<never>((_resolve, reject) => {
+                // The time may have run out while the body was read.
+                if (this.expired !== null) reject(this.expired)
+                else this.#reject = reject
+            })
+            return await Promise.race([answer, reached])
+        } finally {
+            this.stop()
+        }
+    }
+
+    stop(): void {
+        clearTimeout(this.#timer)
+        this.#reject = null
     }
 }
 
@@ -133,6 +184,27 @@ function isTrusted(list: BlockList | 'all' | null, address: string): boolean {
     return isIP(plain) !== 0 && list.check(plain, type)
 }
 
+/** How long a connection closed after a refused body goes on dropping what the client sends, so it sees the answer. */
+const lingerMilliseconds = 1000
+
+/**
+ * Closes the connection once the answer is written, as `Connection: close` does, but first reads and drops what the
+ * client still sends, for a second at most. Closing a connection with unread data makes the operating system reset it,
+ * and a client still sending may then lose the answer it was sent. The connection joins `closing`, whose requests are
+ * never handled: Node goes on reading requests from it until it is gone.
+ */
+function closeAfterAnswer(socket: Socket, outgoing: ServerResponse, closing: WeakSet<Socket>): void {
+    outgoing.setHeader('connection', 'close')
+    closing.add(socket)
+    // Node ends a `Connection: close` connection with destroySoon() once the answer is written.
+    socket.destroySoon = () => {
+        socket.end()
+        socket.resume()
+        const timer = setTimeout(() => socket.destroy(), lingerMilliseconds)
+        socket.once('close', () => clearTimeout(timer))
+    }
+}
+
 export class HttpKernel {
     readonly #options: KernelOptions
     readonly #proxies: BlockList | 'all' | null
@@ -142,6 +214,10 @@ export class HttpKernel {
     #healthRun: HealthRun | null = null
     /** Each request's own abort controller: aborted when the client leaves, the route times out or the request ends. */
     readonly #aborts = new WeakMap<HttpRequest, AbortController>()
+    /** Each routed request's clock, for routes with a timeout. */
+    readonly #deadlines = new WeakMap<HttpRequest, Deadline>()
+    /** Connections that close after refusing a body that was still arriving. */
+    readonly #closing = new WeakSet<Socket>()
 
     constructor(options: KernelOptions) {
         this.#options = options
@@ -165,6 +241,14 @@ export class HttpKernel {
 
     /** A Node request listener. */
     readonly listener = (incoming: IncomingMessage, outgoing: ServerResponse): void => {
+        // The connection, kept here: a request whose body is given up is detached from it.
+        const socket = incoming.socket
+        // A request the client sent after an answer that closes its connection is dropped unanswered, as the client
+        // was told: the connection is only kept a moment longer so that the client can read that answer.
+        if (this.#closing.has(socket)) {
+            incoming.resume()
+            return
+        }
         const client = new AbortController()
         outgoing.on('close', () => {
             if (!outgoing.writableFinished) client.abort(new Error('The client closed the connection.'))
@@ -188,7 +272,17 @@ export class HttpKernel {
                 raw: incoming,
                 signal: client.signal,
             },
-            (response, head, signal, secure) => writeToNode(response, outgoing, head, signal, secure),
+            (response, head, signal, secure) => {
+                if (response.statusCode < 400 || incoming.complete) return writeToNode(response, outgoing, head, signal, secure)
+                // A refusal sent before the body has arrived in full (over a limit, too slow, not wanted) closes the
+                // connection once it is written: otherwise Node would go on reading whatever the client still sends.
+                // Node may hold the rest of the body already, parsed once this turn of the event loop ends: a body
+                // that has arrived in full keeps the connection, and the requests after it are answered.
+                return new Promise((resolve) => setImmediate(resolve)).then(() => {
+                    if (!incoming.complete) closeAfterAnswer(socket, outgoing, this.#closing)
+                    return writeToNode(response, outgoing, head, signal, secure)
+                })
+            },
         ).catch((error: unknown) => {
             this.#options.errors.report(error, { during: 'writing the response' })
             if (!outgoing.headersSent) outgoing.writeHead(500).end()
@@ -198,10 +292,11 @@ export class HttpKernel {
     }
 
     /**
-     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `slots` are scope values
-     * the request starts with (the test harness's signed-in user).
+     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `remoteAddress` is the
+     * connecting peer: without it, `request.ip` reads 127.0.0.1 and no forwarded header is believed, whatever
+     * TRUSTED_PROXIES says. `slots` are scope values the request starts with (the test harness's signed-in user).
      */
-    async fetch(request: Request, remoteAddress = '127.0.0.1', options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
+    async fetch(request: Request, remoteAddress?: string, options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
         const url = new URL(request.url)
         const headers = new Headers(request.headers)
         if (!headers.has('host')) headers.set('host', url.host)
@@ -211,7 +306,8 @@ export class HttpKernel {
                 method: request.method,
                 target: `${url.pathname}${url.search}`,
                 headers,
-                remoteAddress,
+                remoteAddress: remoteAddress ?? '127.0.0.1',
+                peerKnown: remoteAddress !== undefined,
                 encrypted: url.protocol === 'https:',
                 body: request.body as BodySource,
                 raw: null,
@@ -247,6 +343,7 @@ export class HttpKernel {
             else incoming.signal?.addEventListener('abort', () => abort.abort(incoming.signal?.reason), { once: true })
             request = this.#wrap(incoming, abort.signal)
             this.#aborts.set(request, abort)
+            HttpRequest.limitBeforeRouting(request, this.#limitBeforeRouting)
             handle = openScope(app, 'request', {
                 signal: abort.signal,
                 slots: [
@@ -273,19 +370,20 @@ export class HttpKernel {
                         ),
                     )
                 }
+                const secure = current.isSecure()
                 try {
-                    answered = prepare(answered)
+                    answered = prepare(answered, secure)
                 } catch (error) {
-                    answered = await this.#error(error, current)
+                    answered = await this.#unprepared(error, current, secure)
                 }
                 response = answered
-                await send(answered, current.method === 'HEAD', signal, current.isSecure())
+                await send(answered, current.method === 'HEAD', signal, secure)
             })
         } catch (error) {
             // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
             if (request === null) {
-                response = await renderError(error, null, { debug: false, json: false })
-                await send(prepare(response), false, new AbortController().signal, false)
+                response = withFrameworkHeaders(await renderError(error, null, { debug: false, json: false }), fixedSecurityHeaders)
+                await send(prepare(response, false), false, new AbortController().signal, false)
                 return
             }
             throw error
@@ -312,7 +410,7 @@ export class HttpKernel {
         const method = incoming.method.toUpperCase() as Method
         if (!(methods as readonly string[]).includes(method))
             throw new HttpError(501, `The method ${incoming.method.slice(0, 20)} is not supported.`)
-        const trusted = isTrusted(this.#proxies, incoming.remoteAddress)
+        const trusted = incoming.peerKnown !== false && isTrusted(this.#proxies, incoming.remoteAddress)
         const forwarded = (name: string) => (trusted ? (incoming.headers.get(name)?.split(',')[0]?.trim() ?? null) : null)
         const scheme = forwarded('x-forwarded-proto') ?? (incoming.encrypted ? 'https' : 'http')
         const host = forwarded('x-forwarded-host') || incoming.headers.get('host') || new URL(this.#options.appUrl).host
@@ -382,7 +480,7 @@ export class HttpKernel {
         const { matcher } = this.#options
         const result = matcher.match(request.method === 'HEAD' ? 'GET' : request.method, path, request.url.hostname)
         if (result.kind === 'found') {
-            HttpRequest.attachRoute(request, result.route, result.params)
+            HttpRequest.attachRoute(request, result.route, result.params, result.path ?? path)
             return this.#pipeline(result.route)(request)
         }
         if (result.kind === 'method-not-allowed') {
@@ -415,7 +513,8 @@ export class HttpKernel {
         } catch {
             return null
         }
-        if (decoded.includes('\0')) return null
+        // Dotfiles (`.env`, `.git/`) are never served from the public folder; `.well-known` is.
+        if (decoded.includes('\0') || isHiddenPath(decoded)) return null
         const candidate = normalize(join(root, decoded))
         if (candidate !== root && !candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return null
         if (!existsSync(candidate)) return null
@@ -426,6 +525,29 @@ export class HttpKernel {
         }
     }
 
+    /**
+     * How much body may be read before routing, and for how long. spoofMethod reads a form POST's body to learn whether
+     * it becomes a PUT, PATCH or DELETE, so the most any of the routes for those methods at this path allows: the largest
+     * body limit and the longest timeout, or the default limit and no timeout of its own when none matches (the server's
+     * request timeout still holds). Asked only when a body is read before routing.
+     */
+    readonly #limitBeforeRouting = (request: HttpRequest<unknown>): BodyLimitBeforeRouting => {
+        // As routing will see the path: a trailing slash is ignored for methods other than GET.
+        const path = request.path.length > 1 ? request.path.replace(/\/+$/, '') || '/' : request.path
+        let body: SizeInput | null = null
+        let timeout: DurationInput | false | null = null
+        for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+            const result = this.#options.matcher.match(method, path, request.url.hostname)
+            if (result.kind !== 'found') continue
+            const { limits, timeout: allowed } = result.route
+            if (body === null || sizeBytes(limits.body) > sizeBytes(body)) body = limits.body
+            if (timeout === null || (timeout !== false && (allowed === false || milliseconds(allowed) > milliseconds(timeout))))
+                timeout = allowed
+        }
+        // A path without such routes keeps to the defaults: it is answered 404 or 405 once the form is read.
+        return { body: body ?? defaultLimits.body, timeout: timeout ?? defaultTimeout }
+    }
+
     #pipeline(route: ResolvedRoute): (request: HttpRequest) => Promise<HttpResponse> {
         let pipeline = this.#pipelines.get(route)
         if (pipeline !== undefined) return pipeline
@@ -433,65 +555,110 @@ export class HttpKernel {
         const group = route.group === 'web' ? middleware.web : route.group === 'api' ? middleware.api : []
         const stack = [...group, ...route.middleware].filter((item) => !route.without.some((target) => isMiddleware(item, target)))
         const rescue = (error: unknown, request: HttpRequest) => this.#error(error, request)
-        const limit = route.timeout === false ? false : milliseconds(route.timeout)
-        pipeline = compose(
+        const run = compose(
             stack,
             async (request) => {
                 try {
-                    return await this.#handler(route, request, limit)
+                    return await this.#handler(route, request)
                 } catch (error) {
                     return rescue(error, request)
                 }
             },
             rescue,
         )
+        const limit = route.timeout === false ? false : milliseconds(route.timeout)
+        pipeline = limit === false ? run : (request) => this.#timed(route, request, limit, run)
         this.#pipelines.set(route, pipeline)
         return pipeline
     }
 
-    async #handler(route: ResolvedRoute, request: HttpRequest, limit: number | false): Promise<HttpResponse> {
-        if (route.kind === 'mount') {
-            const headers = new Headers(request.headers)
-            const body = request.method === 'GET' || request.method === 'HEAD' ? null : request.stream()
-            const web = new Request(request.url, {
-                method: request.method,
-                headers,
-                body,
-                duplex: 'half',
-                signal: request.signal,
-            } as RequestInit)
-            return fromWebResponse(await (route.handler as unknown as (request: Request) => Promise<Response>)(web))
+    /**
+     * Runs a route's middleware and handler on the route's clock. Time runs from its first middleware, so reading the
+     * body counts wherever that happens (csrf(), the checks before the handler, the handler itself). When it runs out,
+     * the request's signal aborts with a 503, which stops a body being read, and the handler is no longer waited for.
+     * The clock stops once the handler has answered: what middleware does with the response is not timed.
+     */
+    async #timed(
+        route: ResolvedRoute,
+        request: HttpRequest,
+        limit: number,
+        run: (request: HttpRequest) => Promise<HttpResponse>,
+    ): Promise<HttpResponse> {
+        const deadline = new Deadline(limit, () => {
+            const expired = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
+            this.#aborts.get(request)?.abort(expired)
+            this.#options.errors.report(expired, { route: route.path })
+            return expired
+        })
+        this.#deadlines.set(request, deadline)
+        try {
+            return await run(request)
+        } finally {
+            deadline.stop()
         }
+    }
+
+    async #handler(route: ResolvedRoute, request: HttpRequest): Promise<HttpResponse> {
+        const deadline = this.#deadlines.get(request)
+        // The route ran out of time in its middleware: the handler does not start.
+        if (deadline?.expired) throw deadline.expired
+        if (route.kind === 'mount') return this.#mounted(route, request, deadline)
         if (route.kind === 'handler' && request.method !== 'GET' && request.method !== 'HEAD') {
             // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
+            // A body still arriving when the route's time runs out stops being read: the request's signal aborts.
             const type = mediaTypeOf(request.header('content-type'))
+            if (isJsonType(type) || type === 'application/x-www-form-urlencoded') checkCharset(request.header('content-type'))
             if (isJsonType(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
             else if (type === 'application/x-www-form-urlencoded') await request.bytes()
         }
         const returned: unknown = route.handler(request)
         // A handler that answered at once has nothing to time out.
-        if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function') return this.#checked(returned, route)
+        if (typeof (returned as PromiseLike<unknown> | null)?.then !== 'function') {
+            deadline?.stop()
+            return this.#checked(returned, route)
+        }
         const result = Promise.resolve(returned)
-        if (limit === false) return this.#checked(await result, route)
-        const answered = await new Promise<unknown>((resolve, reject) => {
-            const timer = setTimeout(() => {
-                const error = new HttpError(503, `The request took longer than ${String(route.timeout)}.`)
-                this.#aborts.get(request)?.abort(error)
-                this.#options.errors.report(error, { route: route.path })
-                reject(error)
-            }, limit)
-            result.then(
-                (value) => {
-                    clearTimeout(timer)
-                    resolve(value)
+        return this.#checked(await (deadline === undefined ? result : deadline.race(result)), route)
+    }
+
+    /**
+     * Calls a mounted web-standard handler with the route's limits: its body stream fails past the body limit, and the
+     * answer is then 413 whatever the handler made of that; a body declared larger is refused before it runs. The
+     * route's timeout holds as for any handler.
+     */
+    async #mounted(route: ResolvedRoute, request: HttpRequest, deadline: Deadline | undefined): Promise<HttpResponse> {
+        const declared = Number(request.header('content-length') ?? Number.NaN)
+        if (Number.isFinite(declared) && declared > sizeBytes(route.limits.body))
+            throw new HttpError(413, `The request body is larger than the ${route.limits.body} limit.`)
+        let refused: unknown = null
+        let body: ReadableStream<Uint8Array> | null = null
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+            const reader = request.stream().getReader()
+            body = new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    try {
+                        const { done, value } = await reader.read()
+                        if (done) controller.close()
+                        else controller.enqueue(value)
+                    } catch (error) {
+                        refused = error
+                        controller.error(error)
+                    }
                 },
-                (error: unknown) => {
-                    clearTimeout(timer)
-                    reject(error)
-                },
-            )
-        })
-        return this.#checked(answered, route)
+                cancel: (reason) => reader.cancel(reason),
+            })
+        }
+        const web = new Request(request.url, {
+            method: request.method,
+            headers: new Headers(request.headers),
+            body,
+            duplex: 'half',
+            signal: request.signal,
+        } as RequestInit)
+        const answered = Promise.resolve((route.handler as unknown as (request: Request) => Response | Promise<Response>)(web))
+        const response = await (deadline === undefined ? answered : deadline.race(answered))
+        if (refused instanceof HttpError) throw refused
+        return fromWebResponse(response)
     }
 
     #checked(response: unknown, route: ResolvedRoute): HttpResponse {
@@ -501,10 +668,23 @@ export class HttpKernel {
         )
     }
 
+    /** The prepared error response for a response that could not be prepared (a cookie a browser would refuse). */
+    async #unprepared(error: unknown, request: HttpRequest, secure: boolean): Promise<HttpResponse> {
+        try {
+            return prepare(await this.#error(error, request), secure)
+        } catch (failure) {
+            // The error's own response cannot be sent either (a renderer that sets such a cookie): the built-in one is.
+            this.#options.errors.report(failure, { during: 'preparing the error response' })
+            const json = request.route?.group === 'api'
+            return prepare(await renderError(failure, request, { debug: this.#options.errors.debug, json }), secure)
+        }
+    }
+
     async #error(error: unknown, request: HttpRequest): Promise<HttpResponse> {
         const { errors } = this.#options
-        const status = (error as { status?: unknown } | null)?.status
-        if (typeof status !== 'number' || status >= 500) errors.report(error, {})
+        // A 4xx the error declares itself (the framework's errors, an error with render()) is not reported; any other is.
+        const status = declaredStatus(error)
+        if (status === null || status >= 500) errors.report(error, {})
         // 1. the error's own render(), 2. the application's renderers, 3. its status, 4. a 500
         try {
             const own = await renderOwn(error, request)
@@ -543,10 +723,11 @@ export class HttpKernel {
         const run = reuse ? last : this.#startHealthRun(checks)
         const failed = await run.failed
         const body = failed.length === 0 ? { status: 'up' } : { status: 'down', failed }
+        // Answered before the global stack, so without securityHeaders(): the fixed ones are set here.
         return new HttpResponse(
             failed.length === 0 ? 200 : 503,
             { kind: 'json', value: body },
-            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...fixedSecurityHeaders },
         )
     }
 

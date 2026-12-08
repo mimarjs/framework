@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http';
+import { type DurationInput, type SizeInput } from '../support/index.ts';
 import type { Output, Shape } from '../validation/index.ts';
 import { type Handler, type Method, type ResolvedRoute, type Validates } from './types.ts';
 /** A body that has not been read yet: the Node request, or a web stream, or bytes in tests. */
@@ -13,18 +14,28 @@ export interface RequestInit {
     body: BodySource;
     raw: IncomingMessage | null;
 }
+/** How much body may be read before the request is routed, and for how long: from the routes the request may reach. */
+export interface BodyLimitBeforeRouting {
+    readonly body: SizeInput;
+    readonly timeout: DurationInput | false;
+}
+/** A size limit in bytes: `'2mb'` or a number. */
+export declare function sizeBytes(size: SizeInput): number;
 /** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
 export declare function mediaTypeOf(header: string | null): string;
+/**
+ * Refuses, with 415, a JSON or form body whose Content-Type declares a charset other than UTF-8: it is read as UTF-8,
+ * so any character outside ASCII would come out as another.
+ */
+export declare function checkCharset(header: string | null): void;
 /** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
 export declare function isJsonType(type: string): boolean;
-/** Parses JSON, refusing prototype keys and nesting deeper than `depth`. */
+/** Parses JSON into objects without a prototype, refusing the `__proto__` key and nesting deeper than `depth`. */
 export declare function parseJsonBody(text: string, depth: number): unknown;
 export declare class HttpRequest<Params = {}> {
     #private;
     /** The URL as the client asked for it; scheme and host come from trusted proxies' headers when there are any. */
     readonly url: URL;
-    /** The path as the router sees it: repeated slashes collapsed, and `%61` read as `a`. The query is in `url`. */
-    readonly path: string;
     readonly headers: Headers;
     readonly id: string;
     readonly ip: string;
@@ -34,10 +45,21 @@ export declare class HttpRequest<Params = {}> {
     readonly raw: IncomingMessage | null;
     constructor(init: RequestInit);
     get method(): Method;
+    /**
+     * The path as the router sees it: repeated slashes collapsed, and `%61` read as `a`. Once a route matched, the
+     * path of that route: a static segment spelled as the route writes it (`/a%2Bb/x` reads `/a+b/x`), without the
+     * trailing slash a POST may have, and the parameters as they were sent. The query is in `url`.
+     */
+    get path(): string;
     /** spoofMethod() turns a form's POST into the PUT, PATCH or DELETE its `_method` field asks for, before routing. */
     static overrideMethod(request: HttpRequest<unknown>, method: 'PUT' | 'PATCH' | 'DELETE'): void;
-    /** The kernel attaches the matched route and its parameters. */
-    static attachRoute(request: HttpRequest<unknown>, route: ResolvedRoute, params: Readonly<Record<string, string>>): void;
+    /**
+     * The kernel says how much body may be read before the route is known (by spoofMethod): the most any route the
+     * request may reach allows. The route's own limit is checked again once it is attached.
+     */
+    static limitBeforeRouting(request: HttpRequest<unknown>, limit: (request: HttpRequest<unknown>) => BodyLimitBeforeRouting): void;
+    /** The kernel attaches the matched route, its parameters, and the path in the route's spelling. */
+    static attachRoute(request: HttpRequest<unknown>, route: ResolvedRoute, params: Readonly<Record<string, string>>, path?: string): void;
     /** A cookie as the client sent it, before encryptCookies() decrypted anything: for code that protects its own cookie. */
     static rawCookie(request: HttpRequest<unknown>, name: string): string | null;
     /** The cookies as the client sent them, for encryptCookies(). */
@@ -92,7 +114,11 @@ export declare class HttpRequest<Params = {}> {
     text(): Promise<string>;
     /** The raw parsed JSON body, unvalidated: for webhooks. Objects have no prototype; prototype keys are refused. */
     json<T = unknown>(): Promise<T>;
-    /** The body as a stream, for proxies. Can be read once, instead of the other body methods. */
+    /**
+     * The body as a stream, for proxies, within the route's size limit (past it, the stream fails with the 413) and its
+     * timeout. Can be read once, instead of the other body methods; a body middleware has read already (spoofMethod
+     * reads a form's) comes from memory.
+     */
     stream(): ReadableStream<Uint8Array>;
 }
 /** The current request, for helpers that need it (`url.current()`, `redirectRoute`). */

@@ -155,8 +155,11 @@ export interface FileRule<R extends boolean = false, S extends boolean = false> 
     mimes(...types: string[]): this
     /** Allowed extensions of the detected type (never the client's file name). */
     extensions(...extensions: string[]): this
-    /** An image: JPEG, PNG, GIF, WebP, AVIF, HEIC, BMP or SVG. */
-    image(): this
+    /**
+     * An image that cannot run script: JPEG, PNG, GIF, WebP, AVIF, HEIC or HEIF, BMP or ICO. `{ svg: true }` takes SVG
+     * too, a document that runs script when opened on its own: serve such files from another domain, or as downloads.
+     */
+    image(options?: { svg?: boolean }): this
     dimensions(limits: {
         minWidth?: number
         maxWidth?: number
@@ -537,8 +540,9 @@ export class RuleImpl {
         const allowed = extensions.map((extension) => extension.replace(/^\./, '').toLowerCase())
         return this.#check('extensions', { values: allowed.join(', ') }, (value: UploadedFile) => allowed.includes(value.extension))
     }
-    image() {
-        return this.#check('image', {}, (value: UploadedFile) => value.isImage())
+    image(options: { svg?: boolean } = {}) {
+        const svg = options.svg === true
+        return this.#check('image', {}, (value: UploadedFile) => value.isImage({ svg }))
     }
     unique(model: unknown, column: unknown, options: { ignore?: unknown; where?: unknown } = {}) {
         const presence = presenceOf(model, column, 'unique()')

@@ -434,6 +434,81 @@ describe('resume URLs', () => {
         ;(await instance.get(link)).assertStatus(404)
     })
 
+    test('a URL made inside a run resumes that run only: a later run that waits on the same token is not found', async () => {
+        const urls: string[] = []
+        const Ask = defineWorkflow('orders.ask', async (run, input: { orderId: number }) => {
+            await run.step('send the links', () => {
+                urls.push(workflow.resumeUrl(approval(input.orderId), { approved: true }))
+                urls.push(workflow.resumeUrl(approval(input.orderId), { approved: false }, { run: null }))
+            })
+            return run.waitFor(approval(input.orderId))
+        })
+        const instance = await boot([Ask])
+        const first = await instance.app.scope(() => Ask.start({ orderId: 31 }))
+        const [link, unbound] = urls
+        assert.equal(new URL(link!).searchParams.get('workflow_run'), first.id)
+        assert.equal(new URL(unbound!).searchParams.has('workflow_run'), false)
+        const changed = new URL(link!)
+        changed.searchParams.set('workflow_run', 'another')
+        ;(await instance.get(changed.toString())).assertStatus(403)
+        ;(await instance.get(link!)).assertStatus(202)
+        assert.deepEqual((await find(instance, first.id)).output, { approved: true })
+
+        const second = await instance.app.scope(() => Ask.start({ orderId: 31 }))
+        const missing = await instance.get(link!)
+        missing.assertStatus(404)
+        assert.deepEqual(missing.json(), { resumed: 'not-found' })
+        assert.equal((await find(instance, second.id)).status, 'waiting')
+        // A URL made without a run keeps resuming whichever run owns the token.
+        ;(await instance.get(unbound!)).assertStatus(202)
+        assert.deepEqual((await find(instance, second.id)).output, { approved: false })
+    })
+
+    test("a URL made in the workflow's own code, outside a step, is bound to its run as well", async () => {
+        const urls: string[] = []
+        const Ask = defineWorkflow('orders.ask-in-body', async (run, input: { orderId: number }) => {
+            urls.push(workflow.resumeUrl(approval(input.orderId), { approved: true }))
+            return run.waitFor(approval(input.orderId))
+        })
+        const instance = await boot([Ask])
+        const first = await instance.app.scope(() => Ask.start({ orderId: 34 }))
+        assert.ok(urls.length > 0)
+        for (const link of urls) assert.equal(new URL(link).searchParams.get('workflow_run'), first.id)
+        ;(await instance.get(urls[0]!)).assertStatus(202)
+        assert.deepEqual((await find(instance, first.id)).output, { approved: true })
+    })
+
+    test('outside a workflow, { run } binds a URL to a run; a run id that is not text is refused', async () => {
+        const Scan = defineWorkflow('scan.bound', async (run) => run.waitFor<{ clean: boolean }>('scans.2'))
+        const instance = await boot([Approve, Scan])
+        const { id } = await instance.app.scope(() => Approve.start({ orderId: 32 }))
+        const other = await instance.app.scope(async () => workflow.resumeUrl(approval(32), { approved: true }, { run: 'another' }))
+        ;(await instance.get(other)).assertStatus(404)
+        assert.equal((await find(instance, id)).status, 'waiting')
+        const right = await instance.app.scope(async () => workflow.resumeUrl(approval(32), { approved: true }, { run: id }))
+        ;(await instance.get(right)).assertStatus(202)
+        assert.deepEqual((await find(instance, id)).output, { approved: true })
+
+        const scan = await instance.app.scope(() => Scan.start())
+        const hook = await instance.app.scope(async () => workflow.webhookUrl('scans.2', { run: 'another' }))
+        ;(await instance.post(hook, { json: { clean: true } })).assertStatus(404)
+        const own = await instance.app.scope(async () => workflow.webhookUrl('scans.2', { run: scan.id, expires: '1 hour' }))
+        ;(await instance.post(own, { json: { clean: true } })).assertStatus(202)
+        assert.deepEqual((await find(instance, scan.id)).output, { clean: true })
+
+        await instance.app.scope(async () => {
+            assert.throws(() => workflow.resumeUrl(approval(32), { approved: true }, { run: '' }), {
+                code: 'E_INVALID_WORKFLOW',
+                message:
+                    'workflow.resumeUrl() takes the id of the run the URL resumes, { run: run.id }, or null for any run that owns the token; it was given "".',
+            })
+            assert.throws(() => workflow.webhookUrl('scans.2', { run: 7 as never }), {
+                message:
+                    'workflow.webhookUrl() takes the id of the run the URL resumes, { run: run.id }, or null for any run that owns the token; it was given 7.',
+            })
+        })
+    })
+
     test('a webhook URL resumes the token with the JSON body POSTed to it; a body that is not JSON is refused', async () => {
         const Scan = defineWorkflow('scan', async (run) => run.waitFor<{ clean: boolean }>('scans.1'))
         const instance = await boot([Scan])

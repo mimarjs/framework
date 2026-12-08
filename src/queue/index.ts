@@ -29,6 +29,7 @@ export {
     type Envelope,
     encodeEnvelope,
     JobPayloadError,
+    JobTooLargeError,
     type StoredCall,
     type StoredChain,
     UnreadableJobError,

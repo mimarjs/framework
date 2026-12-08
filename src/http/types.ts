@@ -30,6 +30,9 @@ export interface Limits {
 
 export const defaultLimits: Readonly<Limits> = Object.freeze({ body: '2mb', uploads: '16mb', fields: 1000, files: 20, jsonDepth: 32 })
 
+/** How long a route may take unless it says otherwise with `.timeout()`. */
+export const defaultTimeout: DurationInput = '30s'
+
 /** What the router resolved a request to. The kernel runs it; `route:list` and URL generation read it. */
 export interface ResolvedRoute {
     readonly methods: readonly Method[]
@@ -51,7 +54,13 @@ export interface ResolvedRoute {
 }
 
 export type MatchResult =
-    | { readonly kind: 'found'; readonly route: ResolvedRoute; readonly params: Readonly<Record<string, string>> }
+    | {
+          readonly kind: 'found'
+          readonly route: ResolvedRoute
+          readonly params: Readonly<Record<string, string>>
+          /** The path in the route's spelling: static segments as the route writes them, parameters as they were sent. */
+          readonly path?: string
+      }
     | { readonly kind: 'method-not-allowed'; readonly allowed: readonly Method[] }
     | { readonly kind: 'not-found' }
 

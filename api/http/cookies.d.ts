@@ -32,7 +32,8 @@ export declare function decryptCookie(encrypter: Encrypter, name: string, payloa
 /**
  * Encrypts the cookies the application sets and decrypts the ones it receives (AES-256-GCM, the application key's
  * `cookies` sub-key; previous keys still decrypt). A cookie that was altered reads as absent. Cookies set with `raw`,
- * and names in `except`, pass through unchanged.
+ * and names in `except`, pass through unchanged. A cookie set again with the value it came with (XSRF-TOKEN on every
+ * response) is sent as it came, unless it was made with a previous key or by an earlier release.
  */
 export declare const encryptCookies: import("./middleware.ts").MiddlewareFactory<[options?: {
     except?: readonly string[];

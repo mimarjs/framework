@@ -184,9 +184,9 @@ export interface WorkflowStore {
     /**
      * Adds a value, as plain data text, to the end of the list the token's owner keeps for it. `due` when the owner
      * waits for this value: a run that is `waiting` is then due at `now`. Of two calls for one token, each value gets a
-     * number of its own.
+     * number of its own. With `run`, the value is added only when that run owns the token; otherwise `not-found`.
      */
-    resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery>
+    resume(token: string, value: string, now: Temporal.Instant, run?: string): Promise<Delivery>
     /** The id of the unfinished run that owns the token and waits for a value of it now, or null. */
     waiting(token: string): Promise<string | null>
     /** Replaces the run's attributes. False, and nothing saved, when the run is not `running` under `lease`. */
@@ -338,9 +338,9 @@ export class MemoryWorkflowStore implements WorkflowStore {
         return true
     }
 
-    async resume(token: string, value: string, now: Temporal.Instant): Promise<Delivery> {
+    async resume(token: string, value: string, now: Temporal.Instant, run?: string): Promise<Delivery> {
         const owner = this.#owners.get(token)
-        if (owner === undefined) return { kind: 'not-found' }
+        if (owner === undefined || (run !== undefined && owner.run !== run)) return { kind: 'not-found' }
         const key = valuesKey(owner.run, token)
         const values = this.#values.get(key) ?? []
         values.push(value)
