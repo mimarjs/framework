@@ -294,6 +294,26 @@ describe('HTTP through the application', () => {
         assert.equal((await app.fetch(new Request('http://localhost:8000/items/1'))).status, 200)
     })
 
+    test("outside local and testing, only APP_URL's host and its subdomains are served", async () => {
+        const status = async (environment: string, url: string, appUrl = 'https://shop.example') => {
+            const app = await fixture.fresh({ env: { ...env, APP_ENV: environment, APP_URL: appUrl } }).boot()
+            return (await app.fetch(new Request(url))).status
+        }
+        for (const environment of ['production', 'staging', 'qa']) {
+            assert.equal(await status(environment, 'https://shop.example/items/1'), 200, environment)
+            assert.equal(await status(environment, 'https://eu.shop.example/items/1'), 200, environment)
+            assert.equal(await status(environment, 'https://evil.test/items/1'), 400, environment)
+            assert.equal(await status(environment, 'https://shop.example.evil.test/items/1'), 400, environment)
+        }
+        for (const environment of ['local', 'testing'])
+            assert.equal(await status(environment, 'https://evil.test/items/1'), 200, environment)
+        // An address has no subdomains.
+        for (const appUrl of ['http://10.0.0.5:8000', 'http://[::1]:8000']) {
+            assert.equal(await status('staging', `${appUrl}/items/1`, appUrl), 200, appUrl)
+            assert.equal(await status('staging', 'http://evil.test/items/1', appUrl), 400, appUrl)
+        }
+    })
+
     test('routes from withRouting, the health route, and errors through withExceptions', async () => {
         class Declined extends Error {}
         class Noise extends Error {

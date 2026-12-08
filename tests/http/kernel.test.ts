@@ -529,6 +529,33 @@ describe('the request in the kernel', () => {
         assert.equal(requestUrlSlot.get(), undefined)
     })
 
+    test('trustHosts(): a host is that host only, *.host its subdomains only', async () => {
+        const status = async (hosts: string[], host: string) => {
+            const { kernel: instance } = kernel((route) => route.get('/', () => text('ok')), {
+                middleware: { global: [trustHosts(hosts)], web: [], api: [] },
+            })
+            return (await instance.fetch(new Request('http://app.test/', { headers: { host } }))).status
+        }
+        for (const host of ['example.com', 'EXAMPLE.com', 'example.com:8080']) assert.equal(await status(['example.com'], host), 200, host)
+        for (const host of ['a.example.com', 'evilexample.com', 'example.com.evil.com', 'example.com.']) {
+            assert.equal(await status(['example.com'], host), 400, host)
+        }
+        for (const host of ['a.example.com', 'A.b.Example.com:443']) assert.equal(await status(['*.example.com'], host), 200, host)
+        for (const host of ['example.com', 'evilexample.com', 'a.example.com.evil.com']) {
+            assert.equal(await status(['*.example.com'], host), 400, host)
+        }
+        assert.equal(await status(['example.com', '*.example.com'], 'example.com'), 200)
+        assert.equal(await status(['example.com', '*.example.com'], 'shop.example.com'), 200)
+        assert.equal(await status(['[::1]'], '[::1]:3000'), 200)
+        for (const pattern of ['*', '*example.com', 'a.*.com', 'example.*', '', '*.']) {
+            assert.throws(() => trustHosts([pattern]), { code: 'E_INVALID_TRUSTED_HOST' }, pattern)
+        }
+        assert.throws(() => trustHosts(['*example.com']), {
+            message:
+                'trustHosts(): "*example.com" is not a host pattern. Write a host (example.com) for that host only, or *.example.com for its subdomains.',
+        })
+    })
+
     test('a Host header that is not a host is refused, and never changes the path that is routed', async () => {
         const routes = (route: Router) => {
             route.get('/public', () => text('public'))

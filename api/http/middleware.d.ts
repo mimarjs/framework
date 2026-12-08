@@ -54,7 +54,10 @@ export declare const securityHeaders: MiddlewareFactory<[options?: {
     hsts?: boolean;
     frameOptions?: 'DENY' | 'SAMEORIGIN' | false;
 } | undefined]>;
-/** Answers 400 for a Host header that is not the application's host or one of its subdomains. */
+/**
+ * Answers 400 for a request to a host not in `hosts`: `example.com` is that host only, `*.example.com` its subdomains
+ * (not `example.com` itself). The default global stack lists APP_URL's host and its subdomains, outside local and testing.
+ */
 export declare const trustHosts: MiddlewareFactory<[hosts: readonly string[]]>;
 export interface CorsOptions {
     /** Paths CORS applies to, with `*` wildcards. Default: `/api/*`. */

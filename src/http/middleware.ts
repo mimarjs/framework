@@ -181,17 +181,34 @@ export const securityHeaders = defineMiddleware(
     'securityHeaders',
 )
 
-/** Answers 400 for a Host header that is not the application's host or one of its subdomains. */
-export const trustHosts = defineMiddleware(
-    (hosts: readonly string[]): Middleware =>
-        async (request, next) => {
-            const host = request.url.hostname.toLowerCase()
-            const allowed = hosts.some((one) => host === one.toLowerCase() || host.endsWith(`.${one.toLowerCase()}`))
-            if (!allowed) throw new HttpError(400, `The host ${host} is not served by this application.`)
-            return next(request)
-        },
-    'trustHosts',
-)
+/** A host as trustHosts() takes it: a name or a bracketed address, or `*.` and a name for the name's subdomains. */
+const hostPattern = /^(?:\[[0-9a-f:.]+\]|(?:\*\.)?[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)$/i
+
+/**
+ * Answers 400 for a request to a host not in `hosts`: `example.com` is that host only, `*.example.com` its subdomains
+ * (not `example.com` itself). The default global stack lists APP_URL's host and its subdomains, outside local and testing.
+ */
+export const trustHosts = defineMiddleware((hosts: readonly string[]): Middleware => {
+    const exact = new Set<string>()
+    const suffixes: string[] = []
+    for (const pattern of hosts) {
+        if (!hostPattern.test(pattern)) {
+            throw new MimarError(
+                'E_INVALID_TRUSTED_HOST',
+                `trustHosts(): ${JSON.stringify(pattern)} is not a host pattern. Write a host (example.com) for that host only, or *.example.com for its subdomains.`,
+            )
+        }
+        const host = pattern.toLowerCase()
+        if (host.startsWith('*.')) suffixes.push(host.slice(1))
+        else exact.add(host)
+    }
+    return async (request, next) => {
+        const host = request.url.hostname.toLowerCase()
+        const allowed = exact.has(host) || suffixes.some((suffix) => host.length > suffix.length && host.endsWith(suffix))
+        if (!allowed) throw new HttpError(400, `The host ${host} is not served by this application.`)
+        return next(request)
+    }
+}, 'trustHosts')
 
 export interface CorsOptions {
     /** Paths CORS applies to, with `*` wildcards. Default: `/api/*`. */
