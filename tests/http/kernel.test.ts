@@ -298,9 +298,11 @@ describe('safety limits', () => {
     })
 
     test('a JSON or form body declared in a charset other than UTF-8 is refused with 415', async () => {
-        const { call } = kernel((route) =>
-            route.post('/data', async (request) => json({ data: (await HttpRequest.parsedBody(request)).data })),
-        )
+        let ran = false
+        const { call } = kernel((route) => {
+            route.post('/data', async (request) => json({ data: (await HttpRequest.parsedBody(request)).data }))
+            route.post('/text', async (request) => ((ran = true), text(await request.text())))
+        })
         const send = (type: string, body: string) =>
             call('/data', { method: 'POST', headers: { 'content-type': type, accept: 'application/json' }, body })
         for (const [type, body] of [
@@ -318,6 +320,10 @@ describe('safety limits', () => {
         assert.deepEqual(await (await send('application/json; charset=utf-16', '{"a":1}')).json(), {
             message: 'The request body is declared in the charset "utf-16": send JSON and forms in UTF-8.',
         })
+        // refused before the handler runs, even one that reads the body as text
+        const refused = await call('/text', { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-16' }, body: '{}' })
+        assert.equal(refused.status, 415)
+        assert.equal(ran, false)
         for (const type of [
             'application/json; charset=UTF-8',
             'application/json; charset="utf-8"',
@@ -429,6 +435,23 @@ describe('safety limits', () => {
             assert.ok(elapsed < 1000, `${path} answered after ${Math.round(elapsed)} ms`)
         }
         assert.equal(reached, false)
+    })
+
+    test('a handler does not start once its route has run out of time in middleware', async () => {
+        let started = false
+        const slow: Middleware = async (request, next) => {
+            await wait(100)
+            return next(request)
+        }
+        const { call } = kernel((route) =>
+            route
+                .get('/late', () => ((started = true), text('ok')))
+                .middleware(slow)
+                .timeout('30ms'),
+        )
+        assert.equal((await call('/late')).status, 503)
+        await wait(150)
+        assert.equal(started, false)
     })
 
     test('a route timeout answers 503, aborts the signal and reports', async () => {
