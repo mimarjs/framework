@@ -149,10 +149,20 @@ export function compose(
     }, last)
 }
 
+/**
+ * The headers `securityHeaders()` sets with its defaults, minus HSTS. Answers made before the global stack runs (the
+ * health route, a 501 for an unknown method, a 400 for a malformed request) carry them as they are.
+ */
+export const fixedSecurityHeaders: Readonly<Record<string, string>> = Object.freeze({
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin-when-cross-origin',
+    'x-frame-options': 'SAMEORIGIN',
+})
+
 /** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */
 export const securityHeaders = defineMiddleware(
     (options: { hsts?: boolean; frameOptions?: 'DENY' | 'SAMEORIGIN' | false } = {}): Middleware => {
-        const frameOptions = options.frameOptions === false ? false : (options.frameOptions ?? 'SAMEORIGIN')
+        const frameOptions = options.frameOptions === false ? false : (options.frameOptions ?? fixedSecurityHeaders['x-frame-options']!)
         const hsts = options.hsts ?? true
         return async (request, next) => {
             const response = await next(request)
@@ -160,11 +170,11 @@ export const securityHeaders = defineMiddleware(
             const missing: Record<string, string> = {}
             let count = 0
             if (headers['x-content-type-options'] === undefined) {
-                missing['x-content-type-options'] = 'nosniff'
+                missing['x-content-type-options'] = fixedSecurityHeaders['x-content-type-options']!
                 count++
             }
             if (headers['referrer-policy'] === undefined) {
-                missing['referrer-policy'] = 'strict-origin-when-cross-origin'
+                missing['referrer-policy'] = fixedSecurityHeaders['referrer-policy']!
                 count++
             }
             if (frameOptions !== false && headers['x-frame-options'] === undefined) {

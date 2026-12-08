@@ -253,6 +253,24 @@ describe('routing outcomes', () => {
         assert.equal(reached, false)
     })
 
+    test('answers made before the global stack carry the fixed security headers', async () => {
+        const { kernel: instance, call } = kernel(() => {}, { health: { path: '/up', checks: [] } })
+        const answers = [
+            await call('/up'),
+            await call('/x', { method: 'PROPFIND' }),
+            await instance.fetch(new Request('http://app.test/', { headers: { host: 'local host' } })),
+        ]
+        assert.deepEqual(
+            answers.map((response) => response.status),
+            [200, 501, 400],
+        )
+        for (const response of answers) {
+            assert.equal(response.headers.get('x-content-type-options'), 'nosniff', String(response.status))
+            assert.equal(response.headers.get('referrer-policy'), 'strict-origin-when-cross-origin', String(response.status))
+            assert.equal(response.headers.get('x-frame-options'), 'SAMEORIGIN', String(response.status))
+        }
+    })
+
     test('the health route answers before any middleware, and reports failing checks', async () => {
         let ranMiddleware = false
         const global: Middleware = async (request, next) => ((ranMiddleware = true), next(request))
@@ -1046,6 +1064,24 @@ describe('the server', () => {
             big.write(`GET / HTTP/1.1\r\nHost: x\r\nX-Big: ${'a'.repeat(20_000)}\r\n\r\n`)
             await new Promise((resolve) => big.on('close', resolve))
             assert.match(reply, /^HTTP\/1\.1 431|^HTTP\/1\.1 400/)
+        } finally {
+            await server.stop()
+        }
+    })
+
+    test("Node's own answer to a malformed request carries the fixed security headers", async () => {
+        const { server, port } = await serve((route) => route.get('/', () => text('ok')))
+        try {
+            const reply = await new Promise<string>((resolve) => {
+                const socket = connect(port, '127.0.0.1', () => socket.write('NOT A REQUEST\r\n\r\n'))
+                let text = ''
+                socket.on('data', (chunk) => (text += chunk))
+                socket.on('close', () => resolve(text))
+            })
+            assert.match(reply, /^HTTP\/1\.1 400/)
+            assert.match(reply, /\r\nx-content-type-options: nosniff\r\n/)
+            assert.match(reply, /\r\nreferrer-policy: strict-origin-when-cross-origin\r\n/)
+            assert.match(reply, /\r\nx-frame-options: SAMEORIGIN\r\n/)
         } finally {
             await server.stop()
         }

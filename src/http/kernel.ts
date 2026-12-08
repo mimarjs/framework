@@ -17,10 +17,10 @@ import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
 import { isHiddenPath } from '../support/index.ts'
 import { milliseconds, now } from '../time/index.ts'
-import { compose, isMiddleware } from './middleware.ts'
+import { compose, fixedSecurityHeaders, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
 import { declaredStatus, renderError, renderOwn } from './render.ts'
-import { file, fromWebResponse, HttpResponse } from './response.ts'
+import { file, fromWebResponse, HttpResponse, withFrameworkHeaders } from './response.ts'
 import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
 
@@ -285,7 +285,7 @@ export class HttpKernel {
         } catch (error) {
             // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
             if (request === null) {
-                response = await renderError(error, null, { debug: false, json: false })
+                response = withFrameworkHeaders(await renderError(error, null, { debug: false, json: false }), fixedSecurityHeaders)
                 await send(prepare(response), false, new AbortController().signal, false)
                 return
             }
@@ -546,10 +546,11 @@ export class HttpKernel {
         const run = reuse ? last : this.#startHealthRun(checks)
         const failed = await run.failed
         const body = failed.length === 0 ? { status: 'up' } : { status: 'down', failed }
+        // Answered before the global stack, so without securityHeaders(): the fixed ones are set here.
         return new HttpResponse(
             failed.length === 0 ? 200 : 503,
             { kind: 'json', value: body },
-            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...fixedSecurityHeaders },
         )
     }
 

@@ -49,6 +49,11 @@ export declare class MiddlewareConfig {
  * `next` never throws.
  */
 export declare function compose(stack: readonly Middleware[], last: (request: HttpRequest) => Promise<HttpResponse>, rescue?: (error: unknown, request: HttpRequest) => Promise<HttpResponse>): (request: HttpRequest) => Promise<HttpResponse>;
+/**
+ * The headers `securityHeaders()` sets with its defaults, minus HSTS. Answers made before the global stack runs (the
+ * health route, a 501 for an unknown method, a 400 for a malformed request) carry them as they are.
+ */
+export declare const fixedSecurityHeaders: Readonly<Record<string, string>>;
 /** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */
 export declare const securityHeaders: MiddlewareFactory<[options?: {
     hsts?: boolean;
