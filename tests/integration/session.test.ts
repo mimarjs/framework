@@ -6,7 +6,8 @@ import { describe, test } from 'node:test'
 import { back, type HttpRequest, json, redirect, text } from 'mimarjs/http'
 import { log } from 'mimarjs/log'
 import { errors, FileSessionStore, flash, MemorySessionStore, old, SessionTooLargeError, session } from 'mimarjs/session'
-import { createTestApp } from 'mimarjs/testing'
+import { Encrypter, generateKey } from 'mimarjs/crypt'
+import { createTestApp, type TestResponse } from 'mimarjs/testing'
 import { testSessionDriver } from 'mimarjs/testing/conformance'
 import { anyone, input, v } from 'mimarjs/validation'
 import { join } from 'node:path'
@@ -209,6 +210,28 @@ describe('encrypted cookies', () => {
         ;(await other.withUnencryptedCookie('theme', sealed).get('/theme')).assertSee('none')
         await instance.app.close()
         await other.app.close()
+    })
+
+    test('a cookie set again with the value it came with is sent as it came, unless an older key made it', async () => {
+        const instance = await app()
+        const wire = (response: TestResponse, name: string) => response.cookies().find((item) => item.name === name)!.value
+        const first = await instance.get('/theme')
+        const second = await instance.get('/theme')
+        second.assertSee('dark')
+        assert.equal(wire(second, 'theme'), wire(first, 'theme'))
+        assert.equal(wire(second, 'XSRF-TOKEN'), wire(first, 'XSRF-TOKEN'))
+        // A new value is encrypted.
+        ;(await instance.withUnencryptedCookie('theme', wire(first, 'theme')).get('/colour')).assertSee('none')
+
+        // After a key rotation, a cookie made with the previous key is encrypted again with the new one.
+        const rotated = await app({ APP_KEY: generateKey(), APP_PREVIOUS_KEYS: instance.config.app.key })
+        const moved = await rotated.withUnencryptedCookie('theme', wire(first, 'theme')).get('/theme')
+        moved.assertSee('dark')
+        const value = wire(moved, 'theme')
+        assert.notEqual(value, wire(first, 'theme'))
+        assert.equal(rotated.app.resolve(Encrypter).forPurpose('cookies').isCurrent(value), true)
+        await instance.app.close()
+        await rotated.app.close()
     })
 })
 

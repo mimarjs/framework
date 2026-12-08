@@ -112,7 +112,8 @@ export function decryptCookie(encrypter: Encrypter, name: string, payload: strin
 /**
  * Encrypts the cookies the application sets and decrypts the ones it receives (AES-256-GCM, the application key's
  * `cookies` sub-key; previous keys still decrypt). A cookie that was altered reads as absent. Cookies set with `raw`,
- * and names in `except`, pass through unchanged.
+ * and names in `except`, pass through unchanged. A cookie set again with the value it came with (XSRF-TOKEN on every
+ * response) is sent as it came, unless it was made with a previous key or by an earlier release.
  */
 export const encryptCookies = defineMiddleware((options: { except?: readonly string[] } = {}): Middleware => {
     const except = new Set(options.except ?? [])
@@ -125,24 +126,30 @@ export const encryptCookies = defineMiddleware((options: { except?: readonly str
             encrypters.set(base, encrypter)
         }
         const decrypted = new Map<string, string>()
+        // The payload each encrypted cookie came with, by name.
+        const payloads = new Map<string, string>()
         for (const [name, value] of HttpRequest.rawCookies(request)) {
             if (except.has(name)) decrypted.set(name, value)
             else {
                 const plain = decryptCookie(encrypter, name, value)
-                if (plain !== null) decrypted.set(name, plain)
+                if (plain !== null) {
+                    decrypted.set(name, plain)
+                    payloads.set(name, value)
+                }
             }
         }
         HttpRequest.replaceCookies(request, decrypted)
         const response = await next(request)
         if (!response.cookies.some((cookie) => !cookie.options.raw && !except.has(cookie.name))) return response
+        const sealed = (name: string, value: string): string => {
+            const payload = payloads.get(name)
+            if (payload !== undefined && decrypted.get(name) === value && encrypter.isCurrent(payload)) return payload
+            return encryptCookie(encrypter, name, value)
+        }
         const cookies = response.cookies.map((cookie) =>
             cookie.options.raw || except.has(cookie.name)
                 ? cookie
-                : {
-                      name: cookie.name,
-                      value: encryptCookie(encrypter, cookie.name, cookie.value),
-                      options: { ...cookie.options, raw: true },
-                  },
+                : { name: cookie.name, value: sealed(cookie.name, cookie.value), options: { ...cookie.options, raw: true } },
         )
         return new HttpResponse(response.statusCode, response.body, response.headers, { cookies, session: response.session })
     }
