@@ -13,6 +13,7 @@ const application = setup
             route.get('/form', () => json({ token: session.token() }))
             route.post('/submit', () => json({ ok: true }))
             route.post('/webhooks/stripe', () => json({ ok: true }))
+            route.post('/hooks/a+b', () => json({ ok: true }))
             route.post('/login', () => {
                 session.regenerate()
                 return json({ token: session.token() })
@@ -28,7 +29,7 @@ const application = setup
         })
     })
     .withMiddleware((middleware) => {
-        middleware.web.replace(csrf, csrf({ except: ['/webhooks/*'] }))
+        middleware.web.replace(csrf, csrf({ except: ['/webhooks/*', '/hooks/a+b'] }))
     })
     .create()
 
@@ -62,6 +63,10 @@ describe('csrf', () => {
         ['POST', 'cross-site', 'header', '/submit', 200],
         ['POST', 'none', 'field', '/submit', 200],
         ['POST', null, 'none', '/webhooks/stripe', 200],
+        // csrf() runs after routing: it sees the path of the route that matched, however the client spelled it.
+        ['POST', null, 'none', '/hooks/a%2Bb', 200],
+        ['POST', null, 'none', '/submit/', 419],
+        ['POST', null, 'header', '/submit/', 200],
         ['POST', null, 'header', '/strict', 419],
         ['POST', 'same-origin', 'none', '/strict', 200],
     ]

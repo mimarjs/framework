@@ -45,6 +45,8 @@ export type MatchResult = {
     readonly kind: 'found';
     readonly route: ResolvedRoute;
     readonly params: Readonly<Record<string, string>>;
+    /** The path in the route's spelling: static segments as the route writes them, parameters as they were sent. */
+    readonly path?: string;
 } | {
     readonly kind: 'method-not-allowed';
     readonly allowed: readonly Method[];

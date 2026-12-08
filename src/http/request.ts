@@ -111,8 +111,6 @@ export class HttpRequest<Params = {}> {
     #method: Method
     /** The URL as the client asked for it; scheme and host come from trusted proxies' headers when there are any. */
     readonly url: URL
-    /** The path as the router sees it: repeated slashes collapsed, and `%61` read as `a`. The query is in `url`. */
-    readonly path: string
     readonly headers: Headers
     readonly id: string
     readonly ip: string
@@ -121,6 +119,7 @@ export class HttpRequest<Params = {}> {
     /** The Node request, when there is one (not for `app.fetch` or in-process tests). */
     readonly raw: IncomingMessage | null
 
+    #path: string
     #params: Readonly<Record<string, string>> = Object.freeze({})
     #route: ResolvedRoute | null = null
     #limits: Readonly<Limits> = defaultLimits
@@ -133,7 +132,7 @@ export class HttpRequest<Params = {}> {
     constructor(init: RequestInit) {
         this.#method = init.method
         this.url = init.url
-        this.path = canonicalPath(init.url.pathname)
+        this.#path = canonicalPath(init.url.pathname)
         this.headers = init.headers
         this.id = init.id
         this.ip = init.ip
@@ -146,6 +145,15 @@ export class HttpRequest<Params = {}> {
         return this.#method
     }
 
+    /**
+     * The path as the router sees it: repeated slashes collapsed, and `%61` read as `a`. Once a route matched, the
+     * path of that route: a static segment spelled as the route writes it (`/a%2Bb/x` reads `/a+b/x`), without the
+     * trailing slash a POST may have, and the parameters as they were sent. The query is in `url`.
+     */
+    get path(): string {
+        return this.#path
+    }
+
     /** spoofMethod() turns a form's POST into the PUT, PATCH or DELETE its `_method` field asks for, before routing. */
     static overrideMethod(request: HttpRequest<unknown>, method: 'PUT' | 'PATCH' | 'DELETE'): void {
         if (request.#method !== 'POST')
@@ -153,8 +161,14 @@ export class HttpRequest<Params = {}> {
         request.#method = method
     }
 
-    /** The kernel attaches the matched route and its parameters. */
-    static attachRoute(request: HttpRequest<unknown>, route: ResolvedRoute, params: Readonly<Record<string, string>>): void {
+    /** The kernel attaches the matched route, its parameters, and the path in the route's spelling. */
+    static attachRoute(
+        request: HttpRequest<unknown>,
+        route: ResolvedRoute,
+        params: Readonly<Record<string, string>>,
+        path: string = request.#path,
+    ): void {
+        request.#path = path
         request.#route = route
         request.#params = Object.freeze({ ...params })
         request.#limits = route.limits

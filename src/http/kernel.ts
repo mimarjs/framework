@@ -383,7 +383,7 @@ export class HttpKernel {
         const { matcher } = this.#options
         const result = matcher.match(request.method === 'HEAD' ? 'GET' : request.method, path, request.url.hostname)
         if (result.kind === 'found') {
-            HttpRequest.attachRoute(request, result.route, result.params)
+            HttpRequest.attachRoute(request, result.route, result.params, result.path ?? path)
             return this.#pipeline(result.route)(request)
         }
         if (result.kind === 'method-not-allowed') {

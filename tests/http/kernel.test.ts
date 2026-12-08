@@ -126,6 +126,48 @@ describe('routing outcomes', () => {
         assert.deepEqual(seen, ['/admin/users', '/admin/users', '/admin/users', '/admin/users'])
     })
 
+    test("request.path spells a static segment as the route does, and drops a non-GET request's trailing slash", async () => {
+        const seen: string[] = []
+        const { call } = kernel((route) => {
+            route.get('/a+b/x', (request) => (seen.push(request.path), text('ok')))
+            route.post('/admin', (request) => (seen.push(request.path), text('ok')))
+            route.get(
+                '/files/{name}',
+                (request: HttpRequest<{ name: string }>) => (seen.push(`${request.path} ${request.param('name')}`), text('ok')),
+            )
+        })
+        for (const [method, path] of [
+            ['GET', '/a+b/x'],
+            ['GET', '/a%2Bb/x'],
+            ['GET', '/a%2bb/x'],
+            ['POST', '/admin/'],
+            ['POST', '/admin//'],
+            ['GET', '/files/a%2Bb'],
+        ] as const) {
+            assert.equal((await call(path, { method })).status, 200, `${method} ${path}`)
+        }
+        // A parameter keeps the spelling it was sent with; its decoded value is in params.
+        assert.deepEqual(seen, ['/a+b/x', '/a+b/x', '/a+b/x', '/admin', '/admin', '/files/a%2Bb a+b'])
+    })
+
+    test("before routing, request.path is the path as sent: maintenance's except list fails closed for other spellings", async () => {
+        const mode = new MaintenanceMode(join(folder, 'down-spellings'))
+        mode.activate({ time: 1, secret: null, retry: null })
+        after(() => mode.deactivate())
+        const { call } = kernel(
+            (route) => {
+                route.get('/a+b/x', () => text('ok'))
+                route.post('/status', () => text('ok'))
+            },
+            { middleware: { global: [maintenance({ mode, except: ['/a+b/x', '/status'] })], web: [], api: [] } },
+        )
+        assert.equal((await call('/a+b/x')).status, 200)
+        assert.equal((await call('/status', { method: 'POST' })).status, 200)
+        // Not the spelling the list names: the request is refused, not let through.
+        assert.equal((await call('/a%2Bb/x')).status, 503)
+        assert.equal((await call('/status/', { method: 'POST' })).status, 503)
+    })
+
     test('the public folder serves its files and nothing outside it', async () => {
         const { call } = kernel(() => {}, { publicDirectory })
         assert.equal(await (await call('/css/app.css')).text(), 'public')
