@@ -89,6 +89,12 @@ describe('html: escaping by context', () => {
         assert.throws(() => html`<div ${{ onclick: 'alert(1)' }}>`, { code: 'E_UNSAFE_INTERPOLATION', message: /event handler/ })
         assert.throws(() => html`<div ${{ 'a b': 1 }}>`, { message: '"a b" is not an attribute name.' })
         assert.throws(() => html`<div ${'class="x"'}>`, { message: /interpolate an object of attributes/ })
+        // an "=" after the object gives what follows to its last attribute, or starts an attribute when it is empty
+        assert.throws(() => html`<a ${{ href: true }} ="/static">x</a>`, {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message:
+                'An object of attributes cannot be followed by "=": what follows would be the value of its last attribute, or of none. Put the attribute in the object.',
+        })
     })
 
     test('places where no escaping is safe refuse values, saying what to do', () => {

@@ -403,6 +403,12 @@ export class Reader {
             case 'tag':
             case 'afterName': {
                 if (this.#named) return { kind: 'refused', reason: tagName }
+                if (/^[\t\n\f\r ]*=/.test(next)) {
+                    return {
+                        kind: 'refused',
+                        reason: 'An object of attributes cannot be followed by "=": what follows would be the value of its last attribute, or of none. Put the attribute in the object.',
+                    }
+                }
                 if (this.#tag === 'annotation-xml') {
                     return {
                         kind: 'refused',
