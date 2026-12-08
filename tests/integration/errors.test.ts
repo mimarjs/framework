@@ -264,6 +264,19 @@ describe('head metadata and translations', () => {
         await instance.app.close()
     })
 
+    test('canonical: true needs an http or https APP_URL', async () => {
+        for (const url of ['acme.test', 'localhost:8000', 'ftp://acme.test']) {
+            const instance = await app({ APP_URL: url, APP_DEBUG: 'true' })
+            const response = await instance.get('/post', { headers: { accept: 'application/json' } })
+            response.assertStatus(500)
+            assert.equal(
+                response.json<{ message: string }>().message,
+                `canonical: true builds the page's URL on APP_URL, which must be an http or https URL such as https://example.com, not "${url}".`,
+            )
+            await instance.app.close()
+        }
+    })
+
     test('t() uses lang/<locale>.json', async () => {
         const french = await app({ APP_LOCALE: 'fr' })
         ;(await french.get('/hello')).assertSee('Bonjour, Ada !')
