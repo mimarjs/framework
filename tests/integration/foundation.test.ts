@@ -312,6 +312,12 @@ describe('HTTP through the application', () => {
             assert.equal(await status('staging', `${appUrl}/items/1`, appUrl), 200, appUrl)
             assert.equal(await status('staging', 'http://evil.test/items/1', appUrl), 400, appUrl)
         }
+        // A host the check cannot match is refused at boot, by the variable that holds it.
+        await assert.rejects(fixture.fresh({ env: { ...env, APP_ENV: 'staging', APP_URL: 'https://shop.example.' } }).boot(), {
+            code: 'E_INVALID_APP_URL',
+            message:
+                'APP_URL is "https://shop.example.", and its host "shop.example." cannot be matched against the requests\' Host. Outside local and testing, only requests for APP_URL\'s host are served: give it a host name without a trailing dot (shop.example) or an IP address.',
+        })
     })
 
     test('routes from withRouting, the health route, and errors through withExceptions', async () => {

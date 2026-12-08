@@ -26,6 +26,7 @@ import {
     HttpKernel,
     HttpServer,
     html,
+    type Middleware,
     MiddlewareConfig,
     MaintenanceMode,
     maintenance,
@@ -898,14 +899,18 @@ export class Application implements ScopeApplication, Services {
         const appHost = new URL(config.app.url).hostname
         const appHosts = appHost.startsWith('[') || isIP(appHost) !== 0 ? [appHost] : [appHost, `*.${appHost}`]
         const checksHost = config.app.environment !== 'local' && config.app.environment !== 'testing'
+        let hostCheck: Middleware[] = []
+        try {
+            if (checksHost) hostCheck = [trustHosts(appHosts)]
+        } catch (error) {
+            throw new MimarError(
+                'E_INVALID_APP_URL',
+                `APP_URL is ${JSON.stringify(config.app.url)}, and its host ${JSON.stringify(appHost)} cannot be matched against the requests' Host. Outside local and testing, only requests for APP_URL's host are served: give it a host name without a trailing dot (shop.example) or an IP address.`,
+                { cause: error },
+            )
+        }
         this.#middleware = new MiddlewareConfig({
-            global: [
-                securityHeaders(),
-                ...(checksHost ? [trustHosts(appHosts)] : []),
-                cors(),
-                maintenance({ mode: this.resolve(MaintenanceMode) }),
-                spoofMethod(),
-            ],
+            global: [securityHeaders(), ...hostCheck, cors(), maintenance({ mode: this.resolve(MaintenanceMode) }), spoofMethod()],
             web: [encryptCookies(), startSession(), csrf(), ...(authRegistry.guard === null ? [] : [startAuth()])],
         })
 
