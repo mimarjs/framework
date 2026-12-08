@@ -3,8 +3,8 @@
 // malformed part, reading stops and the request is answered, and every temporary file is removed after the response,
 // whatever happened.
 import { randomUUID } from 'node:crypto'
-import { createWriteStream } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { constants, createWriteStream } from 'node:fs'
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -35,10 +35,17 @@ async function sweep(shared: string): Promise<void> {
     // File times are wall-clock times, whatever the application's clock says.
     const now = performance.timeOrigin + performance.now()
     const last = await lstat(marker).catch(() => null)
-    if (last?.isFile() && last.mtimeMs <= now && now - last.mtimeMs < leftAfter) return
-    // Marked first, so the uploads that arrive meanwhile do not sweep as well.
-    await writeFile(marker, '', { mode: 0o600 })
-    await utimes(marker, now / 1000, now / 1000)
+    // Something other than a file holds the marker's name (a link, a folder): it is left alone, and so is the folder.
+    if (last !== null && !last.isFile()) return
+    if (last !== null && last.mtimeMs <= now && now - last.mtimeMs < leftAfter) return
+    // Marked first, so the uploads that arrive meanwhile do not sweep as well. Opened without following a link put
+    // there meanwhile, and never emptied: only its time changes.
+    const handle = await open(marker, constants.O_WRONLY | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0), 0o600)
+    try {
+        await handle.utimes(now / 1000, now / 1000)
+    } finally {
+        await handle.close()
+    }
     for (const name of await readdir(shared)) {
         if (!requestFolder.test(name)) continue
         const folder = join(shared, name)

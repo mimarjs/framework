@@ -4,7 +4,9 @@ import { randomUUID } from 'node:crypto'
 import {
     existsSync,
     lstatSync,
+    lutimesSync,
     mkdirSync,
+    readFileSync,
     mkdtempSync,
     readdirSync,
     rmSync,
@@ -376,11 +378,14 @@ describe('uploads', () => {
         // a folder whose file is still being written
         const writing = folder(randomUUID(), true)
         utimesSync(join(writing, 'file'), now, now)
-        // a link named like a request folder: neither it nor what it points to is touched
+        // a link named like a request folder, and as old as `left`: neither it nor what it points to is touched
         const elsewhere = mkdtempSync(join(temporary, 'elsewhere-'))
         writeFileSync(join(elsewhere, 'keep'), 'x')
+        utimesSync(join(elsewhere, 'keep'), twoHoursAgo, twoHoursAgo)
+        utimesSync(elsewhere, twoHoursAgo, twoHoursAgo)
         const link = join(shared, randomUUID())
         symlinkSync(elsewhere, link)
+        lutimesSync(link, twoHoursAgo, twoHoursAgo)
         const upload = async () => (await instance.post('/api/where', { multipart: { file: fakeFile.image('a.png', 1, 1) } })).assertOk()
         const created: string[] = [recent, notOurs, writing, link]
         try {
@@ -394,6 +399,28 @@ describe('uploads', () => {
             created.push(later)
             await upload()
             assert.equal(existsSync(later), true)
+            // a folder another user owns is left alone (the sweep is told so: only an administrator can make one)
+            rmSync(join(shared, '.swept'))
+            const getuid = process.getuid!
+            process.getuid = () => (/at (async )?sweep \(/.test(new Error().stack ?? '') ? getuid() + 1 : getuid())
+            try {
+                await upload()
+            } finally {
+                process.getuid = getuid
+            }
+            assert.equal(existsSync(later), true)
+            // a link where the sweep records its last run is not followed: what it points to stays as it is
+            rmSync(join(shared, '.swept'))
+            const precious = join(elsewhere, 'precious')
+            writeFileSync(precious, 'keep me')
+            utimesSync(precious, twoHoursAgo, twoHoursAgo)
+            symlinkSync(precious, join(shared, '.swept'))
+            lutimesSync(join(shared, '.swept'), twoHoursAgo, twoHoursAgo)
+            created.push(join(shared, '.swept'))
+            await upload()
+            assert.equal(readFileSync(precious, 'utf8'), 'keep me')
+            assert.equal(Math.round(statSync(precious).mtimeMs / 1000), Math.round(twoHoursAgo))
+            assert.ok(lstatSync(join(shared, '.swept')).isSymbolicLink())
         } finally {
             for (const path of created) rmSync(path, { recursive: true, force: true })
             await instance.app.close()
