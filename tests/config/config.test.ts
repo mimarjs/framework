@@ -69,6 +69,67 @@ describe('framework sections', () => {
     })
 })
 
+describe('session cookie settings', () => {
+    const problems = (env: Record<string, string>) =>
+        frameworkConfig(createEnv(env)).problems.filter((problem) => problem.key.startsWith('SESSION_'))
+
+    test('a name, path or domain a browser would misread is a problem', () => {
+        assert.deepEqual(problems({ SESSION_COOKIE: 'my shop' }), [
+            {
+                key: 'SESSION_COOKIE',
+                message: 'SESSION_COOKIE is "my shop", which is not a cookie name. Use letters, digits and "-", such as my-shop-session.',
+            },
+        ])
+        const path = (value: string) => ({
+            key: 'SESSION_PATH',
+            message: `SESSION_PATH is ${JSON.stringify(value)}, which is not a cookie path. Use one that starts with "/" and holds printable ASCII characters other than ";", such as /.`,
+        })
+        for (const value of ['admin', '/; Domain=evil.com', '/a\r\nSet-Cookie: b=1', '/café']) {
+            assert.deepEqual(problems({ SESSION_PATH: value }), [path(value)])
+        }
+        for (const value of ['example.com; SameSite=None', 'bücher.example', 'example.com\t']) {
+            assert.deepEqual(problems({ SESSION_DOMAIN: value }), [
+                {
+                    key: 'SESSION_DOMAIN',
+                    message: `SESSION_DOMAIN is ${JSON.stringify(value)}, which is not a cookie domain. Use printable ASCII characters other than ";", and write an internationalized domain in punycode (xn--…).`,
+                },
+            ])
+        }
+        assert.deepEqual(problems({ SESSION_COOKIE: 'shop_session', SESSION_PATH: '/shop', SESSION_DOMAIN: '.example.com' }), [])
+    })
+
+    test('the __Host- and __Secure- prefixes follow their rules', () => {
+        const secure = (prefix: string) => ({
+            key: 'SESSION_COOKIE',
+            message: `SESSION_COOKIE has the ${prefix} prefix, which browsers accept only on secure cookies. Set SESSION_SECURE_COOKIE=true (and serve the site over https), or rename the cookie.`,
+        })
+        assert.deepEqual(problems({ SESSION_COOKIE: '__Secure-shop-session' }), [secure('__Secure-')])
+        assert.deepEqual(problems({ SESSION_COOKIE: '__host-shop-session' }), [secure('__Host-')])
+        assert.deepEqual(
+            problems({ SESSION_COOKIE: '__Host-shop-session', SESSION_SECURE_COOKIE: 'true', SESSION_DOMAIN: 'example.com' }),
+            [
+                {
+                    key: 'SESSION_COOKIE',
+                    message:
+                        'SESSION_COOKIE has the __Host- prefix, which browsers accept only without a domain. Remove SESSION_DOMAIN, or rename the cookie.',
+                },
+            ],
+        )
+        assert.deepEqual(problems({ SESSION_COOKIE: '__Host-shop-session', APP_URL: 'https://shop.example', SESSION_PATH: '/shop' }), [
+            {
+                key: 'SESSION_COOKIE',
+                message:
+                    'SESSION_COOKIE has the __Host- prefix, which browsers accept only with the path "/". Set SESSION_PATH=/, or rename the cookie.',
+            },
+        ])
+        assert.deepEqual(problems({ SESSION_COOKIE: '__Host-shop-session', APP_URL: 'https://shop.example' }), [])
+        assert.deepEqual(
+            problems({ SESSION_COOKIE: '__Secure-shop-session', SESSION_SECURE_COOKIE: 'true', SESSION_DOMAIN: 'example.com' }),
+            [],
+        )
+    })
+})
+
 describe('defineConfig and config()', () => {
     const services = defineConfig((env) => ({ stripe: { key: env.string('STRIPE_KEY', 'none') } }))
     const unregistered = defineConfig(() => ({ other: true }))
