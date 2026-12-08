@@ -32,6 +32,13 @@ const application = setup
             route.get('/status', () => json({ status: flash.get('status') ?? null }))
             route.get('/sign-up', () => json({ errors: errors.all(), email: old('email') ?? null, password: old('password') ?? null }))
             route.post('/sign-up', async (request: HttpRequest) => json(await request.validate(SignUp)))
+            route.get('/old', () =>
+                json(
+                    Object.fromEntries(
+                        ['constructor', 'toString', 'name.constructor'].map((path) => [path, old(path) ?? typeof old(path)]),
+                    ),
+                ),
+            )
             route.post('/back', () => back('/fallback'))
             route.post('/regenerate', () => {
                 const before = session.id()
@@ -102,6 +109,15 @@ describe('sessions over HTTP', () => {
         form.assertJson({ email: 'nope', password: null })
         assert.deepEqual(Object.keys(form.json<{ errors: object }>().errors).sort(), ['email', 'password'])
         ;(await instance.get('/sign-up')).assertJson({ errors: {}, email: null })
+        await instance.app.close()
+    })
+
+    test('old() gives the fields that were sent, constructor included, and nothing an object inherits', async () => {
+        const instance = await app()
+        await instance.post('/sign-up', { form: { email: 'nope', name: 'Ada' }, headers: { accept: 'text/html' } })
+        ;(await instance.get('/old')).assertJson({ constructor: 'undefined', toString: 'undefined', 'name.constructor': 'undefined' })
+        await instance.post('/sign-up', { form: { email: 'nope', constructor: 'kept' }, headers: { accept: 'text/html' } })
+        ;(await instance.get('/old')).assertJson({ constructor: 'kept', toString: 'undefined', 'name.constructor': 'undefined' })
         await instance.app.close()
     })
 

@@ -337,6 +337,11 @@ describe('safety limits', () => {
         const proto = await send('{"__proto__":{"admin":true}}')
         assert.equal(proto.status, 400)
         assert.deepEqual(await proto.json(), { message: 'The JSON body contains the forbidden key "__proto__".' })
+        assert.equal((await send('{"a":{"\\u005f_proto__":{"admin":true}}}')).status, 400)
+        // Parsed objects have no prototype, so constructor and prototype are keys like any other.
+        const kept = await send('{"constructor":{"prototype":{"admin":true}},"prototype":1}')
+        assert.deepEqual(await kept.json(), { constructor: { prototype: { admin: true } }, prototype: 1 })
+        assert.equal(({} as Record<string, unknown>).admin, undefined)
         assert.deepEqual(await (await send('{"a":[1,{"b":2}]}')).json(), { a: [1, { b: 2 }] })
     })
 
@@ -352,6 +357,28 @@ describe('safety limits', () => {
         })
         assert.equal(response.status, 413)
         assert.equal(reached, false)
+    })
+
+    test('a body read before routing (method spoofing) may be as large as the largest route at its path allows', async () => {
+        const { call } = kernel(
+            (route) => {
+                route.post('/videos', async (request) => text(`post ${(await request.bytes()).length}`))
+                route.put('/videos', async (request) => text(`put ${(await request.bytes()).length}`)).limits({ body: '10mb' })
+                route.post('/notes', async (request) => text(`post ${(await request.bytes()).length}`))
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const send = (path: string, body: string) =>
+            call(path, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body })
+        const large = 'x'.repeat(3 * 1024 * 1024)
+        const put = await send('/videos', `_method=PUT&file=${large}`)
+        assert.equal(put.status, 200)
+        assert.equal(await put.text(), `put ${large.length + 17}`)
+        // read under the PUT route's limit, then held to the POST route's own
+        assert.equal((await send('/videos', `file=${large}`)).status, 413)
+        assert.equal((await send('/videos/', `_method=PUT&file=${large}`)).status, 200)
+        // no route allows more than the default
+        assert.equal((await send('/notes', `_method=PUT&file=${large}`)).status, 413)
     })
 
     test('the media type decides how a body is read, never a word elsewhere in Content-Type', async () => {
@@ -374,9 +401,55 @@ describe('safety limits', () => {
         })
     })
 
+    test('a JSON or form body declared in a charset other than UTF-8 is refused with 415', async () => {
+        const { call } = kernel((route) =>
+            route.post('/data', async (request) => json({ data: (await HttpRequest.parsedBody(request)).data })),
+        )
+        const send = (type: string, body: string) =>
+            call('/data', { method: 'POST', headers: { 'content-type': type, accept: 'application/json' }, body })
+        for (const [type, body] of [
+            ['application/json; charset=utf-16', '{"a":1}'],
+            ['application/json;charset="ISO-8859-1"', '{"a":1}'],
+            ['application/x-www-form-urlencoded; charset=windows-1252', 'a=%E9'],
+        ]) {
+            const response = await send(type!, body!)
+            assert.equal(response.status, 415, type)
+            assert.match(
+                ((await response.json()) as { message: string }).message,
+                /^The request body is declared in the charset "[\w-]+": send JSON and forms in UTF-8\.$/,
+            )
+        }
+        assert.deepEqual(await (await send('application/json; charset=utf-16', '{"a":1}')).json(), {
+            message: 'The request body is declared in the charset "utf-16": send JSON and forms in UTF-8.',
+        })
+        for (const type of [
+            'application/json; charset=UTF-8',
+            'application/json; charset="utf-8"',
+            'application/json; charset=us-ascii',
+            'application/json',
+        ]) {
+            assert.deepEqual(await (await send(type, '{"a":1}')).json(), { data: { a: 1 } }, type)
+        }
+        // the accessors that parse, outside the kernel's checks
+        const request = new HttpRequest({
+            method: 'POST',
+            url: new URL('http://app.test/'),
+            headers: new Headers({ 'content-type': 'application/json; charset=utf-16' }),
+            ip: '127.0.0.1',
+            id: 'x',
+            signal: new AbortController().signal,
+            body: (async function* () {
+                yield new TextEncoder().encode('{}')
+            })(),
+            raw: null,
+        })
+        await assert.rejects(request.json(), { status: 415 })
+        await assert.rejects(HttpRequest.parsedBody(request), { status: 415 })
+    })
+
     test('form field names never reach a prototype, and lists stay within the field limit', () => {
         const limits = { maxFields: 1000, maxDepth: 32 }
-        for (const body of ['a[__proto__][x]=1', '__proto__[x]=1', 'a[constructor][prototype][x]=1', 'a[prototype]=1', 'constructor=1']) {
+        for (const body of ['a[__proto__][x]=1', '__proto__[x]=1', '__proto__=1', 'a[b][__proto__]=1']) {
             assert.throws(
                 () => parseForm(body, limits),
                 (error: unknown) => {
@@ -388,6 +461,16 @@ describe('safety limits', () => {
         }
         assert.throws(() => buildForm([['a[__proto__][x]', '1']], limits), { status: 400 })
         assert.equal(({} as Record<string, unknown>).x, undefined)
+        // Containers have no prototype, so constructor and prototype are keys like any other.
+        const kept = parseForm('constructor=1&a[constructor][prototype][x]=2&a[prototype]=3', limits)
+        assert.equal(Object.getPrototypeOf(kept), null)
+        assert.equal(kept.constructor, '1')
+        const a = kept.a as Record<string, unknown>
+        assert.equal(Object.getPrototypeOf(a), null)
+        assert.equal(a.prototype, '3')
+        assert.deepEqual(JSON.parse(JSON.stringify(a.constructor)), { prototype: { x: '2' } })
+        assert.equal(({} as Record<string, unknown>).x, undefined)
+        assert.equal(Object.prototype.constructor, Object)
         // An index is a position in the list, up to 10,000; the holes it leaves count as items.
         assert.throws(() => parseForm('a[10001]=1', { maxFields: 100_000, maxDepth: 32 }), { status: 400 })
         assert.throws(() => parseForm('a0[999]=1&a1[999]=1', limits), {
@@ -397,6 +480,59 @@ describe('safety limits', () => {
         const rows = parseForm('items[0][name]=a&items[2][name]=c&tags[]=x&tags[]=y', limits)
         assert.equal((rows.items as unknown[]).length, 3)
         assert.deepEqual(rows.tags, ['x', 'y'])
+    })
+
+    test('reading the body counts against the route timeout, wherever it is read', { timeout: 5000 }, async () => {
+        /** A body that sends a space every 20 ms, for two seconds. */
+        const trickle = () => {
+            let sent = 0
+            return new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                    await wait(20)
+                    if (++sent > 100) controller.close()
+                    else controller.enqueue(new Uint8Array([0x20]))
+                },
+            })
+        }
+        let reached = false
+        const readsBody: Middleware = async (request, next) => {
+            await request.text()
+            return next(request)
+        }
+        const { call } = kernel(
+            (route) => {
+                route.post('/json', () => ((reached = true), text('ok'))).timeout('100ms')
+                route.post('/raw', async (request) => text(await request.text())).timeout('100ms')
+                route
+                    .post('/middleware', () => ((reached = true), text('ok')))
+                    .middleware(readsBody)
+                    .timeout('100ms')
+                route.put('/spoofed', () => ((reached = true), text('ok'))).timeout('100ms')
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const send = async (path: string, type: string) => {
+            const started = performance.now()
+            const response = await call(path, {
+                method: 'POST',
+                headers: { 'content-type': type, accept: 'application/json' },
+                body: trickle(),
+                duplex: 'half',
+            } as RequestInit)
+            return { status: response.status, elapsed: performance.now() - started }
+        }
+        for (const [path, type] of [
+            ['/json', 'application/json'],
+            ['/raw', 'text/plain'],
+            ['/middleware', 'text/plain'],
+            // read by spoofMethod before routing, on the clock of the route it may reach
+            ['/spoofed', 'application/x-www-form-urlencoded'],
+        ] as const) {
+            const { status, elapsed } = await send(path, type)
+            assert.equal(status, 503, path)
+            assert.ok(elapsed < 1000, `${path} answered after ${Math.round(elapsed)} ms`)
+        }
+        assert.equal(reached, false)
     })
 
     test('a route timeout answers 503, aborts the signal and reports', async () => {
@@ -416,6 +552,96 @@ describe('safety limits', () => {
         assert.match((reported[0] as Error).message, /The request took longer than 20ms/)
         await wait(10)
         assert.equal(aborted, true)
+    })
+
+    test('a mounted handler gets the route body limit and timeout', async () => {
+        let aborted = false
+        let reached = false
+        // A mounted app that answers its own errors, as most do: the kernel's answer wins for a body over the limit.
+        const echo = async (request: Request) => {
+            reached = true
+            try {
+                return new Response(await request.text())
+            } catch {
+                return new Response('bad body', { status: 400 })
+            }
+        }
+        const { call } = kernel(
+            (route) => {
+                route.mount('/echo', echo).limits({ body: '1kb' })
+                route
+                    .mount('/slow', async (request) => {
+                        request.signal.addEventListener('abort', () => (aborted = true))
+                        await wait(300)
+                        return new Response('late')
+                    })
+                    .timeout('50ms')
+            },
+            { middleware: { global: [spoofMethod()], web: [], api: [] } },
+        )
+        const chunks = (count: number) =>
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (let index = 0; index < count; index++) controller.enqueue(new Uint8Array(400).fill(0x61))
+                    controller.close()
+                },
+            })
+        const post = (path: string, init: RequestInit) => call(path, { method: 'POST', duplex: 'half', ...init } as RequestInit)
+        assert.equal(await (await post('/echo/x', { body: 'hello' })).text(), 'hello')
+        assert.equal((await post('/echo/x', { body: chunks(2) })).status, 200)
+        // over the limit while it streams, and by its Content-Length (refused before the mounted handler runs)
+        assert.equal((await post('/echo/x', { body: chunks(5) })).status, 413)
+        reached = false
+        assert.equal((await post('/echo/x', { headers: { 'content-length': '2000' }, body: 'x'.repeat(2000) })).status, 413)
+        assert.equal(reached, false)
+        // a form body spoofMethod read before routing still reaches the mounted handler
+        const form = await post('/echo/x', { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'a=1' })
+        assert.equal(await form.text(), 'a=1')
+        const slow = await call('/slow')
+        assert.equal(slow.status, 503)
+        assert.equal(aborted, true)
+    })
+
+    test('request.stream() keeps to the route body limit, and gives the body once', async () => {
+        const { call } = kernel((route) =>
+            route
+                .post('/proxy', async (request) => {
+                    let size = 0
+                    for await (const chunk of request.stream()) size += chunk.byteLength
+                    return text(String(size))
+                })
+                .limits({ body: '1kb' }),
+        )
+        const body = (count: number) =>
+            new ReadableStream<Uint8Array>({
+                start(controller) {
+                    for (let index = 0; index < count; index++) controller.enqueue(new Uint8Array(400))
+                    controller.close()
+                },
+            })
+        const post = (path: string, count: number) =>
+            call(path, { method: 'POST', headers: { accept: 'application/json' }, body: body(count), duplex: 'half' } as RequestInit)
+        assert.equal(await (await post('/proxy', 2)).text(), '800')
+        const over = await post('/proxy', 5)
+        assert.equal(over.status, 413)
+        assert.deepEqual(await over.json(), { message: 'The request body is larger than the 1kb limit.' })
+        assert.throws(
+            () => {
+                const request = new HttpRequest({
+                    method: 'POST',
+                    url: new URL('http://app.test/'),
+                    headers: new Headers(),
+                    ip: '127.0.0.1',
+                    id: 'x',
+                    signal: new AbortController().signal,
+                    body: body(1),
+                    raw: null,
+                })
+                request.stream()
+                request.stream()
+            },
+            { code: 'E_BODY_READ', message: 'The request body was already read; it can be streamed or read once.' },
+        )
     })
 
     test('handlers that answer at once, throw at once or answer in time are handled as any other', async () => {
@@ -1141,6 +1367,99 @@ describe('the server', () => {
         assert.match(answer, /\r\nx-content-type-options: nosniff\r\n/)
         assert.match(answer, /\r\nreferrer-policy: strict-origin-when-cross-origin\r\n/)
         assert.match(answer, /\r\nx-frame-options: SAMEORIGIN\r\n/)
+    })
+
+    /**
+     * Sends `head`, then `chunk` every `every` ms, until the server closes the connection or three seconds pass: what the
+     * server answered, and after how many milliseconds it answered and closed the connection (null if it did not).
+     * `stubborn` goes on sending after the server has said it is done (a client that ignores its end of the connection).
+     */
+    function flood(
+        port: number,
+        head: string,
+        chunk: string,
+        every = 1,
+        stubborn = false,
+    ): Promise<{ reply: string; answeredAfter: number | null; closedAfter: number | null }> {
+        return new Promise((resolve) => {
+            const started = performance.now()
+            let reply = ''
+            let answeredAfter: number | null = null
+            let sending: ReturnType<typeof setInterval> | undefined
+            const socket = connect({ port, host: '127.0.0.1', allowHalfOpen: stubborn }, () => {
+                socket.write(head)
+                sending = setInterval(() => socket.writable && socket.write(chunk), every)
+            })
+            const finish = (closedAfter: number | null) => {
+                clearInterval(sending)
+                clearTimeout(giveUp)
+                socket.destroy()
+                resolve({ reply, answeredAfter, closedAfter })
+            }
+            const giveUp = setTimeout(() => finish(null), 3000)
+            socket.on('data', (data) => {
+                reply += data
+                answeredAfter ??= performance.now() - started
+            })
+            // a server that stops reading may reset the connection
+            socket.on('error', () => {})
+            socket.on('close', () => finish(performance.now() - started))
+        })
+    }
+
+    test('a refused body is not read to its end: the answer comes at once and the connection closes', async () => {
+        const { server, port } = await serve((route) => {
+            route.post('/upload', () => text('ok')).limits({ body: '1kb' })
+            route.post('/slow', () => text('ok')).timeout('100ms')
+        })
+        const json = 'Content-Type: application/json\r\n'
+        try {
+            const cases = [
+                // over the limit as it streams in, and the client keeps sending
+                ['/upload', `${json}Transfer-Encoding: chunked`, `400\r\n${'x'.repeat(1024)}\r\n`, 1, 413],
+                // over the limit by its Content-Length
+                ['/upload', `${json}Content-Length: 100000000`, 'x'.repeat(1024), 1, 413],
+                // too slow for the route's timeout
+                ['/slow', `${json}Content-Length: 100000`, ' ', 20, 503],
+            ] as const
+            for (const [path, headers, chunk, every, status] of cases) {
+                const { reply, answeredAfter, closedAfter } = await flood(
+                    port,
+                    `POST ${path} HTTP/1.1\r\nHost: x\r\n${headers}\r\n\r\n`,
+                    chunk,
+                    every,
+                )
+                assert.match(reply, new RegExp(`^HTTP/1\\.1 ${status} `), headers)
+                assert.match(reply, /\r\nconnection: close\r\n/i, headers)
+                assert.ok(answeredAfter !== null && answeredAfter < 1000, `${headers}: answered after ${answeredAfter} ms`)
+                assert.ok(closedAfter !== null && closedAfter < 1000, `${headers}: closed after ${closedAfter} ms`)
+            }
+            // A client that goes on sending after the answer is cut off within a second or so: what it sends meanwhile is
+            // dropped, so that it can read the answer before the connection is reset.
+            const stubborn = await flood(
+                port,
+                `POST /upload HTTP/1.1\r\nHost: x\r\n${json}Content-Length: 100000000\r\n\r\n`,
+                'x'.repeat(1024),
+                1,
+                true,
+            )
+            assert.match(stubborn.reply, /^HTTP\/1\.1 413 /)
+            assert.ok(stubborn.closedAfter !== null && stubborn.closedAfter < 2000, `closed after ${stubborn.closedAfter} ms`)
+            // A body that arrived in full keeps the connection open, even when it is refused.
+            const reply = await new Promise<string>((resolve) => {
+                const socket = connect(port, '127.0.0.1', () =>
+                    socket.write(`POST /upload HTTP/1.1\r\nHost: x\r\n${json}Content-Length: 3\r\n\r\n{"a`),
+                )
+                socket.on('data', (data) => {
+                    resolve(String(data))
+                    socket.destroy()
+                })
+            })
+            assert.match(reply, /^HTTP\/1\.1 400 /)
+            assert.doesNotMatch(reply, /\r\nconnection: close\r\n/i)
+        } finally {
+            await server.stop()
+        }
     })
 
     test('a text body is sent with the length of its bytes', async () => {

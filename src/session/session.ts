@@ -169,7 +169,8 @@ export class Session {
         if (path === undefined) return input
         return path.split('.').reduce<JsonValue | undefined>((value, key) => {
             if (value === null || typeof value !== 'object') return undefined
-            return Array.isArray(value) ? value[Number(key)] : value[key]
+            if (Array.isArray(value)) return value[Number(key)]
+            return Object.hasOwn(value, key) ? value[key] : undefined
         }, input)
     }
 

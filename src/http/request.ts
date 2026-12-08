@@ -3,7 +3,8 @@
 import type { IncomingMessage } from 'node:http'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { scopeSlot } from '../scope/index.ts'
-import { parseSizeBytes } from '../support/index.ts'
+import { type DurationInput, parseSizeBytes, type SizeInput } from '../support/index.ts'
+import { milliseconds } from '../time/index.ts'
 import type { Output, Shape } from '../validation/index.ts'
 import { parseForm } from './form.ts'
 import { verifySignedUrl } from './signature.ts'
@@ -23,11 +24,37 @@ export interface RequestInit {
     raw: IncomingMessage | null
 }
 
-const forbiddenKeys: readonly string[] = ['__proto__', 'constructor', 'prototype']
+/** How much body may be read before the request is routed, and for how long: from the routes the request may reach. */
+export interface BodyLimitBeforeRouting {
+    readonly body: SizeInput
+    readonly timeout: DurationInput | false
+}
+
+/** A size limit in bytes: `'2mb'` or a number. */
+export function sizeBytes(size: SizeInput): number {
+    return parseSizeBytes(String(size)) ?? Number(size)
+}
+
+// Parsed objects have no prototype, so `constructor` and `prototype` are keys like any other; `__proto__` is refused,
+// since code that copies the values into an ordinary object may still treat it as the prototype.
+const forbiddenKeys: readonly string[] = ['__proto__']
 
 /** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
 export function mediaTypeOf(header: string | null): string {
     return (header ?? '').split(';', 1)[0]!.trim().toLowerCase()
+}
+
+/** The charsets a JSON or form body may be declared in. It is read as UTF-8, and US-ASCII is a part of UTF-8. */
+const readableCharsets: readonly string[] = ['utf-8', 'utf8', 'us-ascii']
+
+/**
+ * Refuses, with 415, a JSON or form body whose Content-Type declares a charset other than UTF-8: it is read as UTF-8,
+ * so any character outside ASCII would come out as another.
+ */
+export function checkCharset(header: string | null): void {
+    const charset = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? '')?.[1]?.toLowerCase()
+    if (charset !== undefined && !readableCharsets.includes(charset))
+        throw new HttpError(415, `The request body is declared in the charset "${charset.slice(0, 40)}": send JSON and forms in UTF-8.`)
 }
 
 /** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
@@ -86,7 +113,7 @@ function typeMatches(pattern: string, type: string): boolean {
     return (patternSub === '*' && patternMain === main) || (patternMain === '*' && patternSub === sub)
 }
 
-/** Parses JSON, refusing prototype keys and nesting deeper than `depth`. */
+/** Parses JSON into objects without a prototype, refusing the `__proto__` key and nesting deeper than `depth`. */
 export function parseJsonBody(text: string, depth: number): unknown {
     let value: unknown
     try {
@@ -123,8 +150,10 @@ export class HttpRequest<Params = {}> {
     #params: Readonly<Record<string, string>> = Object.freeze({})
     #route: ResolvedRoute | null = null
     #limits: Readonly<Limits> = defaultLimits
+    #beforeRouting: ((request: HttpRequest<unknown>) => BodyLimitBeforeRouting) | null = null
     #body: BodySource
     #bytes: Promise<Uint8Array> | null = null
+    #streamed = false
     #cookies: Map<string, string> | null = null
     #input: Promise<{ data: unknown; source: 'form' | 'json' }> | null = null
     readonly #finished: (() => void | Promise<void>)[] = []
@@ -159,6 +188,14 @@ export class HttpRequest<Params = {}> {
         if (request.#method !== 'POST')
             throw new MimarError('E_METHOD_OVERRIDE', `Only a POST can become ${method}, not a ${request.#method}.`)
         request.#method = method
+    }
+
+    /**
+     * The kernel says how much body may be read before the route is known (by spoofMethod): the most any route the
+     * request may reach allows. The route's own limit is checked again once it is attached.
+     */
+    static limitBeforeRouting(request: HttpRequest<unknown>, limit: (request: HttpRequest<unknown>) => BodyLimitBeforeRouting): void {
+        request.#beforeRouting = limit
     }
 
     /** The kernel attaches the matched route, its parameters, and the path in the route's spelling. */
@@ -322,6 +359,7 @@ export class HttpRequest<Params = {}> {
         // The media type decides, never a word anywhere in the header: `text/plain; a=/json` is not JSON, and a page on
         // another site can send text/plain without asking first.
         const type = mediaTypeOf(this.headers.get('content-type'))
+        if (isJsonType(type) || type === 'application/x-www-form-urlencoded') checkCharset(this.headers.get('content-type'))
         if (isJsonType(type)) {
             const text = await this.text()
             return { data: text.trim() === '' ? {} : parseJsonBody(text, this.#limits.jsonDepth), source: 'json' }
@@ -334,7 +372,8 @@ export class HttpRequest<Params = {}> {
         }
         if (type === 'multipart/form-data') {
             const { parseMultipart } = await import('./multipart.ts')
-            return { data: await parseMultipart(this, this.#limits), source: 'form' }
+            // The parser keeps to the form's own limits (fields, files, uploads), not to the body limit as a whole.
+            return { data: await parseMultipart(this, this.#limits, this.#take()), source: 'form' }
         }
         return { data: {}, source: 'form' }
     }
@@ -342,11 +381,11 @@ export class HttpRequest<Params = {}> {
     /** The raw body, read once, within the route's size limit. */
     bytes(): Promise<Uint8Array> {
         this.#bytes ??= this.#read()
-        // Middleware that runs before routing (spoofMethod) may have read the body under the default limit; the route's
-        // own limit, attached since, still holds.
-        const limit = this.#limitBytes()
+        // Middleware that runs before routing (spoofMethod) may have read the body under the limit of another route the
+        // request could have reached; the route's own limit, attached since, still holds.
+        const { size, bytes: limit } = this.#bodyLimit()
         return this.#bytes.then((bytes) => {
-            if (bytes.byteLength > limit) throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
+            if (bytes.byteLength > limit) throw new HttpError(413, `The request body is larger than the ${size} limit.`)
             return bytes
         })
     }
@@ -357,13 +396,28 @@ export class HttpRequest<Params = {}> {
 
     /** The raw parsed JSON body, unvalidated: for webhooks. Objects have no prototype; prototype keys are refused. */
     async json<T = unknown>(): Promise<T> {
+        checkCharset(this.headers.get('content-type'))
         return parseJsonBody(await this.text(), this.#limits.jsonDepth) as T
     }
 
-    /** The body as a stream, for proxies. Can be read once, instead of the other body methods. */
+    /**
+     * The body as a stream, for proxies, within the route's size limit (past it, the stream fails with the 413) and its
+     * timeout. Can be read once, instead of the other body methods; a body middleware has read already (spoofMethod
+     * reads a form's) comes from memory.
+     */
     stream(): ReadableStream<Uint8Array> {
+        if (this.#bytes !== null && !this.#streamed) {
+            this.#streamed = true
+            const bytes = this.bytes()
+            return ReadableStream.from(
+                (async function* () {
+                    yield await bytes
+                })(),
+            )
+        }
         const source = this.#take()
-        return ReadableStream.from(source ?? [])
+        this.#streamed = true
+        return ReadableStream.from(source === null ? [] : this.#chunks(source))
     }
 
     #take(): BodySource {
@@ -374,26 +428,65 @@ export class HttpRequest<Params = {}> {
         return source
     }
 
-    #limitBytes(): number {
-        return parseSizeBytes(String(this.#limits.body)) ?? Number(this.#limits.body)
+    /** The body limit that holds now: the route's, or before routing the most of any route the request may reach. */
+    #bodyLimit(): { size: SizeInput; bytes: number } {
+        const size = this.#route === null && this.#beforeRouting !== null ? this.#beforeRouting(this).body : this.#limits.body
+        return { size, bytes: sizeBytes(size) }
     }
 
     async #read(): Promise<Uint8Array> {
         const source = this.#body
         this.#body = null
         if (source === null) return new Uint8Array()
-        const limit = this.#limitBytes()
-        const declared = Number(this.headers.get('content-length') ?? Number.NaN)
-        if (Number.isFinite(declared) && declared > limit)
-            throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
         const chunks: Uint8Array[] = []
-        let size = 0
-        for await (const chunk of source) {
-            size += chunk.byteLength
-            if (size > limit) throw new HttpError(413, `The request body is larger than the ${this.#limits.body} limit.`)
-            chunks.push(chunk)
-        }
+        for await (const chunk of this.#chunks(source)) chunks.push(chunk)
         return Buffer.concat(chunks)
+    }
+
+    /**
+     * The body's chunks, within the size limit that holds now. Reading stops when the request's signal aborts (the route
+     * ran out of time, or the client left) and, before routing, when the most time any route the request may reach
+     * allows has passed: a body that trickles in is cut off as a slow handler is.
+     */
+    async *#chunks(source: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array, void, undefined> {
+        const { size: allowed, bytes: limit } = this.#bodyLimit()
+        const declared = Number(this.headers.get('content-length') ?? Number.NaN)
+        if (Number.isFinite(declared) && declared > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
+        const timeout = this.#route === null && this.#beforeRouting !== null ? this.#beforeRouting(this).timeout : false
+        const iterator = source[Symbol.asyncIterator]()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let stop = (): void => {}
+        const stopped = new Promise<never>((_resolve, reject) => {
+            stop = () => reject(this.signal.reason)
+            if (timeout !== false)
+                timer = setTimeout(
+                    () => reject(new HttpError(503, `The request took longer than ${String(timeout)}.`)),
+                    milliseconds(timeout),
+                )
+        })
+        stopped.catch(() => {})
+        if (this.signal.aborted) stop()
+        else this.signal.addEventListener('abort', stop, { once: true })
+        let finished = false
+        let size = 0
+        try {
+            for (;;) {
+                const next = await Promise.race([iterator.next(), stopped])
+                if (next.done === true) {
+                    finished = true
+                    return
+                }
+                size += next.value.byteLength
+                if (size > limit) throw new HttpError(413, `The request body is larger than the ${allowed} limit.`)
+                yield next.value
+            }
+        } finally {
+            clearTimeout(timer)
+            this.signal.removeEventListener('abort', stop)
+            // Stops reading without waiting for the client to send more. The rest is not drained: the answer to a body
+            // that was not read to its end closes the connection.
+            if (!finished) void Promise.resolve(iterator.return?.()).catch(() => {})
+        }
     }
 }
 

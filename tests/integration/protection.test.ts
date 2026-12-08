@@ -14,6 +14,7 @@ const application = setup
             route.post('/submit', () => json({ ok: true }))
             route.post('/webhooks/stripe', () => json({ ok: true }))
             route.post('/hooks/a+b', () => json({ ok: true }))
+            route.post('/slow', () => json({ ok: true })).timeout('100ms')
             route.post('/login', () => {
                 session.regenerate()
                 return json({ token: session.token() })
@@ -113,6 +114,31 @@ describe('csrf', () => {
         assert.ok(response !== null, 'the request was still reading its body after 2 seconds')
         assert.equal(response.status, 419)
         assert.equal(pulled, 0)
+        await instance.app.close()
+    })
+
+    test('a body that arrives too slowly for the route is answered 503, not taken for a missing token', async () => {
+        const { instance } = await browser()
+        let sent = 0
+        // a space every 20 ms, for two seconds
+        const body = new ReadableStream<Uint8Array>({
+            pull: async (controller) => {
+                await wait(20)
+                if (++sent > 100) controller.close()
+                else controller.enqueue(new Uint8Array([0x20]))
+            },
+        })
+        const started = performance.now()
+        const response = await instance.app.http.fetch(
+            new Request('http://localhost/slow', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json', accept: 'application/json' },
+                body,
+                duplex: 'half',
+            } as RequestInit),
+        )
+        assert.equal(response.status, 503)
+        assert.ok(performance.now() - started < 1000)
         await instance.app.close()
     })
 

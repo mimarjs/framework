@@ -366,6 +366,37 @@ describe('through a request', () => {
         assert.deepEqual(await response.json(), { title: 'Hi', tags: ['a', 'b'], count: 3 })
     })
 
+    test('constructor and prototype are fields like any other, in JSON and forms; __proto__ is refused', async () => {
+        const Product = input({
+            constructor: v.string(),
+            prototype: v.string(),
+            meta: v.record(v.string()),
+            parts: v.object({ constructor: v.string() }),
+        }).authorize(anyone)
+        const call = server((route) => route.post('/products', async (request) => json(await request.validate(Product))))
+        const send = (type: string, body: string) =>
+            call('/products', { method: 'POST', headers: { 'content-type': type, accept: 'application/json' }, body })
+        const expected = { constructor: 'Ada', prototype: 'v1', meta: { constructor: 'x', prototype: 'y' }, parts: { constructor: 'z' } }
+        const fromJson = await send('application/json', JSON.stringify(expected))
+        assert.deepEqual(await fromJson.json(), expected)
+        const fromForm = await send(
+            'application/x-www-form-urlencoded',
+            'constructor=Ada&prototype=v1&meta[constructor]=x&meta[prototype]=y&parts[constructor]=z',
+        )
+        assert.deepEqual(await fromForm.json(), expected)
+        // a field that was not sent is absent, not the constructor every object inherits
+        assert.deepEqual(await (await send('application/json', '{}')).json(), {
+            constructor: null,
+            prototype: null,
+            meta: null,
+            parts: null,
+        })
+        assert.equal((await send('application/json', '{"meta":{"__proto__":{"x":"1"}}}')).status, 400)
+        assert.equal((await send('application/x-www-form-urlencoded', 'meta[__proto__][x]=1')).status, 400)
+        assert.equal(({} as Record<string, unknown>).x, undefined)
+        assert.equal(Object.prototype.constructor, Object)
+    })
+
     test("failures: 422 JSON in Laravel's shape for API clients, back to the form for browsers", async () => {
         const call = server((route) => route.post('/posts', store))
         const asJson = await call('/posts', {

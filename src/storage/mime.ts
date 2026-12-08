@@ -2,6 +2,8 @@
 // does not say, and what `mimeType()` answers for disks that keep none.
 
 const types: Readonly<Record<string, string>> = Object.freeze({
+    '3g2': 'video/3gpp2',
+    '3gp': 'video/3gpp',
     aac: 'audio/aac',
     avif: 'image/avif',
     bmp: 'image/bmp',
@@ -15,6 +17,7 @@ const types: Readonly<Record<string, string>> = Object.freeze({
     gif: 'image/gif',
     gz: 'application/gzip',
     heic: 'image/heic',
+    heif: 'image/heif',
     htm: 'text/html',
     html: 'text/html',
     ico: 'image/x-icon',
