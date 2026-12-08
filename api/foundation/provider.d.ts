@@ -2,6 +2,7 @@ import type { BroadcastDriverFactory } from '../broadcast/index.ts';
 import type { CacheStoreFactory } from '../cache/index.ts';
 import type { Config, ConfigSection } from '../config/index.ts';
 import type { Container } from '../container/index.ts';
+import type { DriverFactory as DatabaseDriverFactory } from '../db/index.ts';
 import type { Env } from '../env/index.ts';
 import type { FeatureStoreFactory } from '../feature/index.ts';
 import type { MiddlewareConfig } from '../http/index.ts';
@@ -41,7 +42,11 @@ export interface Registrar {
     routing(): Routing;
     middleware(): MiddlewareConfig;
     exceptions(): Exceptions;
-    /** Adds definitions a package or an unusual location holds: commands, jobs, ticks (and, as they arrive, events, listeners…). */
+    /**
+     * Adds definitions a package or an unusual location holds: commands, jobs, events, listeners, workflows, features,
+     * seeders, factories, ticks and schedules (`defineSchedule`). Two of a kind with one name stop startup, naming both
+     * providers; a command replaces an earlier one of its name instead.
+     */
     add(...definitions: unknown[]): void;
     /** Log channels by name. */
     log(): Drivers<LogChannelFactory>;
@@ -63,6 +68,8 @@ export interface Registrar {
     queue(): Drivers<QueueDriverFactory>;
     /** Storage drivers by name: `app.storage().extend('dropbox', (context) => new DropboxDisk(context.config))`. */
     storage(): Drivers<DiskDriverFactory>;
+    /** Database drivers by name, for a connection's `driver`: `app.db().extend('libsql', () => libsqlDriver())`. */
+    db(): Drivers<DatabaseDriverFactory>;
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): {
         defaults(data: HeadData): void;

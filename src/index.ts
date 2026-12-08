@@ -7,6 +7,7 @@ export {
     ApplicationBuilder,
     application,
     CommandResult,
+    defineInstallCommand,
     defineProvider,
     Exceptions,
     type Host,

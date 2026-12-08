@@ -1,6 +1,6 @@
 // The application: `Application.configure({ basePath })….create()` records the setup; `boot()` turns it into a running
 // application in a fixed order; `run()` boots and serves HTTP or runs a command.
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import cluster from 'node:cluster'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -13,7 +13,7 @@ import { type Config, ConfigRepository, type ConfigSection, frameworkConfig, isC
 import { type AnyCommand, ConsoleKernel, isCommand, type RunOptions } from '../console/index.ts'
 import { Container } from '../container/index.ts'
 import { Encrypter } from '../crypt/index.ts'
-import { DatabaseManager } from '../db/index.ts'
+import { DatabaseManager, type DriverFactory as DatabaseDriverFactory } from '../db/index.ts'
 import { type AnyListener, EventBroadcaster, EventDispatcher, EventManager, isEvent, isListener } from '../events/index.ts'
 import { createEnv, type Env, type EnvValues, processEnvironment, resolveEnvironment } from '../env/index.ts'
 import { MimarError, StartupError, type StartupProblem } from '../errors/index.ts'
@@ -72,7 +72,7 @@ import {
 import { RedisManager } from '../redis/index.ts'
 import { isSchedule, type ScheduleDefinition, Scheduler } from '../schedule/index.ts'
 import { DatabaseSessionStore, SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
-import { Routing, RouteTable } from '../routing/index.ts'
+import { Routing, RouteTable, VendorAssets } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
 import { camel } from '../str/index.ts'
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
@@ -227,7 +227,7 @@ export class Application implements ScopeApplication, Services {
     #booting: Promise<this> | null = null
     #booted = false
     #config: ConfigRepository | null = null
-    #routing = new Routing()
+    #routing = new Routing({ provider: () => this.#registeringProvider })
     #middleware = new MiddlewareConfig()
     #exceptions = new Exceptions()
     #console: ConsoleKernel | null = null
@@ -256,6 +256,7 @@ export class Application implements ScopeApplication, Services {
     readonly #broadcastDrivers = new Map<string, BroadcastDriverFactory>()
     readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
+    readonly #databaseDrivers = new Map<string, DatabaseDriverFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
     readonly #spanProcessors: SpanProcessor[] = []
@@ -766,7 +767,13 @@ export class Application implements ScopeApplication, Services {
         container.singleton(UploadedFileStore, (app) => new DiskUploadedFileStore(() => app.resolve(StorageManager)), { internal: true })
         container.singleton(
             DatabaseManager,
-            () => new DatabaseManager({ config: config.database, basePath: this.basePath, debug: config.app.debug }),
+            () =>
+                new DatabaseManager({
+                    config: config.database,
+                    basePath: this.basePath,
+                    debug: config.app.debug,
+                    drivers: this.#databaseDrivers,
+                }),
             { internal: true },
         )
         container.singleton(
@@ -928,7 +935,7 @@ export class Application implements ScopeApplication, Services {
 
         // 3. Providers register
         const names = new Map<string, number>()
-        const definitions: unknown[] = []
+        const definitions: { value: unknown; source: string }[] = []
         const registrar = this.#registrar(definitions)
         container.registering = true
         for (const provider of this.#setup.providers) {
@@ -962,7 +969,7 @@ export class Application implements ScopeApplication, Services {
         }
 
         // 4. Discovery
-        const discovered: { value: unknown; source: string }[] = definitions.map((value) => ({ value, source: 'app.add()' }))
+        const discovered: { value: unknown; source: string }[] = [...definitions]
         for (const key of [
             'commands',
             'jobs',
@@ -1019,7 +1026,11 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DUPLICATE_MAIL', `Two mailables are named "${mail.name}":\n  ${earlier.source}\n  ${source}`)
             }
         }
-        for (const value of definitions) if (isMail(value)) addMail(value, 'app.add()', null, null)
+        for (const { value, source } of definitions) {
+            if (!isMail(value)) continue
+            addMail(value, source, null, null)
+            if (value.name !== null) this.#discovered.push({ kind: 'mail', name: value.name, source })
+        }
         if (this.#setup.discovery.mail !== false) {
             const folder = this.#setup.discovery.mail
             try {
@@ -1054,7 +1065,11 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DUPLICATE_NOTIFICATION', `Two notifications are named "${notification.name}":\n  ${earlier.source}\n  ${source}`)
             }
         }
-        for (const value of definitions) if (isNotification(value)) addNotification(value, 'app.add()', null, null)
+        for (const { value, source } of definitions) {
+            if (!isNotification(value)) continue
+            addNotification(value, source, null, null)
+            if (value.name !== null) this.#discovered.push({ kind: 'notification', name: value.name, source })
+        }
         if (this.#setup.discovery.notifications !== false) {
             const folder = this.#setup.discovery.notifications
             try {
@@ -1080,7 +1095,11 @@ export class Application implements ScopeApplication, Services {
                 problem('E_DUPLICATE_FEATURE', `Two features are named "${feature.name}":\n  ${earlier.source}\n  ${source}`)
             }
         }
-        for (const value of definitions) if (isFeature(value)) addFeature(value, 'app.add()')
+        for (const { value, source } of definitions) {
+            if (!isFeature(value)) continue
+            addFeature(value, source)
+            this.#discovered.push({ kind: 'feature', name: value.name, source })
+        }
         if (this.#setup.discovery.features !== false) {
             const folder = this.#setup.discovery.features
             try {
@@ -1102,7 +1121,7 @@ export class Application implements ScopeApplication, Services {
             models.push({ model, source })
             this.#discovered.push({ kind: 'model', name: displayName(model), source })
         }
-        for (const value of definitions) if (isModel(value)) addModel(value, 'app.add()')
+        for (const { value, source } of definitions) if (isModel(value)) addModel(value, source)
         if (this.#setup.discovery.models !== false) {
             const folder = this.#setup.discovery.models
             try {
@@ -1274,6 +1293,45 @@ export class Application implements ScopeApplication, Services {
         run(this.#setup.routing, this.#routing, 'withRouting')
         run(this.#setup.middleware, this.#middleware, 'withMiddleware')
         run(this.#setup.exceptions, this.#exceptions, 'withExceptions')
+
+        // Package assets: each provider's built files, under /vendor/<its name>/.
+        const assetFolders = new Map<string, string[]>()
+        for (const { provider, directory } of this.#routing.assetFolders) {
+            if (provider === null) {
+                problem(
+                    'E_INVALID_ASSETS',
+                    `routing.assets() was called outside a provider's register(). It serves a package's built files under /vendor/<provider name>/; the application's own files go in public/.`,
+                )
+                continue
+            }
+            if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(provider)) {
+                problem(
+                    'E_INVALID_ASSETS',
+                    `The "${provider}" provider serves assets, so its name is part of their links (/vendor/<name>/…). Name it with letters, digits, ".", "-" and "_".`,
+                )
+                continue
+            }
+            const folder = isAbsolute(directory) ? directory : this.path(directory)
+            if (!existsSync(folder) || !statSync(folder).isDirectory()) {
+                problem(
+                    'E_ASSETS_NOT_FOUND',
+                    `The "${provider}" provider serves assets from ${folder}, which is not a folder. Build the package's assets, or check the folder given to app.routing().assets().`,
+                )
+                continue
+            }
+            assetFolders.set(provider, [...(assetFolders.get(provider) ?? []), folder])
+        }
+        const publicFolder = this.path('public')
+        container.instance(
+            VendorAssets,
+            new VendorAssets({
+                folders: assetFolders,
+                publicDirectory: existsSync(publicFolder) ? publicFolder : null,
+                assetUrl: config.app.assetUrl,
+                watch: config.app.debug,
+            }),
+            { internal: true },
+        )
 
         // Channel authorization: the channels files register their patterns, and POST /broadcasting/auth answers
         // subscriptions in the web group.
@@ -1508,7 +1566,7 @@ export class Application implements ScopeApplication, Services {
         this.#startTracing()
     }
 
-    #registrar(definitions: unknown[]): Registrar {
+    #registrar(definitions: { value: unknown; source: string }[]): Registrar {
         const container = this.#container
         return {
             singleton: (key, factory) => container.singleton(key, factory),
@@ -1518,7 +1576,12 @@ export class Application implements ScopeApplication, Services {
             routing: () => this.#routing,
             middleware: () => this.#middleware,
             exceptions: () => this.#exceptions,
-            add: (...items) => void definitions.push(...items),
+            add: (...items) => {
+                // Named after the provider, so that two packages adding the same name are told apart in the message.
+                const provider = this.#registeringProvider
+                const source = provider === null ? 'app.add()' : `app.add() in the "${provider}" provider`
+                for (const value of items) definitions.push({ value, source })
+            },
             log: () => ({ extend: (name, factory) => void this.#logChannels.set(name, factory) }),
             session: () => ({ extend: (name, factory) => void this.#sessionDrivers.set(name, factory) }),
             mail: () => ({ extend: (name, factory) => void this.#mailTransports.set(name, factory) }),
@@ -1529,6 +1592,7 @@ export class Application implements ScopeApplication, Services {
             cache: () => ({ extend: (name, factory) => void this.#cacheStores.set(name, factory) }),
             storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
             queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),
+            db: () => ({ extend: (name, factory) => void this.#databaseDrivers.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
                 add: (directory) => {
@@ -1747,7 +1811,8 @@ export class Application implements ScopeApplication, Services {
             appUrl: config.app.url,
             health: this.#routing.healthRoute,
             publicDirectory: existsSync(publicDirectory) ? publicDirectory : null,
-            files: (request, path) => this.resolve(StorageManager).serve(request, path),
+            files: async (request, path) =>
+                this.resolve(VendorAssets).serve(request, path) ?? (await this.resolve(StorageManager).serve(request, path)),
             log: this.resolve(LogManager),
         })
         return this.#http

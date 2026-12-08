@@ -238,7 +238,7 @@ describe('discovery and commands', () => {
         ;(await app.command('package:hello')).assertOutputContains('hi from the package')
         assert.deepEqual(
             app.discovered.find((item) => item.kind === 'tick' && item.name === 'package-flush'),
-            { kind: 'tick', name: 'package-flush', source: 'app.add()' },
+            { kind: 'tick', name: 'package-flush', source: 'app.add() in the "package" provider' },
         )
     })
 
