@@ -46,6 +46,33 @@ describe('migration files', () => {
         )
     })
 
+    test("a package's compiled migrations are .js files, named as the .ts ones were; declarations and source maps are skipped", async () => {
+        const root = folder({
+            '2026_02_01_000000_create_invoices_table.js': migration,
+            '2026_02_01_000000_create_invoices_table.d.ts': 'export {}\n',
+            '2026_02_01_000000_create_invoices_table.js.map': '{}',
+            '2026_02_01_000000_create_invoices_table.d.ts.map': '{}',
+            '2026_03_01_000000_create_refunds_table.ts': migration,
+        })
+        const { sources, problems } = readMigrationDirectory(root, { basePath: root, own: false })
+        assert.deepEqual(problems, [])
+        assert.deepEqual(
+            sources.map((source) => [source.name, source.where]),
+            [
+                ['2026_02_01_000000_create_invoices_table', '2026_02_01_000000_create_invoices_table.js'],
+                ['2026_03_01_000000_create_refunds_table', '2026_03_01_000000_create_refunds_table.ts'],
+            ],
+        )
+        assert.equal((await sources[0]!.load()).transaction, true)
+        const both = folder({
+            '2026_02_01_000000_create_invoices_table.js': migration,
+            '2026_02_01_000000_create_invoices_table.ts': migration,
+        })
+        const twice = collectMigrations([{ directory: both, own: false }], both)
+        assert.equal(twice.sources.length, 1)
+        assert.match(twice.problems[0]!, /^Two migrations are named "2026_02_01_000000_create_invoices_table":/)
+    })
+
     test('anything else in the folder is a problem that says how migrations are named', () => {
         const root = folder({
             'create_posts_table.ts': migration,
@@ -61,7 +88,7 @@ describe('migration files', () => {
         assert.equal(problems.length, 6)
         assert.ok(
             problems.includes(
-                `${folderName}/create_posts_table.ts is not named like a migration. Migration files are named YYYY_MM_DD_HHMMSS_snake_name.ts (2026_12_10_093000_create_posts_table.ts); create one with: npx mimar make:migration create_posts_table`,
+                `${folderName}/create_posts_table.ts is not named like a migration. Migration files are named YYYY_MM_DD_HHMMSS_snake_name.ts (2026_12_10_093000_create_posts_table.ts), or .js in a published package; create one with: npx mimar make:migration create_posts_table`,
             ),
         )
         assert.ok(
