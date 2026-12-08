@@ -292,6 +292,52 @@ describe('safety limits', () => {
         })
     })
 
+    test('a JSON or form body declared in a charset other than UTF-8 is refused with 415', async () => {
+        const { call } = kernel((route) =>
+            route.post('/data', async (request) => json({ data: (await HttpRequest.parsedBody(request)).data })),
+        )
+        const send = (type: string, body: string) =>
+            call('/data', { method: 'POST', headers: { 'content-type': type, accept: 'application/json' }, body })
+        for (const [type, body] of [
+            ['application/json; charset=utf-16', '{"a":1}'],
+            ['application/json;charset="ISO-8859-1"', '{"a":1}'],
+            ['application/x-www-form-urlencoded; charset=windows-1252', 'a=%E9'],
+        ]) {
+            const response = await send(type!, body!)
+            assert.equal(response.status, 415, type)
+            assert.match(
+                ((await response.json()) as { message: string }).message,
+                /^The request body is declared in the charset "[\w-]+": send JSON and forms in UTF-8\.$/,
+            )
+        }
+        assert.deepEqual(await (await send('application/json; charset=utf-16', '{"a":1}')).json(), {
+            message: 'The request body is declared in the charset "utf-16": send JSON and forms in UTF-8.',
+        })
+        for (const type of [
+            'application/json; charset=UTF-8',
+            'application/json; charset="utf-8"',
+            'application/json; charset=us-ascii',
+            'application/json',
+        ]) {
+            assert.deepEqual(await (await send(type, '{"a":1}')).json(), { data: { a: 1 } }, type)
+        }
+        // the accessors that parse, outside the kernel's checks
+        const request = new HttpRequest({
+            method: 'POST',
+            url: new URL('http://app.test/'),
+            headers: new Headers({ 'content-type': 'application/json; charset=utf-16' }),
+            ip: '127.0.0.1',
+            id: 'x',
+            signal: new AbortController().signal,
+            body: (async function* () {
+                yield new TextEncoder().encode('{}')
+            })(),
+            raw: null,
+        })
+        await assert.rejects(request.json(), { status: 415 })
+        await assert.rejects(HttpRequest.parsedBody(request), { status: 415 })
+    })
+
     test('form field names never reach a prototype, and lists stay within the field limit', () => {
         const limits = { maxFields: 1000, maxDepth: 32 }
         for (const body of ['a[__proto__][x]=1', '__proto__[x]=1', 'a[constructor][prototype][x]=1', 'a[prototype]=1', 'constructor=1']) {

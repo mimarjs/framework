@@ -21,6 +21,7 @@ import type { DurationInput, SizeInput } from '../support/index.ts'
 import {
     type BodyLimitBeforeRouting,
     type BodySource,
+    checkCharset,
     HttpRequest,
     isJsonType,
     mediaTypeOf,
@@ -562,6 +563,7 @@ export class HttpKernel {
             // Bodies are read and checked before application code runs, so an oversized or malformed body never reaches it.
             // A body still arriving when the route's time runs out stops being read: the request's signal aborts.
             const type = mediaTypeOf(request.header('content-type'))
+            if (isJsonType(type) || type === 'application/x-www-form-urlencoded') checkCharset(request.header('content-type'))
             if (isJsonType(type)) parseJsonBody(await request.text(), route.limits.jsonDepth ?? defaultLimits.jsonDepth)
             else if (type === 'application/x-www-form-urlencoded') await request.bytes()
         }

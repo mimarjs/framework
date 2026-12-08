@@ -42,6 +42,19 @@ export function mediaTypeOf(header: string | null): string {
     return (header ?? '').split(';', 1)[0]!.trim().toLowerCase()
 }
 
+/** The charsets a JSON or form body may be declared in. It is read as UTF-8, and US-ASCII is a part of UTF-8. */
+const readableCharsets: readonly string[] = ['utf-8', 'utf8', 'us-ascii']
+
+/**
+ * Refuses, with 415, a JSON or form body whose Content-Type declares a charset other than UTF-8: it is read as UTF-8,
+ * so any character outside ASCII would come out as another.
+ */
+export function checkCharset(header: string | null): void {
+    const charset = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(header ?? '')?.[1]?.toLowerCase()
+    if (charset !== undefined && !readableCharsets.includes(charset))
+        throw new HttpError(415, `The request body is declared in the charset "${charset.slice(0, 40)}": send JSON and forms in UTF-8.`)
+}
+
 /** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
 export function isJsonType(type: string): boolean {
     return type.endsWith('/json') || type.endsWith('+json')
@@ -330,6 +343,7 @@ export class HttpRequest<Params = {}> {
         // The media type decides, never a word anywhere in the header: `text/plain; a=/json` is not JSON, and a page on
         // another site can send text/plain without asking first.
         const type = mediaTypeOf(this.headers.get('content-type'))
+        if (isJsonType(type) || type === 'application/x-www-form-urlencoded') checkCharset(this.headers.get('content-type'))
         if (isJsonType(type)) {
             const text = await this.text()
             return { data: text.trim() === '' ? {} : parseJsonBody(text, this.#limits.jsonDepth), source: 'json' }
@@ -366,6 +380,7 @@ export class HttpRequest<Params = {}> {
 
     /** The raw parsed JSON body, unvalidated: for webhooks. Objects have no prototype; prototype keys are refused. */
     async json<T = unknown>(): Promise<T> {
+        checkCharset(this.headers.get('content-type'))
         return parseJsonBody(await this.text(), this.#limits.jsonDepth) as T
     }
 

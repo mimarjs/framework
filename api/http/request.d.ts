@@ -23,6 +23,11 @@ export interface BodyLimitBeforeRouting {
 export declare function sizeBytes(size: SizeInput): number;
 /** The media type of a Content-Type header, lower-cased and without its parameters: `application/json`. */
 export declare function mediaTypeOf(header: string | null): string;
+/**
+ * Refuses, with 415, a JSON or form body whose Content-Type declares a charset other than UTF-8: it is read as UTF-8,
+ * so any character outside ASCII would come out as another.
+ */
+export declare function checkCharset(header: string | null): void;
 /** Whether a media type is JSON: `application/json`, or a type with the `+json` suffix. */
 export declare function isJsonType(type: string): boolean;
 /** Parses JSON, refusing prototype keys and nesting deeper than `depth`. */
