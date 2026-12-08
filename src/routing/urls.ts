@@ -114,9 +114,20 @@ export function temporarySignedRoute<H extends Handler<any>>(handler: H, lifetim
 
 /** Absolute URLs. */
 export const url = Object.freeze({
-    /** `url.to('/pricing')`: from the current request's scheme and host, or APP_URL outside a request. */
+    /**
+     * `url.to('/pricing')`: from the current request's scheme and host, or APP_URL outside a request. A URL on another
+     * site (`//evil.com`, another host or scheme) is refused, so a path taken from input cannot turn into a link elsewhere.
+     */
     to(path: string): string {
-        return new URL(path, base('url.to()')).toString()
+        const site = new URL(base('url.to()'))
+        const target = new URL(path, site)
+        if (target.origin !== site.origin) {
+            throw new MimarError(
+                'E_EXTERNAL_URL',
+                `url.to() makes URLs on this site, and ${JSON.stringify(path.slice(0, 100))} is on another (${target.origin}). Give it a path such as '/pricing'; write a URL to another site out in full.`,
+            )
+        }
+        return target.toString()
     },
     /** The absolute URL of `handler`'s route. */
     route<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): string {
