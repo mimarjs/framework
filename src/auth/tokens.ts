@@ -56,7 +56,10 @@ export class ResetTokens {
         // The age is checked as well as the cache's expiry: a store such as Redis expires entries by its own clock.
         if (entry === null || typeof entry.hash !== 'string' || this.#clock.now().epochMilliseconds - entry.createdAt >= lifetime)
             return false
-        return timingSafeEqual(Buffer.from(entry.hash), Buffer.from(digest(token)))
+        const stored = Buffer.from(entry.hash)
+        const given = Buffer.from(digest(token))
+        // A hash of another length (a cache entry written by something else) does not match.
+        return stored.length === given.length && timingSafeEqual(stored, given)
     }
 
     /** Forgets the token for `email`; true for the one caller that removed it, so a token is used once. */
