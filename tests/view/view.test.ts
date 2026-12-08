@@ -398,6 +398,25 @@ describe('html: SVG and MathML', () => {
         assert.equal(html`<svg><text>${'a'}</text></g></svg>`.toString(), '<svg><text>a</text></g></svg>')
     })
 
+    test('inside <select>, values after <svg> or <math> are refused: browsers differ on whether it starts their content', () => {
+        assert.throws(() => html`<select><svg><textarea><a title="</textarea><img src=x onerror='${'alert(1)'}'>"></a>`, {
+            ...refused,
+            message:
+                'A value cannot follow <svg> inside <select>: browsers differ on whether it starts SVG content there, and read the rest of the template in different ways. Put the <svg> outside the <select>.',
+        })
+        assert.throws(() => html`<SELECT name="a"><option>x<math><mi>${'y'}</mi></math>`, refused)
+        assert.throws(() => html`<select>${html.raw('<svg>')}<a href="${js}">x</a>`, {
+            ...refused,
+            message:
+                'Markup with <svg> cannot go inside <select>: browsers differ on whether it starts SVG content there. Put the <svg> outside the <select>.',
+        })
+        // after the <select> ends, <svg> is read as usual
+        assert.equal(
+            html`<select><option>${'a'}</option></select><svg><title>${'b'}</title></svg>`.toString(),
+            '<select><option>a</option></select><svg><title>b</title></svg>',
+        )
+    })
+
     test('markup from another template is read where it lands', () => {
         assert.equal(
             html`<svg>${html`<title>${'Logo'}</title>`}<a href="${js}">x</a></svg>`.toString(),

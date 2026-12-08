@@ -296,6 +296,8 @@ export class Reader {
     #cdata: 'sure' | 'unsure' | 'inserted' = 'sure'
     /** Inside an HTML <noscript>, read as markup (as a browser with scripting off reads it). */
     #noscript = false
+    /** A <select> may be open: browsers differ on whether <svg> and <math> start SVG and MathML content in it. */
+    #select = false
 
     // SVG and MathML
     readonly #stack: Entry[] = []
@@ -746,6 +748,7 @@ export class Reader {
         if (this.#closing) {
             this.#end(this.#tag)
             if (this.#tag === 'noscript') this.#noscript = false
+            if (this.#tag === 'select') this.#select = false
             return 'text'
         }
         return this.#start(this.#tag, selfClosing)
@@ -854,9 +857,11 @@ export class Reader {
     /** A start tag read by HTML's rules. */
     #htmlStart(name: string, selfClosing: boolean): Mode {
         if (name === 'svg' || name === 'math') {
+            if (this.#select) this.#foreignInSelect(name)
             if (!selfClosing) this.#stack.push({ name, namespace: name, point: null, inexact: false })
             return 'text'
         }
+        if (name === 'select') this.#select = true
         if (this.#stack.length > 0) this.#regionStart(name)
         if (name === 'noscript') {
             this.#noscript = true
@@ -872,6 +877,21 @@ export class Reader {
             this.#from = this.#index + 1
         }
         return 'raw'
+    }
+
+    /**
+     * <svg> or <math> inside a <select>: a browser that reads the <select>'s content by the rules for it drops the tag,
+     * and one that reads it as other content starts SVG or MathML content.
+     */
+    #foreignInSelect(name: string): void {
+        const content = name === 'svg' ? 'SVG' : 'MathML'
+        if (this.#inserting) {
+            this.#refusal = `Markup with <${name}> cannot go inside <select>: browsers differ on whether it starts ${content} content there. Put the <${name}> outside the <select>.`
+        } else {
+            this.#unsure(
+                `A value cannot follow <${name}> inside <select>: browsers differ on whether it starts ${content} content there, and read the rest of the template in different ways. Put the <${name}> outside the <select>.`,
+            )
+        }
     }
 
     /** An HTML start tag inside an integration point: the HTML elements it opens and closes there. */
