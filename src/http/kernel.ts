@@ -273,19 +273,20 @@ export class HttpKernel {
                         ),
                     )
                 }
+                const secure = current.isSecure()
                 try {
-                    answered = prepare(answered)
+                    answered = prepare(answered, secure)
                 } catch (error) {
-                    answered = await this.#error(error, current)
+                    answered = await this.#unprepared(error, current, secure)
                 }
                 response = answered
-                await send(answered, current.method === 'HEAD', signal, current.isSecure())
+                await send(answered, current.method === 'HEAD', signal, secure)
             })
         } catch (error) {
             // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
             if (request === null) {
                 response = await renderError(error, null, { debug: false, json: false })
-                await send(prepare(response), false, new AbortController().signal, false)
+                await send(prepare(response, false), false, new AbortController().signal, false)
                 return
             }
             throw error
@@ -499,6 +500,18 @@ export class HttpKernel {
         throw new TypeError(
             `The handler for ${route.methods.join('|')} ${route.path} returned ${response === undefined ? 'nothing' : typeof response}, not a response. Return json(…), html(…), redirect(…) or another response helper.`,
         )
+    }
+
+    /** The prepared error response for a response that could not be prepared (a cookie a browser would refuse). */
+    async #unprepared(error: unknown, request: HttpRequest, secure: boolean): Promise<HttpResponse> {
+        try {
+            return prepare(await this.#error(error, request), secure)
+        } catch (failure) {
+            // The error's own response cannot be sent either (a renderer that sets such a cookie): the built-in one is.
+            this.#options.errors.report(failure, { during: 'preparing the error response' })
+            const json = request.route?.group === 'api'
+            return prepare(await renderError(failure, request, { debug: this.#options.errors.debug, json }), secure)
+        }
     }
 
     async #error(error: unknown, request: HttpRequest): Promise<HttpResponse> {

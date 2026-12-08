@@ -46,6 +46,8 @@ export function serializeCookie(cookie: ResponseCookie, secure: boolean): string
     if (!attributeValue.test(path)) {
         throw invalid(`The path of the cookie "${name}" may contain only printable ASCII characters other than ";".`)
     }
+    // A browser ignores any other path and uses the request's directory instead.
+    if (!path.startsWith('/')) throw invalid(`The path of the cookie "${name}" must start with "/", such as "/" or "/admin".`)
     if (options.domain && !attributeValue.test(options.domain)) {
         throw invalid(
             `The domain of the cookie "${name}" may contain only printable ASCII characters other than ";". Write an internationalized domain in punycode (xn--…).`,

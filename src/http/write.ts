@@ -39,10 +39,12 @@ export function contentTypeOf(path: string): string {
 }
 
 /**
- * Serializes JSON bodies and checks files before anything is written, so a serialization error (a Password in the
- * data) or a missing file still becomes a proper error response.
+ * Checks cookies, serializes JSON bodies and checks files before anything is written, so a cookie a browser would
+ * refuse, a serialization error (a Password in the data) or a missing file still becomes a proper error response.
+ * `secure` is whether the request came over https: the default for each cookie's Secure flag.
  */
-export function prepare(response: HttpResponse): HttpResponse {
+export function prepare(response: HttpResponse, secure: boolean): HttpResponse {
+    for (const cookie of response.cookies) serializeCookie(cookie, secure)
     if (response.body.kind === 'json') {
         const text = JSON.stringify(toWire(response.body.value)) ?? 'null'
         return new HttpResponse(response.statusCode, { kind: 'text', text }, response.headers, {

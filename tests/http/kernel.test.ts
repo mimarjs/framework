@@ -462,6 +462,63 @@ describe('errors', () => {
     })
 })
 
+describe('cookies a browser would refuse', () => {
+    test('are a rendered error page, not a failure while the response is written', async () => {
+        const { call, reported } = kernel((route) => route.get('/bad', () => text('ok').cookie('a', 'v', { path: '/; Domain=evil.com' })))
+        const response = await call('/bad', { headers: { accept: 'text/html' } })
+        assert.equal(response.status, 500)
+        assert.equal(response.headers.get('set-cookie'), null)
+        assert.match(await response.text(), /<title>500 Internal Server Error<\/title>/)
+        assert.equal((reported[0] as MimarError).code, 'E_INVALID_COOKIE')
+    })
+
+    test('are judged by the scheme of the request: a __Host- cookie needs https', async () => {
+        const { kernel: instance, call, reported } = kernel((route) => route.get('/host', () => text('ok').cookie('__Host-a', 'v')))
+        const secure = await instance.fetch(new Request('https://app.test/host'))
+        assert.equal(secure.status, 200)
+        assert.equal(secure.headers.get('set-cookie'), '__Host-a=v; Path=/; Secure; HttpOnly; SameSite=Lax')
+        assert.equal((await call('/host')).status, 500)
+        assert.match(
+            (reported[0] as Error).message,
+            /^The cookie "__Host-a" has the __Host- prefix, which browsers accept only on secure cookies/,
+        )
+    })
+
+    test('set by an error renderer, fall back to the built-in error response', async () => {
+        const reported: unknown[] = []
+        const { call } = kernel((route) => route.get('/bad', () => text('ok').cookie('a', 'v', { maxAge: 1.5 })), {
+            errors: {
+                render: async () => text('custom', 500).cookie('b', 'v', { maxAge: Number.NaN }),
+                report: (error) => void reported.push(error),
+                debug: false,
+            },
+        })
+        const response = await call('/bad', { headers: { accept: 'application/json' } })
+        assert.equal(response.status, 500)
+        assert.deepEqual(await response.json(), { message: 'Server Error' })
+        assert.deepEqual(
+            reported.map((error) => (error as Error).message),
+            [
+                'The maxAge of the cookie "a" must be a whole number of seconds.',
+                'The maxAge of the cookie "b" must be a whole number of seconds.',
+            ],
+        )
+    })
+
+    test('are a rendered error over a Node server too', async () => {
+        const { kernel: instance } = kernel((route) => route.get('/bad', () => text('ok').cookie('a', 'v', { maxAge: 1.5 })))
+        const server = new HttpServer(instance, { host: '127.0.0.1', port: 0, shutdownTimeoutMs: 1000 })
+        const address = await server.listen()
+        try {
+            const response = await fetch(`http://127.0.0.1:${address.port}/bad`, { headers: { accept: 'application/json' } })
+            assert.equal(response.status, 500)
+            assert.deepEqual(await response.json(), { message: 'Server Error' })
+        } finally {
+            await server.stop()
+        }
+    })
+})
+
 describe('the request in the kernel', () => {
     test('each request gets its own scope, id, and deferred work after the response', async () => {
         const team = contextKey<number>('team')

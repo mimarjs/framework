@@ -57,6 +57,11 @@ describe('invalid cookies', () => {
             refuses('a', { domain: value }, domain)
     })
 
+    test('a path that does not start with "/"', () => {
+        for (const path of ['', 'admin', ' /admin', '*'])
+            refuses('a', { path }, 'The path of the cookie "a" must start with "/", such as "/" or "/admin".')
+    })
+
     test('a maxAge that is not a whole number of seconds', () => {
         for (const maxAge of [Number.NaN, Number.POSITIVE_INFINITY, 1.5, 1e21, '60' as never]) {
             refuses('a', { maxAge }, 'The maxAge of the cookie "a" must be a whole number of seconds.')
