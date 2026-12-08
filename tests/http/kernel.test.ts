@@ -40,6 +40,10 @@ writeFileSync(join(publicDirectory, '.git', 'config'), 'hidden')
 writeFileSync(join(publicDirectory, 'css', '.hidden.css'), 'hidden')
 writeFileSync(join(publicDirectory, '.well-known', 'security.txt'), 'Contact: mailto:security@example.com')
 writeFileSync(join(publicDirectory, '.well-known', '.private'), 'hidden')
+// Names that only start like the exception.
+mkdirSync(join(publicDirectory, '.well-knownx'))
+writeFileSync(join(publicDirectory, '.well-knownx', 'a.txt'), 'hidden')
+writeFileSync(join(publicDirectory, '.well-known.bak'), 'hidden')
 
 function kernel(routes: (route: Router) => void, options: Partial<KernelOptions> & { group?: 'web' | 'api' | null } = {}) {
     const reported: unknown[] = []
@@ -228,6 +232,8 @@ describe('routing outcomes', () => {
                 '/css%2F.hidden.css',
                 '/.well-known/.private',
                 '/.well-known%2F.private',
+                '/.well-knownx/a.txt',
+                '/.well-known.bak',
             ]) {
                 const response = await call(`${prefix}${path}`)
                 assert.equal(response.status, 404, `${prefix}${path}`)
