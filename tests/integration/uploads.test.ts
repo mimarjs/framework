@@ -404,6 +404,43 @@ describe('type detection', () => {
         assert.equal((await validate({ avatar: v.file().image() }, { avatar: png })).avatar, png)
     })
 
+    test('ISO media files are told apart by their brands', () => {
+        /** An `ftyp` box with these brands, and the start of the next box. */
+        const ftyp = (major: string, ...compatible: string[]) => {
+            const size = 16 + 4 * compatible.length
+            const bytes = new Uint8Array(size + 8)
+            new DataView(bytes.buffer).setUint32(0, size)
+            bytes.set(new TextEncoder().encode(`ftyp${major}\0\0\0\0${compatible.join('')}`), 4)
+            return bytes
+        }
+        const cases: [Uint8Array, string, string][] = [
+            [ftyp('isom', 'isom', 'iso2', 'avc1', 'mp41'), 'video/mp4', 'mp4'],
+            [ftyp('mp42', 'mp42', 'isom'), 'video/mp4', 'mp4'],
+            [ftyp('iso5', 'iso6', 'mp41'), 'video/mp4', 'mp4'],
+            [ftyp('dash', 'iso6'), 'video/mp4', 'mp4'],
+            [ftyp('M4V ', 'M4V ', 'mp42', 'isom'), 'video/mp4', 'mp4'],
+            [ftyp('qt  ', 'qt  '), 'video/quicktime', 'mov'],
+            [ftyp('M4A ', 'M4A ', 'mp42', 'isom'), 'audio/mp4', 'm4a'],
+            [ftyp('3gp5', '3gp5', 'isom'), 'video/3gpp', '3gp'],
+            [ftyp('3g2a', '3g2a'), 'video/3gpp2', '3g2'],
+            [ftyp('heic', 'mif1', 'heic'), 'image/heic', 'heic'],
+            [ftyp('mif1', 'mif1', 'heic'), 'image/heic', 'heic'],
+            [ftyp('mif1', 'mif1', 'miaf'), 'image/heif', 'heif'],
+            [ftyp('avif', 'avif', 'mif1', 'miaf'), 'image/avif', 'avif'],
+            [ftyp('avis', 'avis', 'msf1'), 'image/avif', 'avif'],
+            [ftyp('mif1', 'mif1', 'avif', 'miaf'), 'image/avif', 'avif'],
+        ]
+        for (const [bytes, type, extension] of cases) {
+            assert.deepEqual(sniff(bytes), { type, extension }, new TextDecoder().decode(bytes.subarray(8, 12)))
+        }
+        // a brand nobody knows is not an MP4, and a box cut short is read without failing
+        assert.deepEqual(sniff(ftyp('abcd', 'abcd')), { type: 'application/octet-stream', extension: 'bin' })
+        assert.notEqual(sniff(ftyp('isom').subarray(0, 10)).type, 'video/mp4')
+        const huge = ftyp('mif1', 'heic')
+        new DataView(huge.buffer).setUint32(0, 0xffffffff)
+        assert.equal(sniff(huge).type, 'image/heic')
+    })
+
     test('an UploadedFile serializes without its path', () => {
         const file = new UploadedFile({
             name: 'a.png',
