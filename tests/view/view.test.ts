@@ -472,6 +472,16 @@ describe('html: SVG and MathML', () => {
         }
         assert.throws(() => html`${html.raw('<script>')}var a = "x ${'y'} z"</script>`, refused)
         assert.throws(() => html`${html.raw('<STYLE media="print">')}${'x'}</style>`, refused)
+        // markup that ends inside a tag or a comment: what follows is read from there
+        assert.throws(() => html`${html.raw('<nosc')}${html.raw('ript>')}<a title="</noscript><img src=x onerror='${'alert(1)'}'>">`, {
+            ...refused,
+            message:
+                'Markup inserted here cannot end inside a tag: html reads it to know how a browser reads the rest of the template. Close the tag in the same markup.',
+        })
+        assert.throws(() => html`<div>${html`<a title="${'x'}`}"></a></div>`, refused)
+        assert.throws(() => html`${html.raw('<!-- ')}<a title="--><img src=x onerror='${'alert(1)'}'>">`, refused)
+        // markup made by html from a template that ends outside any tag is not read again
+        assert.equal(html`<p>${html`<b title="${'"'}">x</b>`}${'y'}</p>`.toString(), '<p><b title="&quot;">x</b>y</p>')
     })
 })
 

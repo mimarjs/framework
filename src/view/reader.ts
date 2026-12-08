@@ -443,12 +443,18 @@ export class Reader {
 
     /**
      * Markup from a value, inserted as it is: read as static text where how a browser reads it decides how it reads the
-     * rest (inside <svg>, <math> and <noscript>, or markup that opens them or an element whose content is not markup).
+     * rest (inside <svg>, <math> and <noscript>, markup that opens them or an element whose content is not markup, and
+     * markup that may end inside a tag or a comment). `closed` says it is known to end outside any tag or comment.
      * Returns why it cannot go here, if so.
      */
-    insert(markup: string): string | null {
-        if (this.#stack.length === 0 && !this.#noscript && !opensReading.test(markup)) return null
+    insert(markup: string, closed: boolean): string | null {
+        if (closed && this.#stack.length === 0 && !this.#noscript && !opensReading.test(markup)) return null
         return this.read(markup, true)
+    }
+
+    /** Whether the text read so far ends outside any tag, comment or element whose content is not markup. */
+    closed(): boolean {
+        return this.#mode === 'text'
     }
 
     /** Where the next value lands. `next` is the static text after it. */

@@ -30,6 +30,26 @@ export function isHtml(value: unknown): value is Html {
     return value instanceof Html
 }
 
+/** Markup made by `html` from a template, which knows whether it ends outside any tag or comment, where it started. */
+class Rendered extends Html {
+    readonly #closed: boolean
+
+    constructor(text: string, closed: boolean) {
+        super(text)
+        this.#closed = closed
+    }
+
+    /**
+     * Whether a value's markup is known to end outside any tag or comment: text, and markup made by `html` from a
+     * template that does. Other markup, such as from `html.raw()`, is read where it lands.
+     */
+    static closed(value: unknown): boolean {
+        if (value instanceof Rendered) return value.#closed
+        if (isHtml(value)) return false
+        return !Array.isArray(value) || value.every((item) => Rendered.closed(item))
+    }
+}
+
 /** Thrown for a value interpolated where it cannot be made safe. */
 export class UnsafeInterpolationError extends MimarError {
     constructor(message: string) {
@@ -168,8 +188,8 @@ function holdsHtml(value: unknown): boolean {
     return isHtml(value) || (Array.isArray(value) && value.some(holdsHtml))
 }
 
-function render(strings: readonly string[], values: readonly unknown[]): string {
-    if (values.length === 0) return strings[0]!
+function render(strings: readonly string[], values: readonly unknown[]): Html {
+    if (values.length === 0) return new Html(strings[0]!)
     const reader = new Reader()
     let output = strings[0]!
     reader.read(output)
@@ -189,7 +209,7 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
                 const text = textValue(value)
                 output += text
                 if (holdsHtml(value)) {
-                    const refusal = reader.insert(text)
+                    const refusal = reader.insert(text, Rendered.closed(value))
                     if (refusal !== null) throw new UnsafeInterpolationError(refusal)
                 }
                 break
@@ -228,7 +248,7 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
             output = output.slice(0, start) + unsafeUrl + output.slice(end)
         }
     }
-    return output
+    return new Rendered(output, reader.closed())
 }
 
 /**
@@ -239,6 +259,6 @@ export const html: {
     (strings: TemplateStringsArray, ...values: unknown[]): Html
     /** Markup inserted without escaping. The one thing to look for in a security review. */
     raw(markup: string): Html
-} = Object.assign((strings: TemplateStringsArray, ...values: unknown[]): Html => new Html(render(strings, values)), {
+} = Object.assign((strings: TemplateStringsArray, ...values: unknown[]): Html => render(strings, values), {
     raw: (markup: string): Html => new Html(String(markup)),
 })
