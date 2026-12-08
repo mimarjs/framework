@@ -223,6 +223,10 @@ describe('rate limiting', () => {
             (await instance.withIp(ip).get('/api/limited')).assertOk()
         ;(await instance.withIp('64:ff9b::203.0.113.1').get('/api/limited')).assertTooManyRequests()
         ;(await instance.withIp('64:ff9b::203.0.113.2').get('/api/limited')).assertOk()
+        // Outside that /96 (the local-use 64:ff9b:1::/48 included) an address is an IPv6 client like any other.
+        for (const ip of ['64:ff9b:1::203.0.113.1', '64:ff9b:1::cb00:7102', '64:ff9b:1::1'])
+            (await instance.withIp(ip).get('/api/limited')).assertOk()
+        ;(await instance.withIp('64:ff9b:1::2').get('/api/limited')).assertTooManyRequests()
         // A key function that gives null counts by the address the same way.
         for (let index = 0; index < 2; index++) (await instance.withIp(`2001:db8:9:9::${index + 1}`).get('/api/by-key')).assertOk()
         ;(await instance.withIp('2001:db8:9:9::3').get('/api/by-key')).assertTooManyRequests()
