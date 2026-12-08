@@ -153,12 +153,24 @@ const references: Readonly<Record<string, string>> = Object.freeze({
     plus: '+',
     period: '.',
     fjlig: 'fj',
+    // a refresh drops the quotes around its URL
+    quot: '"',
+    apos: "'",
+    amp: '&',
 })
+
+/** References a browser reads without their `;`, in an attribute unless a letter, a digit or `=` follows. */
+const legacy: readonly string[] = Object.freeze(['quot', 'amp'])
 
 /** An attribute value as written in markup, with the character references a scheme check needs read. */
 export function decodeReferences(text: string): string {
-    return text.replace(/&#(\d+);?|&#x([\da-f]+);?|&([a-z][a-z\d]*);/gi, (whole, decimal?: string, hex?: string, name?: string) => {
-        if (name !== undefined) return Object.hasOwn(references, name) ? references[name]! : whole
+    const pattern = /&#(\d+);?|&#x([\da-f]+);?|&([a-z][a-z\d]*)(;?)/gi
+    return text.replace(pattern, (whole, decimal?: string, hex?: string, name?: string, semicolon?: string, at?: number) => {
+        if (name !== undefined) {
+            if (semicolon === ';') return Object.hasOwn(references, name) ? references[name]! : whole
+            const after = text[at! + whole.length]
+            return legacy.includes(name) && (after === undefined || !/[a-z\d=]/i.test(after)) ? references[name]! : whole
+        }
         const code = decimal === undefined ? Number.parseInt(hex!, 16) : Number.parseInt(decimal, 10)
         // Only ASCII matters to a scheme; anything else stands in as U+FFFD.
         return code > 0 && code < 0x80 ? String.fromCharCode(code) : '\uFFFD'

@@ -194,6 +194,15 @@ describe('html: escaping by context', () => {
             html`<meta http-equiv="refresh" content="${5}; url=${'/next?a=1&b=2'}">`.toString(),
             '<meta http-equiv="refresh" content="5; url=/next?a=1&amp;b=2">',
         )
+        // a refresh drops a quote before the URL, written &quot; or &quot
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0;url=${`"${js}`}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0;url=&quot ${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
         // other meta tags are not refreshes
         assert.equal(
             html`<meta name="description" content="${'3 steps: easy'}">`.toString(),
