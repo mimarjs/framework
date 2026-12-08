@@ -513,12 +513,20 @@ export class QueueManager extends JobDispatcher {
         return `mimar:queue:unique:${job.name}:${by}`
     }
 
-    /** Frees a unique job's lock: it is done, or failed for good. */
+    /**
+     * Frees a unique job's lock: it is done, or failed for good. The lock's key is worked out again from the job's
+     * definition and payload, as at dispatch, so a stored job frees only the lock its own job and payload take; one that
+     * names another key, or a job this application does not know, frees nothing. A key that no longer matches after a
+     * deploy changed `uniqueBy` is left to expire after `uniqueFor`.
+     */
     async releaseUnique(envelope: Envelope): Promise<void> {
         const unique = envelope.unique
-        if (unique === undefined) return
+        const job = this.#jobs.get(envelope.name)
+        if (unique === undefined || job === undefined) return
         try {
-            await this.cache.restoreLock(unique.key, unique.owner).release()
+            const key = this.#uniqueKey(job, envelope.payload)
+            if (unique.key !== key) return
+            await this.cache.restoreLock(key, unique.owner).release()
         } catch (error) {
             this.#options.app.report(error, { during: `releasing the unique lock of the job "${envelope.name}"` })
         }

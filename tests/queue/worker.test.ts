@@ -8,7 +8,10 @@ import { context, contextKey } from 'mimarjs'
 import { db } from 'mimarjs/db'
 import {
     type AnyJob,
+    decodeEnvelope,
     defineJob,
+    encodeEnvelope,
+    QueueManager,
     queue,
     queueJobChannel,
     rateLimited,
@@ -578,6 +581,29 @@ describe('dispatching to the database queue', () => {
                 })
                 assert.notEqual(await Sync.dispatch({ account: 1 }), null)
             })
+        })
+    })
+
+    test("a worker frees only the lock its job's own payload takes, whatever the stored job names", async () => {
+        const Sync = defineJob({
+            name: 'sync-account',
+            uniqueFor: '1 hour',
+            uniqueBy: (payload) => payload.account,
+            handle(_payload: { account: number }) {},
+        })
+        await withQueue([Sync], async (instance) => {
+            const manager = instance.app.resolve(QueueManager)
+            await instance.app.scope(() => Sync.dispatch({ account: 1 }).delay('1 hour'))
+            const stored = decodeEnvelope(String((await instance.app.scope(() => db.table('jobs').first()))!.payload))
+            assert.equal(stored.unique?.key, 'mimar:queue:unique:sync-account:1')
+            // A job written to the store by hand, naming the first job's lock for another account.
+            const forged = { ...stored, id: 'forged', payload: { account: 2 }, unique: stored.unique! }
+            await instance.app.scope(() => manager.driver('database').push('default', encodeEnvelope(forged), 0))
+            assert.equal((await work(instance)).processed, 1)
+            assert.equal(await instance.app.scope(() => Sync.dispatch({ account: 1 })), null, 'the first lock is still held')
+            instance.travel('1 hour')
+            assert.equal((await work(instance)).processed, 1)
+            assert.notEqual(await instance.app.scope(() => Sync.dispatch({ account: 1 })), null, 'freed when its own job ran')
         })
     })
 
