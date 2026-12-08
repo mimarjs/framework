@@ -451,6 +451,8 @@ describe('html: JavaScript in <script>', () => {
         assert.throws(() => html`<script>var a = \`\${b} ${'y'}\`</script>`, json)
         assert.throws(() => html`<script>// note ${'y'}\n</script>`, json)
         assert.throws(() => html`<script>/* ${'y'} */</script>`, json)
+        assert.throws(() => html`<script>#!/usr/bin/env node ${'y'}\n</script>`, json)
+        assert.throws(() => html`<script>a\n--> ${'y'}\n</script>`, json)
         assert.throws(() => html`<script>var a = /x ${'y'}/</script>`, json)
         assert.throws(() => html`<script>var a = b <!-- ${'y'}\n</script>`, json)
         assert.throws(() => html`<script type="module">var a = "x ${'y'}"</script>`, json)
@@ -488,6 +490,12 @@ describe('html: JavaScript in <script>', () => {
         }
         // after a property of that name it divides
         assert.equal(html`<script>a = b.return / ${1} / 2</script>`.toString(), '<script>a = b.return / 1 / 2</script>')
+        // and after a number, its decimal point included
+        assert.equal(html`<script>a = 1. / ${1} / 2.5</script>`.toString(), '<script>a = 1. / 1 / 2.5</script>')
+        // `#!` at the very start ends with its line
+        assert.equal(html`<script>#!/usr/bin/env node\nf(${1})</script>`.toString(), '<script>#!/usr/bin/env node\nf(1)</script>')
+        // `-->` starts a comment only at the start of a line
+        assert.equal(html`<script>while (i --> ${0}) f()</script>`.toString(), '<script>while (i --> 0) f()</script>')
         // a script that is neither JavaScript nor JSON is not read as JavaScript
         assert.equal(
             html`<script type="text/x-template"><p>It's ${'x'}</p></script>`.toString(),
