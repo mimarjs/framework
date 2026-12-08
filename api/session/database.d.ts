@@ -15,6 +15,11 @@ export interface DatabaseSessionStoreOptions {
 export declare class DatabaseSessionStore implements SessionStore {
     #private;
     constructor(options: DatabaseSessionStoreOptions);
+    /**
+     * Whether the table exists: false only when the database answered that it does not, null when the database could
+     * not be asked (it is down, or refused the query for another reason).
+     */
+    tableExists(): Promise<boolean | null>;
     read(id: string): Promise<SessionData | null>;
     write(id: string, data: SessionData): Promise<void>;
     destroy(id: string): Promise<void>;

@@ -25,11 +25,13 @@ import {
     HttpKernel,
     HttpServer,
     html,
+    isMiddleware,
     MiddlewareConfig,
     MaintenanceMode,
     maintenance,
     RateLimiter,
     CacheRateLimitStore,
+    type ResolvedRoute,
     securityHeaders,
     spoofMethod,
     statusText,
@@ -67,7 +69,7 @@ import {
 } from '../queue/index.ts'
 import { RedisManager } from '../redis/index.ts'
 import { isSchedule, type ScheduleDefinition, Scheduler } from '../schedule/index.ts'
-import { SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
+import { DatabaseSessionStore, SessionManager, type SessionStoreFactory, startSession } from '../session/index.ts'
 import { Routing, RouteTable } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
 import { camel } from '../str/index.ts'
@@ -147,6 +149,9 @@ interface Setup {
 /** Commands that must work on a fresh clone, before the environment is complete. */
 // `types` and `optimize` run in a build, which has no secrets: a container image's build stage has no APP_KEY.
 const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test', 'types', 'optimize', 'optimize:clear']
+
+/** How long the server waits, before it listens, for the database to say whether the sessions table exists. */
+const sessionTableCheckTimeout = 3000
 
 /** The framework's version, read from its own package.json. */
 export function frameworkVersion(): string {
@@ -1775,6 +1780,7 @@ export class Application implements ScopeApplication, Services {
     /** Serves HTTP until `signal` aborts (a SIGTERM or SIGINT in `run()`), then stops gracefully. */
     async serve(options: { host?: string; port?: number; signal?: AbortSignal; onListening?: (url: string) => void } = {}): Promise<void> {
         await this.boot()
+        await this.#checkSessionTable()
         this.#host = { kind: 'server' }
         const config = this.config
         const server = new HttpServer(this.http, {
@@ -1793,6 +1799,46 @@ export class Application implements ScopeApplication, Services {
         await server.stop()
         await this.#ticker.stop()
         this.#ticker = null
+    }
+
+    /** Whether a route runs startSession(): through the global or web middleware, or its own. */
+    #routesUseSessions(): boolean {
+        const global = this.#middleware.global.list()
+        const web = this.#middleware.web.list()
+        const runs = (route: ResolvedRoute) =>
+            [...global, ...(route.group === 'web' ? web : []), ...route.middleware].some(
+                (item) => isMiddleware(item, startSession) && !route.without.some((target) => isMiddleware(item, target)),
+            )
+        const fallback = this.routes.fallback()
+        return this.routes.all().some(runs) || (fallback !== null && runs(fallback))
+    }
+
+    /**
+     * Before the server listens: with SESSION_DRIVER=database and a route that uses the session, a sessions table the
+     * database says does not exist stops it, rather than every such request failing. A database that cannot be reached
+     * is left to the requests and the health route, as is one that does not answer within a few seconds.
+     */
+    async #checkSessionTable(): Promise<void> {
+        const { session } = this.config
+        if (session.driver !== 'database' || this.#sessionDrivers.has('database') || !this.#routesUseSessions()) return
+        const store = this.resolve(SessionManager).store()
+        if (!(store instanceof DatabaseSessionStore)) return
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const exists = await Promise.race([
+            this.scope(() => store.tableExists()),
+            new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), sessionTableCheckTimeout)
+            }),
+        ])
+        clearTimeout(timer)
+        if (exists !== false) return
+        const connection = session.connection ?? this.resolve(DatabaseManager).defaultName
+        throw new StartupError([
+            {
+                code: 'E_NO_SESSION_TABLE',
+                message: `SESSION_DRIVER is database, and the table "${session.table}" does not exist on the database connection "${connection}". Make it with a migration that calls await session.createTable() (session from mimarjs/session), then run npx mimar migrate; or keep sessions elsewhere: SESSION_DRIVER=file.`,
+            },
+        ])
     }
 
     /**

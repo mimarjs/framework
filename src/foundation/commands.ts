@@ -10,6 +10,7 @@ import { inspect } from 'node:util'
 import { config } from '../config/index.ts'
 import { arg, defineCommand, flag } from '../console/index.ts'
 import { generateKey } from '../crypt/index.ts'
+import { StartupError } from '../errors/index.ts'
 import { MaintenanceMode } from '../http/index.ts'
 import { processEnvironment } from '../env/index.ts'
 import { log } from '../log/index.ts'
@@ -109,17 +110,24 @@ const serve = defineCommand({
             }
             return
         }
-        await application.serve({
-            signal: io.signal,
-            ...(flags.host !== undefined ? { host: flags.host } : {}),
-            ...(flags.port !== undefined ? { port: flags.port } : {}),
-            ...(cluster.isWorker
-                ? {}
-                : {
-                      onListening: (address: string) =>
-                          io.line(`Mimar is serving ${application.config.app.name} at ${address} (Ctrl+C to stop)`),
-                  }),
-        })
+        try {
+            await application.serve({
+                signal: io.signal,
+                ...(flags.host !== undefined ? { host: flags.host } : {}),
+                ...(flags.port !== undefined ? { port: flags.port } : {}),
+                ...(cluster.isWorker
+                    ? {}
+                    : {
+                          onListening: (address: string) =>
+                              io.line(`Mimar is serving ${application.config.app.name} at ${address} (Ctrl+C to stop)`),
+                      }),
+            })
+        } catch (error) {
+            // A problem found before listening (a missing sessions table) is shown as the problems found at boot are.
+            if (!(error instanceof StartupError)) throw error
+            io.error(error.message)
+            return 1
+        }
     },
 })
 

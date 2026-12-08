@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { describe, test } from 'node:test'
+import { Application, type StartupError } from 'mimarjs'
 import { back, type HttpRequest, json, redirect, text } from 'mimarjs/http'
 import { log } from 'mimarjs/log'
 import { errors, FileSessionStore, flash, MemorySessionStore, old, SessionTooLargeError, session } from 'mimarjs/session'
@@ -299,6 +300,57 @@ describe('session configuration', () => {
             },
         )
         await assert.rejects(app({ SESSION_SAME_SITE: 'none' }), /SESSION_SAME_SITE is none, which browsers accept only on secure cookies/)
+    })
+
+    test('the server does not start while the database says the sessions table is missing', async () => {
+        const env = { SESSION_DRIVER: 'database', DB_CONNECTION: 'sqlite', DB_DATABASE: ':memory:' }
+        const instance = await app(env)
+        const stop = new AbortController()
+        const serve = () => instance.app.serve({ host: '127.0.0.1', port: 0, signal: stop.signal, onListening: () => stop.abort() })
+        await assert.rejects(serve(), (error: StartupError) => {
+            assert.deepEqual(error.problems, [
+                {
+                    code: 'E_NO_SESSION_TABLE',
+                    message:
+                        'SESSION_DRIVER is database, and the table "sessions" does not exist on the database connection "default". Make it with a migration that calls await session.createTable() (session from mimarjs/session), then run npx mimar migrate; or keep sessions elsewhere: SESSION_DRIVER=file.',
+                },
+            ])
+            return true
+        })
+        // `serve` shows it as the problems found at boot are shown, and is not logged as an error.
+        const logged = await instance.app.scope(async () => log.fake())
+        ;(await instance.app.command('serve --host 127.0.0.1 --port 0'))
+            .assertExitCode(1)
+            .assertErrorOutputContains('Mimar could not start. 1 problem was found:')
+            .assertErrorOutputContains('SESSION_DRIVER is database, and the table "sessions" does not exist')
+        assert.deepEqual(logged.records, [])
+        await instance.app.scope(() => session.createTable())
+        await serve()
+        assert.equal(stop.signal.aborted, true, 'the server listened')
+        await instance.app.close()
+
+        // An application whose routes never use the session (an API) starts without the table.
+        const api = Application.configure({ basePath: join(import.meta.dirname, '..', 'fixtures', 'app') })
+            .withRouting((routing) => routing.api((route) => route.get('/ping', () => json({}))))
+            .create()
+        const apiOnly = await createTestApp(api, { env: { LOG_CHANNEL: 'null', ...env } })
+        const listened = new AbortController()
+        await apiOnly.app.serve({ host: '127.0.0.1', port: 0, signal: listened.signal, onListening: () => listened.abort() })
+        assert.equal(listened.signal.aborted, true, 'the server listened')
+        await apiOnly.app.close()
+
+        // A database that cannot be reached says nothing here: requests and the health route report it.
+        const unreachable = await app({
+            SESSION_DRIVER: 'database',
+            DB_CONNECTION: 'pgsql',
+            DB_HOST: '127.0.0.1',
+            DB_PORT: '1',
+            DB_DATABASE: 'none',
+        })
+        const later = new AbortController()
+        await unreachable.app.serve({ host: '127.0.0.1', port: 0, signal: later.signal, onListening: () => later.abort() })
+        assert.equal(later.signal.aborted, true, 'the server listened')
+        await unreachable.app.close()
     })
 
     test('the database driver without its table says how to make it', async () => {

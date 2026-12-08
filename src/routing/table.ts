@@ -89,6 +89,11 @@ export class RouteTable implements RouteMatcher {
         return this.#fallback
     }
 
+    /** Every route, in the order it was registered, without the fallback. */
+    all(): readonly ResolvedRoute[] {
+        return this.#definitions.map(resolved)
+    }
+
     match(method: Method, path: string, _host: string): MatchResult {
         const segments = normalizePath(path) === '/' ? [] : normalizePath(path).slice(1).split('/')
         const allowed = new Set<Method>()

@@ -18,6 +18,8 @@ export declare class RouteTable implements RouteMatcher {
     /** The application's base URL, for absolute URLs outside a request. */
     get appUrl(): string;
     fallback(): ResolvedRoute | null;
+    /** Every route, in the order it was registered, without the fallback. */
+    all(): readonly ResolvedRoute[];
     match(method: Method, path: string, _host: string): MatchResult;
     /** The routes for `route:list`, sorted by path. */
     list(): RouteListing[];
