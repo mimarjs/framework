@@ -31,6 +31,11 @@ export interface IncomingRequest {
     target: string
     headers: Headers
     remoteAddress: string
+    /**
+     * False when the caller did not say who sent the request (`fetch()` without an address): `remoteAddress` is then a
+     * stand-in, and is never trusted as a proxy.
+     */
+    peerKnown?: boolean
     /** Whether the connection itself was TLS. */
     encrypted: boolean
     body: BodySource
@@ -199,10 +204,11 @@ export class HttpKernel {
     }
 
     /**
-     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `slots` are scope values
-     * the request starts with (the test harness's signed-in user).
+     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `remoteAddress` is the
+     * connecting peer: without it, `request.ip` reads 127.0.0.1 and no forwarded header is believed, whatever
+     * TRUSTED_PROXIES says. `slots` are scope values the request starts with (the test harness's signed-in user).
      */
-    async fetch(request: Request, remoteAddress = '127.0.0.1', options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
+    async fetch(request: Request, remoteAddress?: string, options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
         const url = new URL(request.url)
         const headers = new Headers(request.headers)
         if (!headers.has('host')) headers.set('host', url.host)
@@ -212,7 +218,8 @@ export class HttpKernel {
                 method: request.method,
                 target: `${url.pathname}${url.search}`,
                 headers,
-                remoteAddress,
+                remoteAddress: remoteAddress ?? '127.0.0.1',
+                peerKnown: remoteAddress !== undefined,
                 encrypted: url.protocol === 'https:',
                 body: request.body as BodySource,
                 raw: null,
@@ -313,7 +320,7 @@ export class HttpKernel {
         const method = incoming.method.toUpperCase() as Method
         if (!(methods as readonly string[]).includes(method))
             throw new HttpError(501, `The method ${incoming.method.slice(0, 20)} is not supported.`)
-        const trusted = isTrusted(this.#proxies, incoming.remoteAddress)
+        const trusted = incoming.peerKnown !== false && isTrusted(this.#proxies, incoming.remoteAddress)
         const forwarded = (name: string) => (trusted ? (incoming.headers.get(name)?.split(',')[0]?.trim() ?? null) : null)
         const scheme = forwarded('x-forwarded-proto') ?? (incoming.encrypted ? 'https' : 'http')
         const host = forwarded('x-forwarded-host') || incoming.headers.get('host') || new URL(this.#options.appUrl).host

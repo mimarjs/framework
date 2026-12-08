@@ -707,6 +707,29 @@ describe('the request in the kernel', () => {
         assert.equal(await address([], '198.51.100.1', '6.6.6.6'), '198.51.100.1')
     })
 
+    test('fetch() without a peer address reads the client as 127.0.0.1, but never as a trusted proxy', async () => {
+        const handler = (request: HttpRequest) => json({ ip: request.ip, url: request.url.toString(), id: request.id })
+        const headers = {
+            'x-forwarded-for': '203.0.113.9',
+            'x-forwarded-proto': 'https',
+            'x-forwarded-host': 'shop.example',
+            'x-request-id': 'edge-123',
+        }
+        for (const proxies of [['127.0.0.1'], ['*']]) {
+            const { kernel: instance } = kernel((route) => route.get('/', handler), { trustedProxies: proxies })
+            const defaulted = (await (await instance.fetch(new Request('http://app.test/', { headers }))).json()) as Record<string, unknown>
+            assert.equal(defaulted.ip, '127.0.0.1', proxies.join())
+            assert.equal(defaulted.url, 'http://app.test/', proxies.join())
+            assert.notEqual(defaulted.id, 'edge-123', proxies.join())
+            // Given by the caller, the same address is a proxy like any other.
+            const given = (await (await instance.fetch(new Request('http://app.test/', { headers }), '127.0.0.1')).json()) as Record<
+                string,
+                unknown
+            >
+            assert.deepEqual(given, { ip: '203.0.113.9', url: 'https://shop.example/', id: 'edge-123' }, proxies.join())
+        }
+    })
+
     test('forwarded headers are honoured only from trusted proxies', async () => {
         const handler = (request: HttpRequest) =>
             json({ ip: request.ip, url: request.url.toString(), id: request.id, secure: request.isSecure() })
