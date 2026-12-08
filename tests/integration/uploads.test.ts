@@ -1,12 +1,13 @@
 // Uploads: multipart parsing within the route's limits, types detected from the bytes, file rules, temporary files removed.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { after, describe, test } from 'node:test'
 import { generateKey } from 'mimarjs/crypt'
-import { type HttpRequest, json, sniff, UploadedFile } from 'mimarjs/http'
+import { type HttpRequest, HttpServer, json, sniff, UploadedFile } from 'mimarjs/http'
 import { createTestApp, fakeFile } from 'mimarjs/testing'
 import { anyone, input, v } from 'mimarjs/validation'
 import { setup } from '../fixtures/app/bootstrap.ts'
@@ -293,6 +294,42 @@ describe('uploads', () => {
         assert.ok(response !== null, 'the request was still waiting after 2 seconds')
         assert.equal(response.status, 400)
         await instance.app.close()
+    })
+
+    test('the request stops the moment it passes a limit: the answer comes at once and the connection closes', async () => {
+        const instance = await app()
+        const server = new HttpServer(instance.app.http, { host: '127.0.0.1', port: 0, shutdownTimeoutMs: 1000 })
+        const { port } = await server.listen()
+        const part =
+            '--B\r\nContent-Disposition: form-data; name="avatar"; filename="a.bin"\r\nContent-Type: application/octet-stream\r\n\r\n'
+        const head = `POST /api/small HTTP/1.1\r\nHost: x\r\nAccept: application/json\r\nContent-Type: multipart/form-data; boundary=B\r\nTransfer-Encoding: chunked\r\n\r\n${part.length.toString(16)}\r\n${part}\r\n`
+        try {
+            // a file that never ends, well past the route's 200 byte upload limit
+            const outcome = await new Promise<{ reply: string; closed: boolean }>((resolve) => {
+                let reply = ''
+                let sending: ReturnType<typeof setInterval> | undefined
+                const socket = connect(port, '127.0.0.1', () => {
+                    socket.write(head)
+                    sending = setInterval(() => socket.writable && socket.write(`400\r\n${'x'.repeat(1024)}\r\n`), 1)
+                })
+                const finish = (closed: boolean) => {
+                    clearInterval(sending)
+                    clearTimeout(giveUp)
+                    socket.destroy()
+                    resolve({ reply, closed })
+                }
+                const giveUp = setTimeout(() => finish(false), 2000)
+                socket.on('data', (data) => (reply += data))
+                socket.on('error', () => {})
+                socket.on('close', () => finish(true))
+            })
+            assert.match(outcome.reply, /^HTTP\/1\.1 413 /)
+            assert.match(outcome.reply, /is larger than the 200b limit\./)
+            assert.equal(outcome.closed, true, 'the connection was still open after 2 seconds')
+        } finally {
+            await server.stop()
+            await instance.app.close()
+        }
     })
 
     test('no temporary file survives a client that leaves', async () => {

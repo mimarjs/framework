@@ -1,6 +1,7 @@
 /// <reference path="./busboy.d.ts" />
-// multipart/form-data, parsed with busboy. Files stream to temporary files as they arrive; nothing past a limit is
-// buffered, and every temporary file is removed after the response, whatever happened.
+// multipart/form-data, parsed with busboy. Files stream to temporary files as they arrive; at the first limit passed or
+// malformed part, reading stops and the request is answered, and every temporary file is removed after the response,
+// whatever happened.
 import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
@@ -84,8 +85,14 @@ export async function parseMultipart(request: HttpRequest<unknown>, limits: Read
     // urlencoded form does; only file content goes to disk and counts against the upload limit.
     let fieldBytes = 0
     let failure: Error | null = null
+    // The first failure stops everything at once: the body is no longer read, the files no longer written. The request
+    // is answered without waiting for the client to finish sending, and the answer closes the connection.
+    const stop = new AbortController()
+    const signal = AbortSignal.any([request.signal, stop.signal])
     const fail = (error: Error) => {
-        failure ??= error
+        if (failure !== null) return
+        failure = error
+        stop.abort(error)
     }
 
     parser.on('field', (name, value, info) => {
@@ -127,7 +134,7 @@ export async function parseMultipart(request: HttpRequest<unknown>, limits: Read
         // busboy finishes the form only once every file stream has ended, and a destroyed stream never ends: the file
         // stream is piped, not put in the pipeline, so a failed write (a limit passed, a full disk) leaves it to be read
         // to its end and dropped, and the rest of the form is parsed.
-        const written = pipeline(counter, createWriteStream(path, { flags: 'wx', mode: 0o600 }))
+        const written = pipeline(counter, createWriteStream(path, { flags: 'wx', mode: 0o600 }), { signal })
         stream.on('error', (error) => counter.destroy(error))
         stream.pipe(counter)
         writes.push(
@@ -159,11 +166,11 @@ export async function parseMultipart(request: HttpRequest<unknown>, limits: Read
     parser.on('partsLimit', () => fail(new HttpError(413, 'The form has too many parts.')))
 
     try {
-        await pipeline(Readable.fromWeb(request.stream() as import('node:stream/web').ReadableStream<Uint8Array>), parser, {
-            signal: request.signal,
-        })
+        await pipeline(Readable.fromWeb(request.stream() as import('node:stream/web').ReadableStream<Uint8Array>), parser, { signal })
     } catch (error) {
-        fail(error instanceof HttpError ? error : malformed())
+        // The route's timeout aborts the request with its own answer.
+        const reason: unknown = request.signal.aborted ? request.signal.reason : error
+        fail(reason instanceof HttpError ? reason : malformed())
     }
     if (failure !== null) for (const stream of writing) stream.destroy(failure)
     await Promise.all(writes)
