@@ -220,6 +220,38 @@ describe('channels', () => {
         assert.throws(() => channelNamed('private-encrypted-orders.1'), /encrypted channel/)
     })
 
+    test("the error says whether the name's own text is wrong, or the way the code names the channel", () => {
+        const reason = (make: () => unknown) => {
+            try {
+                make()
+            } catch (error) {
+                assert.ok(error instanceof InvalidChannelError)
+                return error.reason
+            }
+            return assert.fail('no error')
+        }
+        assert.equal(
+            reason(() => channel('orders/1')),
+            'characters',
+        )
+        assert.equal(
+            reason(() => privateChannel('x'.repeat(160))),
+            'length',
+        )
+        assert.equal(
+            reason(() => channel('')),
+            'name',
+        )
+        assert.equal(
+            reason(() => privateChannel('private-orders.1')),
+            'prefix',
+        )
+        assert.equal(
+            reason(() => channelNamed('private-encrypted-orders.1')),
+            'encrypted',
+        )
+    })
+
     test('a pattern matches up to the next dot, by kind, and gives its parameters; the first match wins', () => {
         const registry = new ChannelRegistry()
         const first = () => true
