@@ -86,6 +86,8 @@ describe('html: escaping by context', () => {
             html`<input ${{ name: 'email', required: true, disabled: false, value: '"x"', href: 'javascript:y' }}>`.toString(),
             '<input name="email" required value="&quot;x&quot;" href="about:invalid#unsafe">',
         )
+        // keys that differ in case name the same attribute: each is checked
+        assert.equal(html`<a ${{ HREF: 'javascript:y', href: '/x' }}>`.toString(), '<a href="about:invalid#unsafe" href="/x">')
         assert.throws(() => html`<div ${{ onclick: 'alert(1)' }}>`, { code: 'E_UNSAFE_INTERPOLATION', message: /event handler/ })
         assert.throws(() => html`<div ${{ 'a b': 1 }}>`, { message: '"a b" is not an attribute name.' })
         assert.throws(() => html`<div ${'class="x"'}>`, { message: /interpolate an object of attributes/ })
@@ -197,6 +199,15 @@ describe('html: escaping by context', () => {
         assert.equal(
             html`<meta ${content} ${{ 'http-equiv': 'refresh' }}>`.toString(),
             '<meta content="about:invalid#unsafe" http-equiv="refresh">',
+        )
+        // a browser reads the first content of an object that names it twice: each one is checked
+        assert.equal(
+            html`<meta http-equiv="refresh" ${{ CONTENT: `0;url=${js}`, content: 'x' }}>`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe" content="x">',
+        )
+        assert.equal(
+            html`<meta ${{ content: 'x', Content: `0;url=${js}` }} http-equiv="refresh">`.toString(),
+            '<meta content="x" content="about:invalid#unsafe" http-equiv="refresh">',
         )
         // an http-equiv that may come from an object makes the static content a refresh too
         assert.equal(
@@ -461,6 +472,16 @@ describe('html: SVG and MathML', () => {
         }
         assert.throws(() => html`${html.raw('<script>')}var a = "x ${'y'} z"</script>`, refused)
         assert.throws(() => html`${html.raw('<STYLE media="print">')}${'x'}</style>`, refused)
+        // markup that ends inside a tag or a comment: what follows is read from there
+        assert.throws(() => html`${html.raw('<nosc')}${html.raw('ript>')}<a title="</noscript><img src=x onerror='${'alert(1)'}'>">`, {
+            ...refused,
+            message:
+                'Markup inserted here cannot end inside a tag: html reads it to know how a browser reads the rest of the template. Close the tag in the same markup.',
+        })
+        assert.throws(() => html`<div>${html`<a title="${'x'}`}"></a></div>`, refused)
+        assert.throws(() => html`${html.raw('<!-- ')}<a title="--><img src=x onerror='${'alert(1)'}'>">`, refused)
+        // markup made by html from a template that ends outside any tag is not read again
+        assert.equal(html`<p>${html`<b title="${'"'}">x</b>`}${'y'}</p>`.toString(), '<p><b title="&quot;">x</b>y</p>')
     })
 })
 
@@ -497,6 +518,10 @@ describe('html: JavaScript in <script>', () => {
         // after } a / divides in an expression and starts a regular expression after a block: both readings count
         assert.throws(() => html`<script>if (a) {} / ${1} /.test(b)</script>`, json)
         assert.throws(() => html`<script>x = {} / 2; y = "/ ${1}"</script>`, json)
+        // so do both readings after yield, await and of, which are keywords in some code and names in other code
+        for (const word of ['yield', 'await', 'of']) {
+            assert.throws(() => template([`<script>x = ${word} / `, ' /.source</script>'], 1), json, word)
+        }
         // a regular expression after export default
         assert.throws(() => html`<script type="module">export default /"/; window.x = "a ${';alert(1);'} b"; //"</script>`, json)
     })
@@ -513,6 +538,8 @@ describe('html: JavaScript in <script>', () => {
             `<script>var a = 2 / 2, b = '/'; f("x")</script>`,
         )
         assert.equal(html`<script>var a = /'/g; // it's\nf(${1})</script>`.toString(), `<script>var a = /'/g; // it's\nf(1)</script>`)
+        // a / inside a class of a regular expression does not end it
+        assert.equal(html`<script>var a = /[/"]/; f(${1})</script>`.toString(), '<script>var a = /[/"]/; f(1)</script>')
         assert.equal(
             html`<script type="module">export default /"/; f(${1})</script>`.toString(),
             '<script type="module">export default /"/; f(1)</script>',

@@ -30,6 +30,26 @@ export function isHtml(value: unknown): value is Html {
     return value instanceof Html
 }
 
+/** Markup made by `html` from a template, which knows whether it ends outside any tag or comment, where it started. */
+class Rendered extends Html {
+    readonly #closed: boolean
+
+    constructor(text: string, closed: boolean) {
+        super(text)
+        this.#closed = closed
+    }
+
+    /**
+     * Whether a value's markup is known to end outside any tag or comment: text, and markup made by `html` from a
+     * template that does. Other markup, such as from `html.raw()`, is read where it lands.
+     */
+    static closed(value: unknown): boolean {
+        if (value instanceof Rendered) return value.#closed
+        if (isHtml(value)) return false
+        return !Array.isArray(value) || value.every((item) => Rendered.closed(item))
+    }
+}
+
 /** Thrown for a value interpolated where it cannot be made safe. */
 export class UnsafeInterpolationError extends MimarError {
     constructor(message: string) {
@@ -113,11 +133,12 @@ function attributeText(value: unknown): string {
 
 /**
  * An object of attributes: `true` writes the bare name, `false`, null and undefined leave it out. Returns the markup,
- * and where in it the value of `content` is when it is not checked yet: the rest of the tag can make it a refresh.
+ * and where in it each value of `content` is when it is not checked yet: the rest of the tag can make it a refresh.
+ * Keys that differ in case name the same attribute, and a browser reads the first, so every one is checked.
  */
-function attributesValue(value: unknown, place: AttributesPlace): { markup: string; content: [number, number] | null } {
-    if (value === null || value === undefined || value === false) return { markup: '', content: null }
-    if (isHtml(value)) return { markup: value.toString(), content: null }
+function attributesValue(value: unknown, place: AttributesPlace): { markup: string; contents: [number, number][] } {
+    if (value === null || value === undefined || value === false) return { markup: '', contents: [] }
+    if (isHtml(value)) return { markup: value.toString(), contents: [] }
     if (typeof value !== 'object' || Array.isArray(value)) {
         throw new UnsafeInterpolationError(
             'Inside a tag, interpolate an object of attributes: <input ${{ name: "email", required: true }}>.',
@@ -127,7 +148,7 @@ function attributesValue(value: unknown, place: AttributesPlace): { markup: stri
     const equiv = entries.find(([key]) => key.toLowerCase() === 'http-equiv')
     const refreshing = place.refresh || (equiv !== undefined && attributeText(equiv[1]).toLowerCase() === 'refresh')
     const output: string[] = []
-    let content: [number, number] | null = null
+    const contents: [number, number][] = []
     for (const [key, item] of entries) {
         const name = key.toLowerCase()
         if (!/^[a-z_:][\w:.-]*$/.test(name)) throw new UnsafeInterpolationError(`"${key.slice(0, 40)}" is not an attribute name.`)
@@ -155,11 +176,11 @@ function attributesValue(value: unknown, place: AttributesPlace): { markup: stri
         const escaped = escapeHtml(check === null || passes(check, text) ? text : unsafeUrl)
         if (name === 'content' && check === null) {
             const at = output.join(' ').length + (output.length > 0 ? 1 : 0) + 'content="'.length
-            content = [at, at + escaped.length]
+            contents.push([at, at + escaped.length])
         }
         output.push(`${name}="${escaped}"`)
     }
-    return { markup: output.join(' '), content }
+    return { markup: output.join(' '), contents }
 }
 
 /** Whether a value is markup, or a list holding markup: it is inserted as it is. */
@@ -167,8 +188,8 @@ function holdsHtml(value: unknown): boolean {
     return isHtml(value) || (Array.isArray(value) && value.some(holdsHtml))
 }
 
-function render(strings: readonly string[], values: readonly unknown[]): string {
-    if (values.length === 0) return strings[0]!
+function render(strings: readonly string[], values: readonly unknown[]): Html {
+    if (values.length === 0) return new Html(strings[0]!)
     const reader = new Reader()
     let output = strings[0]!
     reader.read(output)
@@ -188,7 +209,7 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
                 const text = textValue(value)
                 output += text
                 if (holdsHtml(value)) {
-                    const refusal = reader.insert(text)
+                    const refusal = reader.insert(text, Rendered.closed(value))
                     if (refusal !== null) throw new UnsafeInterpolationError(refusal)
                 }
                 break
@@ -198,8 +219,8 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
                 output += escapeHtml(attributeText(value))
                 break
             case 'attributes': {
-                const { markup, content } = attributesValue(value, place)
-                if (content !== null) written.push({ start: output.length + content[0], end: output.length + content[1], place })
+                const { markup, contents } = attributesValue(value, place)
+                for (const [from, to] of contents) written.push({ start: output.length + from, end: output.length + to, place })
                 output += markup
                 // Keep the last name from running into what follows: `${a}${b}`, `${a}class="x"`.
                 if (markup !== '' && !/^[\t\n\f\r />]/.test(next)) output += ' '
@@ -227,7 +248,7 @@ function render(strings: readonly string[], values: readonly unknown[]): string 
             output = output.slice(0, start) + unsafeUrl + output.slice(end)
         }
     }
-    return output
+    return new Rendered(output, reader.closed())
 }
 
 /**
@@ -238,6 +259,6 @@ export const html: {
     (strings: TemplateStringsArray, ...values: unknown[]): Html
     /** Markup inserted without escaping. The one thing to look for in a security review. */
     raw(markup: string): Html
-} = Object.assign((strings: TemplateStringsArray, ...values: unknown[]): Html => new Html(render(strings, values)), {
+} = Object.assign((strings: TemplateStringsArray, ...values: unknown[]): Html => render(strings, values), {
     raw: (markup: string): Html => new Html(String(markup)),
 })
