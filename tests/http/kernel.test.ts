@@ -1056,6 +1056,36 @@ describe('the server', () => {
         assert.notEqual((await pending).status, 200)
     })
 
+    test('the 503 for a request cut off at shutdown carries the fixed security headers', async () => {
+        const {
+            server,
+            port,
+            kernel: instance,
+        } = await serve(
+            (route) =>
+                // Runs until its client is gone.
+                route.get(
+                    '/forever',
+                    (request) => new Promise((resolve) => request.signal.addEventListener('abort', () => resolve(text('late')))),
+                ),
+            100,
+        )
+        const reply = new Promise<string>((resolve) => {
+            const socket = connect(port, '127.0.0.1', () => socket.write('GET /forever HTTP/1.1\r\nHost: app.test\r\n\r\n'))
+            let received = ''
+            socket.on('data', (chunk) => (received += chunk))
+            socket.on('close', () => resolve(received))
+        })
+        for (let waited = 0; instance.inFlight < 1 && waited < 2000; waited += 5) await wait(5)
+        assert.equal(instance.inFlight, 1)
+        await server.stop()
+        const answer = await reply
+        assert.match(answer, /^HTTP\/1\.1 503 Service Unavailable\r\n/)
+        assert.match(answer, /\r\nx-content-type-options: nosniff\r\n/)
+        assert.match(answer, /\r\nreferrer-policy: strict-origin-when-cross-origin\r\n/)
+        assert.match(answer, /\r\nx-frame-options: SAMEORIGIN\r\n/)
+    })
+
     test('a text body is sent with the length of its bytes', async () => {
         const { server, port } = await serve((route) => route.get('/', () => text('مرحبا ✓')))
         try {
