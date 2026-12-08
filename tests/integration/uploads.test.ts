@@ -84,6 +84,9 @@ const application = setup
             route.post('/fields', async (request) => json(await request.validate(Fields))).limits({ body: '100b' })
             route.post('/pair', async (request) => json(await request.validate(Pair))).limits({ uploads: '200b' })
             route.post('/where', where)
+            route.post('/name', async (request) =>
+                json({ name: (await request.validate(input({ file: v.file().required() }).authorize(anyone))).file.name }),
+            )
         })
     })
     .create()
@@ -358,6 +361,29 @@ describe('type detection', () => {
         assert.equal(sniff(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).type, 'image/svg+xml')
         assert.equal(sniff(new TextEncoder().encode('plain words')).type, 'text/plain')
         assert.equal(sniff(new Uint8Array([0, 1, 2, 3])).type, 'application/octet-stream')
+    })
+
+    test("the client's file name loses control and bidirectional characters, and is cut to 255 characters", async () => {
+        const file = (name: string) => new UploadedFile({ name, size: 0, clientMimeType: '', path: '/tmp/x', head: new Uint8Array() })
+        assert.equal(file('a\u0000b\u0007c\u001fd\u007fe\u0085f\u009f.png').name, 'abcdef.png')
+        // marks, embeddings, overrides and isolates that would show `report\u202Efdp.exe` as `reportexe.pdf`
+        assert.equal(file('report\u202Efdp.exe\u200E\u200F\u202A\u202B\u202C\u202D\u2066\u2067\u2068\u2069\u061C').name, 'reportfdp.exe')
+        assert.equal(file('é😀 ok.txt').name, 'é😀 ok.txt')
+        // characters, not UTF-16 units: an emoji is never cut in half
+        assert.equal([...file('😀'.repeat(300)).name].length, 255)
+        assert.equal(file('😀'.repeat(300)).name, '😀'.repeat(255))
+        // as a browser sends it
+        const instance = await app()
+        const body = `--B\r\nContent-Disposition: form-data; name="file"; filename*=UTF-8''a%00b%E2%80%AEc.png\r\nContent-Type: image/png\r\n\r\nx\r\n--B--\r\n`
+        const response = await instance.app.http.fetch(
+            new Request('http://localhost/api/name', {
+                method: 'POST',
+                headers: { 'content-type': 'multipart/form-data; boundary=B', accept: 'application/json' },
+                body,
+            }),
+        )
+        assert.deepEqual(await response.json(), { name: 'abc.png' })
+        await instance.app.close()
     })
 
     test('an UploadedFile serializes without its path', () => {

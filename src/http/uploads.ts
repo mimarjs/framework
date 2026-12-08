@@ -44,6 +44,15 @@ export function sniff(bytes: Uint8Array): { type: string; extension: string } {
     return { type: 'application/octet-stream', extension: 'bin' }
 }
 
+/**
+ * A client's file name as it may be shown: without control characters (C0, DEL, C1) and the characters that reorder
+ * text (bidirectional marks, embeddings, overrides and isolates, which can show `report\u202Efdp.exe` as
+ * `reportexe.pdf`), and at most 255 characters.
+ */
+export function clientFileName(name: string): string {
+    return [...name.replace(/[\p{Cc}\p{Bidi_Control}]/gu, '')].slice(0, 255).join('')
+}
+
 /** Width and height of a PNG, GIF, JPEG or WebP image, read from its header. */
 export function imageSize(bytes: Uint8Array): { width: number; height: number } | null {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -92,7 +101,10 @@ export abstract class UploadedFileStore {
 
 /** A file from a multipart request, already on disk in a temporary folder that is removed after the response. */
 export class UploadedFile {
-    /** The client's name for the file. Untrusted: shown to people, never used for a path. */
+    /**
+     * The client's name for the file, without control or bidirectional characters and at most 255 characters long.
+     * Untrusted: shown to people, never used for a path.
+     */
     readonly name: string
     readonly size: number
     /** The type detected from the file's bytes. */
@@ -107,7 +119,7 @@ export class UploadedFile {
 
     constructor(init: { name: string; size: number; clientMimeType: string; path: string; head: Uint8Array }) {
         const detected = sniff(init.head)
-        this.name = init.name
+        this.name = clientFileName(init.name)
         this.size = init.size
         this.clientMimeType = init.clientMimeType
         this.path = init.path

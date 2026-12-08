@@ -15,7 +15,7 @@ import { parseSizeBytes } from '../support/index.ts'
 import { buildForm } from './form.ts'
 import type { BodySource, HttpRequest } from './request.ts'
 import type { Limits } from './types.ts'
-import { UploadedFile } from './uploads.ts'
+import { clientFileName, UploadedFile } from './uploads.ts'
 
 const bytes = (size: Limits['body']) => (typeof size === 'number' ? size : (parseSizeBytes(size) ?? 0))
 
@@ -133,7 +133,12 @@ export async function parseMultipart(
             },
         })
         stream.on('limit', () =>
-            fail(new HttpError(413, `The file "${info.filename.slice(0, 50)}" is larger than the ${String(limits.uploads)} limit.`)),
+            fail(
+                new HttpError(
+                    413,
+                    `The file "${clientFileName(info.filename).slice(0, 50)}" is larger than the ${String(limits.uploads)} limit.`,
+                ),
+            ),
         )
         // busboy finishes the form only once every file stream has ended, and a destroyed stream never ends: the file
         // stream is piped, not put in the pipeline, so a failed write (a limit passed, a full disk) leaves it to be read
