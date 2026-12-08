@@ -4,7 +4,7 @@
 // whatever happened.
 import { randomUUID } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
@@ -19,11 +19,46 @@ import { clientFileName, UploadedFile } from './uploads.ts'
 
 const bytes = (size: Limits['body']) => (typeof size === 'number' ? size : (parseSizeBytes(size) ?? 0))
 
+/** A request's folder in the shared one, named by `randomUUID()`. */
+const requestFolder = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** How long a request folder stays untouched before it counts as left behind, and how often the folder is swept. */
+const leftAfter = 3_600_000
+
+/**
+ * Removes the request folders that a process stopped mid-request (killed, out of memory, cut off by a deploy) left in
+ * the shared folder: only folders this framework made (named by a UUID), never a link, owned by this user, in which
+ * nothing has changed for an hour. It runs at an upload when no sweep has run for an hour, which a marker file in the
+ * folder records, so an upload usually costs one look at that file.
+ */
+async function sweep(shared: string): Promise<void> {
+    const marker = join(shared, '.swept')
+    // File times are wall-clock times, whatever the application's clock says.
+    const now = performance.timeOrigin + performance.now()
+    const last = await lstat(marker).catch(() => null)
+    if (last?.isFile() && last.mtimeMs <= now && now - last.mtimeMs < leftAfter) return
+    // Marked first, so the uploads that arrive meanwhile do not sweep as well.
+    await writeFile(marker, '', { mode: 0o600 })
+    await utimes(marker, now / 1000, now / 1000)
+    for (const name of await readdir(shared)) {
+        if (!requestFolder.test(name)) continue
+        const folder = join(shared, name)
+        try {
+            const stats = await lstat(folder)
+            if (!stats.isDirectory() || (process.getuid !== undefined && stats.uid !== process.getuid())) continue
+            let changed = stats.mtimeMs
+            for (const entry of await readdir(folder)) changed = Math.max(changed, (await lstat(join(folder, entry))).mtimeMs)
+            if (now - changed > leftAfter) await rm(folder, { recursive: true, force: true })
+        } catch {
+            // removed meanwhile, by its request or another sweep
+        }
+    }
+}
+
 /**
  * Makes the request's folder for its uploads, removed after the response whatever happens: in `<tmpdir>/mimar-uploads`,
  * open to this user only. Every local user can write to the temporary folder, so another may have made that folder
  * first, or put a link there; then the request gets a private folder of its own beside it, so nobody else can read an
- * upload or swap it for another file.
+ * upload or swap it for another file. Folders a stopped process left in the shared one are swept away.
  */
 async function uploadsFolder(request: HttpRequest<unknown>): Promise<string> {
     const shared = join(tmpdir(), 'mimar-uploads')
@@ -42,6 +77,7 @@ async function uploadsFolder(request: HttpRequest<unknown>): Promise<string> {
         request.onFinish(() => rm(directory, { recursive: true, force: true }))
         return directory
     }
+    await sweep(shared).catch(() => {})
     const directory = join(shared, randomUUID())
     // Registered first, so the folder goes away on every path: success, failure, or a client that leaves.
     request.onFinish(() => rm(directory, { recursive: true, force: true }))

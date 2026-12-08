@@ -1,6 +1,18 @@
 // Uploads: multipart parsing within the route's limits, types detected from the bytes, file rules, temporary files removed.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import {
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    utimesSync,
+    writeFileSync,
+} from 'node:fs'
 import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -262,7 +274,9 @@ describe('uploads', () => {
             multipart: { avatar: fakeFile.image('a.png', 5, 5) },
         })
         await wait(20)
-        const leftovers = existsSync(join(tmpdir(), 'mimar-uploads')) ? readdirSync(join(tmpdir(), 'mimar-uploads')) : []
+        const shared = join(tmpdir(), 'mimar-uploads')
+        // the sweep's marker stays; no request folder does
+        const leftovers = existsSync(shared) ? readdirSync(shared).filter((name) => name !== '.swept') : []
         assert.deepEqual(leftovers, [])
         await instance.app.close()
     })
@@ -331,6 +345,54 @@ describe('uploads', () => {
             assert.equal(outcome.closed, true, 'the connection was still open after 2 seconds')
         } finally {
             await server.stop()
+            await instance.app.close()
+        }
+    })
+
+    test('folders a stopped process left behind are swept away, at most once an hour', { skip: process.platform === 'win32' }, async () => {
+        const instance = await app()
+        const shared = join(temporary, 'mimar-uploads')
+        mkdirSync(shared, { recursive: true, mode: 0o700 })
+        rmSync(join(shared, '.swept'), { force: true })
+        const now = (performance.timeOrigin + performance.now()) / 1000
+        const twoHoursAgo = now - 2 * 3600
+        /** A folder in the shared one holding a file; `old` makes both two hours old. */
+        const folder = (name: string, old: boolean) => {
+            const path = join(shared, name)
+            mkdirSync(path)
+            writeFileSync(join(path, 'file'), 'x')
+            if (old) {
+                utimesSync(join(path, 'file'), twoHoursAgo, twoHoursAgo)
+                utimesSync(path, twoHoursAgo, twoHoursAgo)
+            }
+            return path
+        }
+        const left = folder(randomUUID(), true)
+        const recent = folder(randomUUID(), false)
+        const notOurs = folder('backups', true)
+        // a folder whose file is still being written
+        const writing = folder(randomUUID(), true)
+        utimesSync(join(writing, 'file'), now, now)
+        // a link named like a request folder: neither it nor what it points to is touched
+        const elsewhere = mkdtempSync(join(temporary, 'elsewhere-'))
+        writeFileSync(join(elsewhere, 'keep'), 'x')
+        const link = join(shared, randomUUID())
+        symlinkSync(elsewhere, link)
+        const upload = async () => (await instance.post('/api/where', { multipart: { file: fakeFile.image('a.png', 1, 1) } })).assertOk()
+        const created: string[] = [recent, notOurs, writing, link]
+        try {
+            await upload()
+            assert.equal(existsSync(left), false)
+            for (const path of [recent, notOurs, writing]) assert.equal(existsSync(path), true, path)
+            assert.ok(lstatSync(link).isSymbolicLink())
+            assert.deepEqual(readdirSync(elsewhere), ['keep'])
+            // within the hour, what is left behind waits for the next sweep
+            const later = folder(randomUUID(), true)
+            created.push(later)
+            await upload()
+            assert.equal(existsSync(later), true)
+        } finally {
+            for (const path of created) rmSync(path, { recursive: true, force: true })
             await instance.app.close()
         }
     })
