@@ -987,6 +987,12 @@ export class Reader {
                 this.#htmlEnd(name)
                 return
             }
+            if (entry.point !== null && entry.inexact && index < stack.length - 1) {
+                // a browser may have opened HTML elements again in the point's content, below the ones above it: the
+                // end tag stops at them
+                this.#unsure(this.#doubtAfter(`</${name}>`, 'after elements that were not closed in order'))
+                return
+            }
             if (entry.name === name) {
                 stack.length = index
                 return

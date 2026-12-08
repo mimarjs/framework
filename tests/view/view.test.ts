@@ -394,6 +394,13 @@ describe('html: SVG and MathML', () => {
         })
         assert.throws(() => html`<svg><foreignObject><table><tr><td>${'x'}</td></tr></table></foreignObject></svg>`, unsure)
         assert.throws(() => html`<svg><foreignObject><p><b>x</p>y</foreignObject><title><a href="${js}">x</a></title></svg>`, unsure)
+        // a browser opens <b> again before the <svg>: the end tags inside the <svg> stop at it
+        assert.throws(() => html`<math><mi><p><b></p><svg><foreignObject>x</foreignObject><script></math>${'alert(1)'}`, unsure)
+        assert.throws(() => html`<math><mi><p><b></p><svg><script></mi>${'alert(1)'}`, unsure)
+        assert.equal(
+            html`<math><mi><p><b></p><svg><g></g></svg>${'x'}</mi></math>`.toString(),
+            '<math><mi><p><b></p><svg><g></g></svg>x</mi></math>',
+        )
         // values before the doubt are fine
         assert.equal(html`<svg><text>${'a'}</text></g></svg>`.toString(), '<svg><text>a</text></g></svg>')
     })
