@@ -30,7 +30,7 @@ import {
 import { DatabaseManager } from 'mimarjs/db'
 import { channelNamed, defineEvent, events, InvalidEventError } from 'mimarjs/events'
 import { Password } from 'mimarjs/hash'
-import { json } from 'mimarjs/http'
+import { json, throttle } from 'mimarjs/http'
 import { LogManager } from 'mimarjs/log'
 import { type JobContext, QueueManager } from 'mimarjs/queue'
 import { createTestApp, type TestApplication, type TestOverrides } from 'mimarjs/testing'
@@ -342,6 +342,41 @@ describe('the auth endpoint', () => {
                 assert.deepEqual(unsigned.json(), {})
             },
             { env: { APP_ENV: 'local', BROADCAST_CONNECTION: 'log' } },
+        )
+    })
+
+    test('has no rate limit of its own; throttle() added to the web group for its path limits it', async () => {
+        const limit = throttle({ perMinute: 2, by: 'user' })
+        const limited = Application.configure({ basePath })
+            .withRouting((routing) => {
+                routing.web((route) => {
+                    route.get('/home', () => json({ home: true }))
+                })
+                routing.channels(channels)
+            })
+            .withMiddleware((middleware) => {
+                middleware.web.append((request, next) => (request.path === '/broadcasting/auth' ? limit(request, next) : next(request)))
+            })
+            .create()
+        const app = await createTestApp(limited, { env: { ...env, ...reverb } })
+        try {
+            const ada = await app.app.scope(async () => {
+                await createUsersTable()
+                return User.create({ name: 'Ada Lovelace', email: 'ada@example.com', password: new Password('secret-password') })
+            })
+            ;(await auth(app, ada, 'private-orders.100')).assertOk().assertHeader('x-ratelimit-remaining', '1')
+            ;(await auth(app, ada, 'private-orders.100')).assertOk()
+            ;(await auth(app, ada, 'private-orders.100')).assertTooManyRequests()
+            for (let index = 0; index < 3; index++) (await app.actingAs(ada).get('/home')).assertOk()
+        } finally {
+            await app.app.close()
+        }
+        // Without it, the endpoint answers every request.
+        await withApp(
+            async (app, { ada }) => {
+                for (let index = 0; index < 5; index++) (await auth(app, ada, 'private-orders.100')).assertOk()
+            },
+            { env: reverb },
         )
     })
 
