@@ -541,7 +541,7 @@ describe('safety limits', () => {
         assert.equal(reached, false)
     })
 
-    test('a form read before routing at a path without routes keeps to the default route timeout', async (t) => {
+    test('a form read before routing at a path without routes keeps to the default route timeout', { timeout: 5000 }, async (t) => {
         const { call } = kernel((route) => route.get('/page', () => text('page')), {
             middleware: { global: [spoofMethod()], web: [], api: [] },
         })
