@@ -15,11 +15,12 @@ import { join, normalize, sep } from 'node:path'
 import { HttpError, MimarError } from '../errors/index.ts'
 import { type LogManager, logFields } from '../log/index.ts'
 import { openScope, requestUrlSlot, type ScopeApplication, type ScopeHandle } from '../scope/index.ts'
+import { isHiddenPath } from '../support/index.ts'
 import { milliseconds, now } from '../time/index.ts'
-import { compose, isMiddleware } from './middleware.ts'
+import { compose, fixedSecurityHeaders, isMiddleware } from './middleware.ts'
 import { type BodySource, HttpRequest, isJsonType, mediaTypeOf, parseJsonBody, requestSlot } from './request.ts'
-import { renderError, renderOwn } from './render.ts'
-import { file, fromWebResponse, HttpResponse } from './response.ts'
+import { declaredStatus, renderError, renderOwn } from './render.ts'
+import { file, fromWebResponse, HttpResponse, withFrameworkHeaders } from './response.ts'
 import { defaultLimits, type Method, methods, type Middleware, type ResolvedRoute, type RouteMatcher } from './types.ts'
 import { prepare, toWebResponse, writeToNode } from './write.ts'
 
@@ -30,6 +31,11 @@ export interface IncomingRequest {
     target: string
     headers: Headers
     remoteAddress: string
+    /**
+     * False when the caller did not say who sent the request (`fetch()` without an address): `remoteAddress` is then a
+     * stand-in, and is never trusted as a proxy.
+     */
+    peerKnown?: boolean
     /** Whether the connection itself was TLS. */
     encrypted: boolean
     body: BodySource
@@ -198,10 +204,11 @@ export class HttpKernel {
     }
 
     /**
-     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `slots` are scope values
-     * the request starts with (the test harness's signed-in user).
+     * Handles a web-standard Request: for `app.fetch`, other runtimes and in-process tests. `remoteAddress` is the
+     * connecting peer: without it, `request.ip` reads 127.0.0.1 and no forwarded header is believed, whatever
+     * TRUSTED_PROXIES says. `slots` are scope values the request starts with (the test harness's signed-in user).
      */
-    async fetch(request: Request, remoteAddress = '127.0.0.1', options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
+    async fetch(request: Request, remoteAddress?: string, options: { slots?: readonly [symbol, unknown][] } = {}): Promise<Response> {
         const url = new URL(request.url)
         const headers = new Headers(request.headers)
         if (!headers.has('host')) headers.set('host', url.host)
@@ -211,7 +218,8 @@ export class HttpKernel {
                 method: request.method,
                 target: `${url.pathname}${url.search}`,
                 headers,
-                remoteAddress,
+                remoteAddress: remoteAddress ?? '127.0.0.1',
+                peerKnown: remoteAddress !== undefined,
                 encrypted: url.protocol === 'https:',
                 body: request.body as BodySource,
                 raw: null,
@@ -285,7 +293,7 @@ export class HttpKernel {
         } catch (error) {
             // Only reachable for requests that could not be wrapped (a malformed URL) or a failure while sending.
             if (request === null) {
-                response = await renderError(error, null, { debug: false, json: false })
+                response = withFrameworkHeaders(await renderError(error, null, { debug: false, json: false }), fixedSecurityHeaders)
                 await send(prepare(response, false), false, new AbortController().signal, false)
                 return
             }
@@ -313,7 +321,7 @@ export class HttpKernel {
         const method = incoming.method.toUpperCase() as Method
         if (!(methods as readonly string[]).includes(method))
             throw new HttpError(501, `The method ${incoming.method.slice(0, 20)} is not supported.`)
-        const trusted = isTrusted(this.#proxies, incoming.remoteAddress)
+        const trusted = incoming.peerKnown !== false && isTrusted(this.#proxies, incoming.remoteAddress)
         const forwarded = (name: string) => (trusted ? (incoming.headers.get(name)?.split(',')[0]?.trim() ?? null) : null)
         const scheme = forwarded('x-forwarded-proto') ?? (incoming.encrypted ? 'https' : 'http')
         const host = forwarded('x-forwarded-host') || incoming.headers.get('host') || new URL(this.#options.appUrl).host
@@ -383,7 +391,7 @@ export class HttpKernel {
         const { matcher } = this.#options
         const result = matcher.match(request.method === 'HEAD' ? 'GET' : request.method, path, request.url.hostname)
         if (result.kind === 'found') {
-            HttpRequest.attachRoute(request, result.route, result.params)
+            HttpRequest.attachRoute(request, result.route, result.params, result.path ?? path)
             return this.#pipeline(result.route)(request)
         }
         if (result.kind === 'method-not-allowed') {
@@ -416,7 +424,8 @@ export class HttpKernel {
         } catch {
             return null
         }
-        if (decoded.includes('\0')) return null
+        // Dotfiles (`.env`, `.git/`) are never served from the public folder; `.well-known` is.
+        if (decoded.includes('\0') || isHiddenPath(decoded)) return null
         const candidate = normalize(join(root, decoded))
         if (candidate !== root && !candidate.startsWith(root.endsWith(sep) ? root : `${root}${sep}`)) return null
         if (!existsSync(candidate)) return null
@@ -516,8 +525,9 @@ export class HttpKernel {
 
     async #error(error: unknown, request: HttpRequest): Promise<HttpResponse> {
         const { errors } = this.#options
-        const status = (error as { status?: unknown } | null)?.status
-        if (typeof status !== 'number' || status >= 500) errors.report(error, {})
+        // A 4xx the error declares itself (the framework's errors, an error with render()) is not reported; any other is.
+        const status = declaredStatus(error)
+        if (status === null || status >= 500) errors.report(error, {})
         // 1. the error's own render(), 2. the application's renderers, 3. its status, 4. a 500
         try {
             const own = await renderOwn(error, request)
@@ -556,10 +566,11 @@ export class HttpKernel {
         const run = reuse ? last : this.#startHealthRun(checks)
         const failed = await run.failed
         const body = failed.length === 0 ? { status: 'up' } : { status: 'down', failed }
+        // Answered before the global stack, so without securityHeaders(): the fixed ones are set here.
         return new HttpResponse(
             failed.length === 0 ? 200 : 503,
             { kind: 'json', value: body },
-            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+            { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...fixedSecurityHeaders },
         )
     }
 

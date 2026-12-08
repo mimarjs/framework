@@ -2,6 +2,12 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
 import type { HttpKernel } from './kernel.ts'
+import { fixedSecurityHeaders } from './middleware.ts'
+
+/** The fixed security headers, as header lines for the answers this file writes to the socket itself. */
+const securityLines = Object.entries(fixedSecurityHeaders)
+    .map(([name, value]) => `${name}: ${value}\r\n`)
+    .join('')
 
 export interface ServerOptions {
     host: string
@@ -47,7 +53,7 @@ export class HttpServer {
         })
         this.#server.on('clientError', (_error, socket) => {
             if (socket.writable && !socket.writableEnded)
-                socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n')
+                socket.end(`HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n${securityLines}\r\n`)
             else socket.destroy()
         })
     }
@@ -83,7 +89,8 @@ export class HttpServer {
             clearTimeout(timer)
             if (result === 'timeout') {
                 for (const socket of this.#sockets) {
-                    if (socket.writable) socket.end('HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-length: 0\r\n\r\n')
+                    if (socket.writable)
+                        socket.end(`HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\ncontent-length: 0\r\n${securityLines}\r\n`)
                     socket.destroy()
                 }
             }

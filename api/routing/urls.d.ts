@@ -21,7 +21,10 @@ export declare function signedRoute<H extends Handler<any>>(handler: H, ...args:
 export declare function temporarySignedRoute<H extends Handler<any>>(handler: H, lifetime: DurationInput, ...args: RouteArgs<H>): string;
 /** Absolute URLs. */
 export declare const url: Readonly<{
-    /** `url.to('/pricing')`: from the current request's scheme and host, or APP_URL outside a request. */
+    /**
+     * `url.to('/pricing')`: from the current request's scheme and host, or APP_URL outside a request. A URL on another
+     * site (`//evil.com`, another host or scheme) is refused, so a path taken from input cannot turn into a link elsewhere.
+     */
     to(path: string): string;
     /** The absolute URL of `handler`'s route. */
     route<H extends Handler<any>>(handler: H, ...args: RouteArgs<H>): string;

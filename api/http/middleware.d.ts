@@ -49,12 +49,20 @@ export declare class MiddlewareConfig {
  * `next` never throws.
  */
 export declare function compose(stack: readonly Middleware[], last: (request: HttpRequest) => Promise<HttpResponse>, rescue?: (error: unknown, request: HttpRequest) => Promise<HttpResponse>): (request: HttpRequest) => Promise<HttpResponse>;
+/**
+ * The headers `securityHeaders()` sets with its defaults, minus HSTS. Answers made before the global stack runs (the
+ * health route, a 501 for an unknown method, a 400 for a malformed request) carry them as they are.
+ */
+export declare const fixedSecurityHeaders: Readonly<Record<string, string>>;
 /** Sets the headers every response should carry: nosniff, a referrer policy, frame protection, and HSTS on https. */
 export declare const securityHeaders: MiddlewareFactory<[options?: {
     hsts?: boolean;
     frameOptions?: 'DENY' | 'SAMEORIGIN' | false;
 } | undefined]>;
-/** Answers 400 for a Host header that is not the application's host or one of its subdomains. */
+/**
+ * Answers 400 for a request to a host not in `hosts`: `example.com` is that host only, `*.example.com` its subdomains
+ * (not `example.com` itself). The default global stack lists APP_URL's host and its subdomains, outside local and testing.
+ */
 export declare const trustHosts: MiddlewareFactory<[hosts: readonly string[]]>;
 export interface CorsOptions {
     /** Paths CORS applies to, with `*` wildcards. Default: `/api/*`. */
@@ -67,7 +75,10 @@ export interface CorsOptions {
     credentials?: boolean;
     maxAge?: number;
 }
-/** Cross-origin resource sharing, including preflight requests. */
+/**
+ * Cross-origin resource sharing, including preflight requests. With a list of origins, every answer on the CORS paths
+ * says `Vary: Origin`, refusals and requests without an Origin included: the answer depends on that header.
+ */
 export declare const cors: MiddlewareFactory<[options?: CorsOptions | undefined]>;
 /** Answers 403 unless the URL carries a valid signature (from `signedRoute` or `temporarySignedRoute`). */
 export declare const validateSignature: MiddlewareFactory<[]>;

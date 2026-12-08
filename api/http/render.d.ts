@@ -8,7 +8,13 @@ export interface RenderOptions {
     /** The HTML page for an error status (the application's error pages, the debug page); null for the built-in page. */
     page?: (status: number, message: string) => Promise<HttpResponse | null>;
 }
-/** The status a thrown value renders as: its `status` when that is an error status, else 500. */
+/**
+ * The status an error declares for the visitor, or null. Only the framework's errors declare one (`HttpError`, and any
+ * `MimarError` made with a `status`: validation, CSRF, throttling…), and errors that render themselves. Another
+ * library's error with a `status` (an HTTP client's 403 from another service) was not written for the visitor.
+ */
+export declare function declaredStatus(error: unknown): number | null;
+/** The status a thrown value renders as: the error status it declares (see `declaredStatus`), else 500. */
 export declare function statusOf(error: unknown): number;
 /** The text for a status: Not Found, Page Expired… */
 export declare const statusText: (status: number) => string;

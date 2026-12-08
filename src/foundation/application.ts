@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import cluster from 'node:cluster'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { isIP } from 'node:net'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { type AuthMailer, AuthManager, AuthRegistry, type AuthSetup, startAuth } from '../auth/index.ts'
@@ -897,10 +898,15 @@ export class Application implements ScopeApplication, Services {
             }),
             { internal: true },
         )
+        // APP_URL's host and its subdomains (an address has none), as Laravel's TrustHosts; not in local development and
+        // tests, which are reached as localhost, 127.0.0.1 or a test host.
+        const appHost = new URL(config.app.url).hostname
+        const appHosts = appHost.startsWith('[') || isIP(appHost) !== 0 ? [appHost] : [appHost, `*.${appHost}`]
+        const checksHost = config.app.environment !== 'local' && config.app.environment !== 'testing'
         this.#middleware = new MiddlewareConfig({
             global: [
                 securityHeaders(),
-                ...(config.app.environment === 'production' ? [trustHosts([new URL(config.app.url).hostname])] : []),
+                ...(checksHost ? [trustHosts(appHosts)] : []),
                 cors(),
                 maintenance({ mode: this.resolve(MaintenanceMode) }),
                 spoofMethod(),

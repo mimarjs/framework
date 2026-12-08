@@ -13,6 +13,7 @@ const application = setup
             route.get('/form', () => json({ token: session.token() }))
             route.post('/submit', () => json({ ok: true }))
             route.post('/webhooks/stripe', () => json({ ok: true }))
+            route.post('/hooks/a+b', () => json({ ok: true }))
             route.post('/login', () => {
                 session.regenerate()
                 return json({ token: session.token() })
@@ -28,7 +29,7 @@ const application = setup
         })
     })
     .withMiddleware((middleware) => {
-        middleware.web.replace(csrf, csrf({ except: ['/webhooks/*'] }))
+        middleware.web.replace(csrf, csrf({ except: ['/webhooks/*', '/hooks/a+b'] }))
     })
     .create()
 
@@ -62,6 +63,10 @@ describe('csrf', () => {
         ['POST', 'cross-site', 'header', '/submit', 200],
         ['POST', 'none', 'field', '/submit', 200],
         ['POST', null, 'none', '/webhooks/stripe', 200],
+        // csrf() runs after routing: it sees the path of the route that matched, however the client spelled it.
+        ['POST', null, 'none', '/hooks/a%2Bb', 200],
+        ['POST', null, 'none', '/submit/', 419],
+        ['POST', null, 'header', '/submit/', 200],
         ['POST', null, 'header', '/strict', 419],
         ['POST', 'same-origin', 'none', '/strict', 200],
     ]
@@ -172,6 +177,24 @@ describe('rate limiting', () => {
         ;(await instance.get('/api/shared-a')).assertOk()
         ;(await instance.get('/api/shared-b')).assertOk()
         ;(await instance.get('/api/shared-a')).assertTooManyRequests()
+        await instance.app.close()
+    })
+
+    test('an IPv6 client is limited by its /64, an IPv4-mapped address as the IPv4 address', async () => {
+        const instance = await app()
+        // One /64 is one subscriber, however many of its addresses it sends from.
+        for (const ip of ['2001:db8:1:2::1', '2001:0db8:0001:0002::2', '2001:DB8:1:2:ffff:ffff:ffff:ffff'])
+            (await instance.withIp(ip).get('/api/limited')).assertOk()
+        ;(await instance.withIp('2001:db8:1:2:abcd::9').get('/api/limited')).assertTooManyRequests()
+        ;(await instance.withIp('2001:db8:1:3::1').get('/api/limited')).assertOk()
+        ;(await instance.withIp('2001:db8::1').get('/api/limited')).assertOk()
+        for (const ip of ['::FFFF:198.51.100.7', '::ffff:198.51.100.7', '198.51.100.7'])
+            (await instance.withIp(ip).get('/api/limited')).assertOk()
+        ;(await instance.withIp('198.51.100.7').get('/api/limited')).assertTooManyRequests()
+        ;(await instance.withIp('198.51.100.8').get('/api/limited')).assertOk()
+        // A key function that gives null counts by the address the same way.
+        for (let index = 0; index < 2; index++) (await instance.withIp(`2001:db8:9:9::${index + 1}`).get('/api/by-key')).assertOk()
+        ;(await instance.withIp('2001:db8:9:9::3').get('/api/by-key')).assertTooManyRequests()
         await instance.app.close()
     })
 

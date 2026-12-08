@@ -97,7 +97,7 @@ export class RouteTable implements RouteMatcher {
     match(method: Method, path: string, _host: string): MatchResult {
         const segments = normalizePath(path) === '/' ? [] : normalizePath(path).slice(1).split('/')
         const allowed = new Set<Method>()
-        const found = this.#search(this.#root, segments, 0, [], method, allowed)
+        const found = this.#search(this.#root, segments, 0, [], [], method, allowed)
         if (found !== null) return found
         if (allowed.size > 0) return { kind: 'method-not-allowed', allowed: [...allowed] }
         return { kind: 'not-found' }
@@ -209,20 +209,20 @@ export class RouteTable implements RouteMatcher {
         }
     }
 
+    /**
+     * `values` are the decoded parameters found so far; `spelled` the segments so far as `request.path` gives them: a
+     * static segment as the route writes it (`/a%2Bb` matched `/a+b`), a parameter as it was sent.
+     */
     #search(
         node: Node,
         segments: readonly string[],
         index: number,
         values: string[],
+        spelled: readonly string[],
         method: Method,
         allowed: Set<Method>,
     ): MatchResult | null {
-        if (index === segments.length) {
-            const found = this.#accept(node, values, method, allowed)
-            if (found !== null) return found
-            // an empty rest (a mount at its own path is registered separately)
-            return null
-        }
+        if (index === segments.length) return this.#accept(node, values, spelled, method, allowed)
         const raw = segments[index]!
         let decoded: string
         try {
@@ -232,12 +232,12 @@ export class RouteTable implements RouteMatcher {
         }
         const next = node.statics.get(decoded)
         if (next !== undefined) {
-            const found = this.#search(next, segments, index + 1, values, method, allowed)
+            const found = this.#search(next, segments, index + 1, values, [...spelled, decoded], method, allowed)
             if (found !== null) return found
         }
         if (decoded !== '') {
             for (const param of node.params) {
-                const found = this.#search(param.node, segments, index + 1, [...values, decoded], method, allowed)
+                const found = this.#search(param.node, segments, index + 1, [...values, decoded], [...spelled, raw], method, allowed)
                 if (found !== null) return found
             }
         }
@@ -252,13 +252,13 @@ export class RouteTable implements RouteMatcher {
                     }
                 })
                 .join('/')
-            const found = this.#accept(node.rest, [...values, rest], method, allowed)
+            const found = this.#accept(node.rest, [...values, rest], [...spelled, ...segments.slice(index)], method, allowed)
             if (found !== null) return found
         }
         return null
     }
 
-    #accept(node: Node, values: readonly string[], method: Method, allowed: Set<Method>): MatchResult | null {
+    #accept(node: Node, values: readonly string[], spelled: readonly string[], method: Method, allowed: Set<Method>): MatchResult | null {
         if (node.routes.size === 0) return null
         const entry = node.routes.get(method)
         const candidates = entry === undefined ? [...node.routes.values()] : [entry]
@@ -273,7 +273,7 @@ export class RouteTable implements RouteMatcher {
                 if (name !== '*') params[name] = value
             })
             if (!valid) continue
-            if (entry !== undefined) return { kind: 'found', route: candidate.route, params }
+            if (entry !== undefined) return { kind: 'found', route: candidate.route, params, path: `/${spelled.join('/')}` }
             for (const one of candidate.route.methods) allowed.add(one)
         }
         return null
