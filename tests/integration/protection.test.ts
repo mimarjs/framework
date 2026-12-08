@@ -180,7 +180,7 @@ describe('rate limiting', () => {
         await instance.app.close()
     })
 
-    test('an IPv6 client is limited by its /64, an IPv4-mapped address as the IPv4 address', async () => {
+    test('an IPv6 client is limited by its /64, an IPv4-mapped or NAT64 address as the IPv4 address', async () => {
         const instance = await app()
         // One /64 is one subscriber, however many of its addresses it sends from.
         for (const ip of ['2001:db8:1:2::1', '2001:0db8:0001:0002::2', '2001:DB8:1:2:ffff:ffff:ffff:ffff'])
@@ -192,6 +192,11 @@ describe('rate limiting', () => {
             (await instance.withIp(ip).get('/api/limited')).assertOk()
         ;(await instance.withIp('198.51.100.7').get('/api/limited')).assertTooManyRequests()
         ;(await instance.withIp('198.51.100.8').get('/api/limited')).assertOk()
+        // A NAT64 gateway (64:ff9b::/96) carries IPv4 clients: each counts as its IPv4 address, not as the gateway's /64.
+        for (const ip of ['64:ff9b::203.0.113.1', '64:FF9B::CB00:7101', '203.0.113.1'])
+            (await instance.withIp(ip).get('/api/limited')).assertOk()
+        ;(await instance.withIp('64:ff9b::203.0.113.1').get('/api/limited')).assertTooManyRequests()
+        ;(await instance.withIp('64:ff9b::203.0.113.2').get('/api/limited')).assertOk()
         // A key function that gives null counts by the address the same way.
         for (let index = 0; index < 2; index++) (await instance.withIp(`2001:db8:9:9::${index + 1}`).get('/api/by-key')).assertOk()
         ;(await instance.withIp('2001:db8:9:9::3').get('/api/by-key')).assertTooManyRequests()
