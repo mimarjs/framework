@@ -68,6 +68,10 @@ export const urlAttributes: readonly string[] = Object.freeze([
 /** SVG elements that set another attribute over time: their to, from, by and values can be URLs. */
 export const animationElements: readonly string[] = Object.freeze(['animate', 'set', 'animatemotion', 'animatetransform'])
 
+/** Start tags after which a browser reads what follows in another way: inserted markup with one is read again. */
+const opensReading =
+    /<(?:svg|math|noscript|script|style|textarea|title|xmp|iframe|noembed|noframes|plaintext|template|select)(?![^\t\n\f\r />])/i
+
 /** In HTML, elements whose content is not markup: it ends only at the element's own end tag (<plaintext> never ends). */
 const rawElements: readonly string[] = Object.freeze([
     'script',
@@ -80,6 +84,9 @@ const rawElements: readonly string[] = Object.freeze([
     'noframes',
     'plaintext',
 ])
+
+/** The attributes whose values decide how the reader reads a tag (its type, encoding, http-equiv, or <font>'s). */
+const readAttributes: readonly string[] = Object.freeze(['type', 'encoding', 'http-equiv', 'color', 'face', 'size'])
 
 /** HTML start tags that end SVG and MathML content (and <font> with color, face or size). */
 const breakout: readonly string[] = Object.freeze(
@@ -127,7 +134,9 @@ const outsideTags: readonly string[] = Object.freeze(
 )
 
 /** HTML's white space. Other spaces, such as U+00A0, are part of names and values. */
-const space = /[\t\n\f\r ]/
+function space(character: string | undefined): boolean {
+    return character === ' ' || character === '\n' || character === '\t' || character === '\f' || character === '\r'
+}
 
 const heading = /^h[1-6]$/
 
@@ -145,25 +154,65 @@ const insideScript = `A value inside <script> is inserted as a complete JSON lit
 const noscriptEnd =
     'A value cannot follow a </noscript that does not end the <noscript> element as markup: with scripting on, a browser ends the element there, and reads the rest of the template in another way than html does. Keep </noscript out of attributes, comments and elements such as <style> inside <noscript>.'
 
-/** The named character references that make characters a scheme check must see. No other one makes ASCII letters. */
+/**
+ * The named character references that make ASCII characters: all of them, from the HTML standard's table. The checks
+ * look only at ASCII (schemes, refresh syntax, types, encodings), so any other reference may stay as it is written.
+ */
 const references: Readonly<Record<string, string>> = Object.freeze({
-    Tab: '\t',
+    AMP: '&',
+    DiacriticalGrave: '`',
+    GT: '>',
+    Hat: '^',
+    LT: '<',
     NewLine: '\n',
-    colon: ':',
-    plus: '+',
-    period: '.',
-    fjlig: 'fj',
-    // a refresh drops the quotes around its URL
-    quot: '"',
-    apos: "'",
+    QUOT: '"',
+    Tab: '\t',
+    UnderBar: '_',
+    VerticalLine: '|',
     amp: '&',
+    apos: "'",
+    ast: '*',
+    bsol: '\\',
+    colon: ':',
+    comma: ',',
+    commat: '@',
+    dollar: '$',
+    equals: '=',
+    excl: '!',
+    fjlig: 'fj',
+    grave: '`',
+    gt: '>',
+    lbrace: '{',
+    lbrack: '[',
+    lcub: '{',
+    lowbar: '_',
+    lpar: '(',
+    lsqb: '[',
+    lt: '<',
+    midast: '*',
+    num: '#',
+    percnt: '%',
+    period: '.',
+    plus: '+',
+    quest: '?',
+    quot: '"',
+    rbrace: '}',
+    rbrack: ']',
+    rcub: '}',
+    rpar: ')',
+    rsqb: ']',
+    semi: ';',
+    sol: '/',
+    verbar: '|',
+    vert: '|',
 })
 
-/** References a browser reads without their `;`, in an attribute unless a letter, a digit or `=` follows. */
-const legacy: readonly string[] = Object.freeze(['quot', 'amp'])
+/** Of those, the ones a browser reads without their `;`, in an attribute unless a letter, a digit or `=` follows. */
+const legacy: readonly string[] = Object.freeze(['AMP', 'GT', 'LT', 'QUOT', 'amp', 'gt', 'lt', 'quot'])
 
 /** An attribute value as written in markup, with the character references a scheme check needs read. */
 export function decodeReferences(text: string): string {
+    if (!text.includes('&')) return text
     const pattern = /&#(\d+);?|&#x([\da-f]+);?|&([a-z][a-z\d]*)(;?)/gi
     return text.replace(pattern, (whole, decimal?: string, hex?: string, name?: string, semicolon?: string, at?: number) => {
         if (name !== undefined) {
@@ -177,6 +226,12 @@ export function decodeReferences(text: string): string {
     })
 }
 
+/** `text` from its last `<`, where a tag that a value could complete starts; empty when it has none. */
+function tail(text: string): string {
+    const at = text.lastIndexOf('<')
+    return at === -1 ? '' : text.slice(at)
+}
+
 /**
  * Whether `text` holds `tag` (such as `</script`) at `index`, followed by white space, `/` or `>`. At the end of the
  * text it counts unless `followed` is set: the value that comes next could end the name.
@@ -184,7 +239,7 @@ export function decodeReferences(text: string): string {
 function tagAt(text: string, index: number, tag: string, followed = false): boolean {
     if (text.slice(index, index + tag.length).toLowerCase() !== tag) return false
     const next = text[index + tag.length]
-    return next === undefined ? !followed : space.test(next) || next === '/' || next === '>'
+    return next === undefined ? !followed : space(next) || next === '/' || next === '>'
 }
 
 /** Whether a <script> with this type attribute holds JavaScript or JSON (else it is a data block, which is not run). */
@@ -223,7 +278,7 @@ export class Reader {
     #open: AttributePlace | null = null
     /** A `/` was the last thing read in the tag: `/>` closes an SVG or MathML element. */
     #slash = false
-    /** The tag's attributes by name: the first value of each, null when it holds a value from the template. */
+    /** The tag's read attributes by name: the first value of each, null when it holds a value from the template. */
     #values = new Map<string, string | null>()
     /** The tag holds an object of attributes. */
     #objects = false
@@ -241,6 +296,8 @@ export class Reader {
     #cdata: 'sure' | 'unsure' | 'inserted' = 'sure'
     /** Inside an HTML <noscript>, read as markup (as a browser with scripting off reads it). */
     #noscript = false
+    /** A <select> may be open: browsers differ on whether <svg> and <math> start SVG and MathML content in it. */
+    #select = false
 
     // SVG and MathML
     readonly #stack: Entry[] = []
@@ -271,7 +328,7 @@ export class Reader {
             if (this.#noscript && character === '<' && tagAt(text, index, '</noscript') && !this.#endsNoscript()) this.#unsure(noscriptEnd)
             switch (this.#mode) {
                 case 'text':
-                    index = this.#markup(text, index)
+                    index = character === '<' ? this.#markup(text, index) : this.#skip(text, index, '<')
                     break
                 case 'comment':
                     if (text.startsWith('-->', index)) {
@@ -280,10 +337,11 @@ export class Reader {
                     } else if (text.startsWith('--!>', index)) {
                         this.#mode = 'text'
                         index += 3
-                    }
+                    } else index = this.#skip(text, index, '-')
                     break
                 case 'declaration':
                     if (character === '>') this.#mode = 'text'
+                    else index = this.#skip(text, index, '>')
                     break
                 case 'cdata':
                     if (text.startsWith(']]>', index)) {
@@ -306,21 +364,21 @@ export class Reader {
                     this.#named = false
                     if (character === '>') this.#mode = this.#complete()
                     else if (character === '/') this.#slash = true
-                    else if (!space.test(character)) {
+                    else if (!space(character)) {
                         this.#attribute = character.toLowerCase()
                         this.#slash = false
                         this.#mode = 'name'
                     } else this.#slash = false
                     break
                 case 'name':
-                    if (character === '=' || character === '>' || character === '/' || space.test(character)) this.#nameRead()
+                    if (character === '=' || character === '>' || character === '/' || space(character)) this.#nameRead()
                     if (character === '=') this.#mode = 'beforeValue'
                     else if (character === '>') this.#mode = this.#complete()
-                    else if (space.test(character)) this.#mode = 'afterName'
+                    else if (space(character)) this.#mode = 'afterName'
                     else if (character === '/') {
                         this.#slash = true
                         this.#mode = 'tag'
-                    } else this.#attribute += character.toLowerCase()
+                    } else index = this.#name(text, index)
                     break
                 case 'afterName':
                     if (character === '=') this.#mode = 'beforeValue'
@@ -328,7 +386,7 @@ export class Reader {
                     else if (character === '/') {
                         this.#slash = true
                         this.#mode = 'tag'
-                    } else if (!space.test(character)) {
+                    } else if (!space(character)) {
                         this.#attribute = character.toLowerCase()
                         this.#slash = false
                         this.#mode = 'name'
@@ -342,7 +400,7 @@ export class Reader {
                         this.#open = null
                         this.#mode = 'quoted'
                     } else if (character === '>') this.#mode = this.#complete()
-                    else if (!space.test(character)) {
+                    else if (!space(character)) {
                         this.#valueAt = index
                         this.#mode = 'unquoted'
                     }
@@ -353,10 +411,10 @@ export class Reader {
                         else this.#valueRead(text.slice(this.#valueAt, index))
                         this.#open = null
                         this.#mode = 'tag'
-                    }
+                    } else index = this.#skip(text, index, this.#quote)
                     break
                 case 'unquoted':
-                    if (space.test(character) || character === '>') {
+                    if (space(character) || character === '>') {
                         this.#valueRead(text.slice(this.#valueAt, index))
                         this.#mode = character === '>' ? this.#complete() : 'tag'
                     }
@@ -385,10 +443,11 @@ export class Reader {
 
     /**
      * Markup from a value, inserted as it is: read as static text where how a browser reads it decides how it reads the
-     * rest (inside <svg>, <math> and <noscript>, or markup that opens them). Returns why it cannot go here, if so.
+     * rest (inside <svg>, <math> and <noscript>, or markup that opens them or an element whose content is not markup).
+     * Returns why it cannot go here, if so.
      */
     insert(markup: string): string | null {
-        if (this.#stack.length === 0 && !this.#noscript && !/<(?:svg|math)/i.test(markup)) return null
+        if (this.#stack.length === 0 && !this.#noscript && !opensReading.test(markup)) return null
         return this.read(markup, true)
     }
 
@@ -398,7 +457,7 @@ export class Reader {
         const text = this.#last
         switch (this.#mode) {
             case 'text':
-                if (/<\/?$/.test(text)) return { kind: 'refused', reason: tagName }
+                if (/^<\/?$/.test(tail(text))) return { kind: 'refused', reason: tagName }
                 if (this.#inForeignScript()) return { kind: 'refused', reason: foreignScript }
                 return { kind: 'text' }
             case 'cdata':
@@ -444,7 +503,7 @@ export class Reader {
             case 'quoted': {
                 const attribute = this.#attribute
                 if (this.#noscript) {
-                    const end = /<(?:\/([a-z]*))?$/i.exec(text)
+                    const end = /^<(?:\/([a-z]*))?$/i.exec(tail(text))
                     if (end !== null && 'noscript'.startsWith((end[1] ?? '').toLowerCase())) {
                         return { kind: 'refused', reason: 'A value inside <noscript> cannot follow "<" or "</": it could end the element.' }
                     }
@@ -497,7 +556,7 @@ export class Reader {
                 return { kind: 'refused', reason: 'A value cannot go inside <!…> or <?…>.' }
             case 'raw':
                 if (this.#raw === 'script') {
-                    if (/["'`]$/.test(text) || /^["'`]/.test(next)) {
+                    if (/["'`]/.test(text.slice(-1)) || /^["'`]/.test(next)) {
                         return {
                             kind: 'refused',
                             reason: `A value inside <script> is inserted as a complete JSON literal, quotes included: remove the quotes around \${…}.`,
@@ -518,7 +577,7 @@ export class Reader {
                     return { kind: 'refused', reason: 'A value cannot go inside <style>. Use a class, or a style="…" attribute.' }
                 }
                 // the value could complete the element's end tag
-                if (/<(\/[a-zA-Z]*)?$/.test(text)) return { kind: 'refused', reason: tagName }
+                if (/^<(\/[a-zA-Z]*)?$/.test(tail(text))) return { kind: 'refused', reason: tagName }
                 return { kind: 'text' }
         }
     }
@@ -542,9 +601,39 @@ export class Reader {
         return open
     }
 
+    /**
+     * The index of the character before the next `stop` after `index`, or before the next `<` inside <noscript>, where
+     * a `</noscript` matters in every mode: the characters between change nothing.
+     */
+    #skip(text: string, index: number, stop: string, other = stop): number {
+        const tag = this.#noscript ? '<' : stop
+        let at = index + 1
+        while (at < text.length) {
+            const character = text[at]
+            if (character === stop || character === other || character === tag) break
+            at++
+        }
+        return at - 1
+    }
+
+    /** Reads an attribute name on from `index`; returns the index of the last character it took. */
+    #name(text: string, index: number): number {
+        let end = index + 1
+        while (end < text.length) {
+            const character = text[end]
+            if (character === '=' || character === '>' || character === '/' || space(character)) break
+            if (character === '<' && this.#noscript) break
+            end++
+        }
+        const name = text.slice(index, end)
+        // a character at a time, as a browser lowers each: the same as all at once for printable ASCII
+        if (/^[ -~]*$/.test(name)) this.#attribute += name.toLowerCase()
+        else for (const unit of name.split('')) this.#attribute += unit.toLowerCase()
+        return end - 1
+    }
+
     /** Reads markup at a `<` in text; returns the index of the last character it took. */
     #markup(text: string, index: number): number {
-        if (text[index] !== '<') return index
         const next = text[index + 1]
         if (text.startsWith('!--', index + 1)) {
             // `<!-->` and `<!--->` are whole, empty comments
@@ -564,10 +653,14 @@ export class Reader {
             this.#mode = 'declaration'
             return index
         }
-        const match = /^(\/?)([a-zA-Z][^\t\n\f\r />]*)/.exec(text.slice(index + 1))
-        if (match !== null) {
-            this.#openTag(match[2]!, match[1] === '/')
-            return index + match[0].length
+        // a tag: `/` for an end tag, then a letter and the name up to white space, `/` or `>`
+        const closing = next === '/'
+        const start = closing ? index + 2 : index + 1
+        if (/[a-zA-Z]/.test(text[start] ?? '')) {
+            let end = start + 1
+            while (end < text.length && !space(text[end]) && text[end] !== '/' && text[end] !== '>') end++
+            this.#openTag(text.slice(start, end), closing)
+            return end - 1
         }
         if (next === '/' && index + 2 < text.length) {
             // `</>` is dropped; `</` followed by anything but a letter is a comment up to `>`
@@ -585,7 +678,7 @@ export class Reader {
                 this.#openTag(this.#raw, true)
                 return index + this.#raw.length + 1
             }
-            return index
+            return this.#skip(text, index, '<')
         }
         if (character === '>') {
             if (this.#escaping !== 'none' && text.slice(Math.max(0, index - 2), index) === '--') this.#escaping = 'none'
@@ -606,7 +699,7 @@ export class Reader {
             this.#escaping = 'escaped'
             return index + 8
         }
-        return index
+        return this.#skip(text, index, '<', '>')
     }
 
     #openTag(name: string, end: boolean): void {
@@ -615,15 +708,20 @@ export class Reader {
         this.#closing = end
         this.#named = true
         this.#slash = false
-        this.#values = new Map()
+        this.#values.clear()
         this.#objects = false
         this.#contents = []
     }
 
-    /** An attribute name was read. */
+    /**
+     * An attribute name was read. A browser keeps the first attribute of each name: after an object of attributes,
+     * which may hold the same name, the static value is unknown (null), as a value from a gap is. Only the attributes
+     * whose values the reader reads are kept.
+     */
     #nameRead(): void {
-        this.#first = !this.#values.has(this.#attribute)
-        if (this.#first) this.#values.set(this.#attribute, '')
+        const name = this.#attribute
+        this.#first = readAttributes.includes(name) && !this.#values.has(name)
+        if (this.#first) this.#values.set(name, this.#objects ? null : '')
     }
 
     /** The static value of the attribute being read. */
@@ -650,6 +748,7 @@ export class Reader {
         if (this.#closing) {
             this.#end(this.#tag)
             if (this.#tag === 'noscript') this.#noscript = false
+            if (this.#tag === 'select') this.#select = false
             return 'text'
         }
         return this.#start(this.#tag, selfClosing)
@@ -735,8 +834,8 @@ export class Reader {
 
     /** Whether an element in SVG or MathML is an integration point. */
     #point(name: string, namespace: 'svg' | 'math'): Entry['point'] {
-        if (namespace === 'svg') return ['foreignobject', 'desc', 'title'].includes(name) ? 'html' : null
-        if (['mi', 'mo', 'mn', 'ms', 'mtext'].includes(name)) return 'text'
+        if (namespace === 'svg') return name === 'foreignobject' || name === 'desc' || name === 'title' ? 'html' : null
+        if (name === 'mi' || name === 'mo' || name === 'mn' || name === 'ms' || name === 'mtext') return 'text'
         const encoding = this.#values.get('encoding')?.toLowerCase()
         return name === 'annotation-xml' && (encoding === 'text/html' || encoding === 'application/xhtml+xml') ? 'html' : null
     }
@@ -758,9 +857,11 @@ export class Reader {
     /** A start tag read by HTML's rules. */
     #htmlStart(name: string, selfClosing: boolean): Mode {
         if (name === 'svg' || name === 'math') {
+            if (this.#select) this.#foreignInSelect(name)
             if (!selfClosing) this.#stack.push({ name, namespace: name, point: null, inexact: false })
             return 'text'
         }
+        if (name === 'select') this.#select = true
         if (this.#stack.length > 0) this.#regionStart(name)
         if (name === 'noscript') {
             this.#noscript = true
@@ -776,6 +877,21 @@ export class Reader {
             this.#from = this.#index + 1
         }
         return 'raw'
+    }
+
+    /**
+     * <svg> or <math> inside a <select>: a browser that reads the <select>'s content by the rules for it drops the tag,
+     * and one that reads it as other content starts SVG or MathML content.
+     */
+    #foreignInSelect(name: string): void {
+        const content = name === 'svg' ? 'SVG' : 'MathML'
+        if (this.#inserting) {
+            this.#refusal = `Markup with <${name}> cannot go inside <select>: browsers differ on whether it starts ${content} content there. Put the <${name}> outside the <select>.`
+        } else {
+            this.#unsure(
+                `A value cannot follow <${name}> inside <select>: browsers differ on whether it starts ${content} content there, and read the rest of the template in different ways. Put the <${name}> outside the <select>.`,
+            )
+        }
     }
 
     /** An HTML start tag inside an integration point: the HTML elements it opens and closes there. */
@@ -869,6 +985,12 @@ export class Reader {
                     return
                 }
                 this.#htmlEnd(name)
+                return
+            }
+            if (entry.point !== null && entry.inexact && index < stack.length - 1) {
+                // a browser may have opened HTML elements again in the point's content, below the ones above it: the
+                // end tag stops at them
+                this.#unsure(this.#doubtAfter(`</${name}>`, 'after elements that were not closed in order'))
                 return
             }
             if (entry.name === name) {

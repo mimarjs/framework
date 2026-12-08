@@ -76,6 +76,21 @@ interface Page {
     readonly appUrl: string
 }
 
+/**
+ * APP_URL's origin, which a canonical URL starts with. Its path is not kept, as in every absolute URL the framework
+ * builds on APP_URL (route URLs and the links in mail).
+ */
+function appOrigin(appUrl: string): string {
+    const url = URL.parse(appUrl)
+    if (url === null || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+        throw new MimarError(
+            'E_INVALID_APP_URL',
+            `canonical: true builds the page's URL on APP_URL, which must be an http or https URL such as https://example.com, not "${appUrl}".`,
+        )
+    }
+    return url.origin
+}
+
 function tags(data: HeadData, page: Page | null): Tag[] {
     // A function, so `$&` and `$'` in a title are text rather than replacement patterns.
     const title = data.title === undefined ? undefined : (data.titleTemplate ?? '%s').replace('%s', () => data.title!)
@@ -84,7 +99,7 @@ function tags(data: HeadData, page: Page | null): Tag[] {
         data.canonical === true
             ? page === null
                 ? undefined
-                : `${new URL(page.appUrl).origin}${page.url.pathname}`
+                : `${appOrigin(page.appUrl)}${page.url.pathname}`
             : data.canonical || undefined
     const og = { title, description: data.description, url: canonical, ...data.og }
     const list: Tag[] = []

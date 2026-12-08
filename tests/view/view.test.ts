@@ -190,6 +190,23 @@ describe('html: escaping by context', () => {
             html`<meta ${{ 'http-equiv': 'refresh', content: `0; ${js}` }}>`.toString(),
             '<meta http-equiv="refresh" content="about:invalid#unsafe">',
         )
+        // the content of an object is checked once the tag shows it is a refresh, wherever http-equiv is
+        const content = { content: `0;url=${js}` }
+        assert.equal(html`<meta http-equiv="refresh" ${content}>`.toString(), '<meta http-equiv="refresh" content="about:invalid#unsafe">')
+        assert.equal(html`<meta ${content} http-equiv="refresh">`.toString(), '<meta content="about:invalid#unsafe" http-equiv="refresh">')
+        assert.equal(
+            html`<meta ${content} ${{ 'http-equiv': 'refresh' }}>`.toString(),
+            '<meta content="about:invalid#unsafe" http-equiv="refresh">',
+        )
+        // an http-equiv that may come from an object makes the static content a refresh too
+        assert.equal(
+            html`<meta ${{ 'http-equiv': 'refresh' }} content="0;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta ${{ 'http-equiv': 'refresh' }} http-equiv="x" content="0;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" http-equiv="x" content="about:invalid#unsafe">',
+        )
         assert.equal(
             html`<meta http-equiv="refresh" content="${5}; url=${'/next?a=1&b=2'}">`.toString(),
             '<meta http-equiv="refresh" content="5; url=/next?a=1&amp;b=2">',
@@ -202,6 +219,20 @@ describe('html: escaping by context', () => {
         assert.equal(
             html`<meta http-equiv="refresh" content="0;url=&quot ${js}">`.toString(),
             '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        // every named reference that makes an ASCII character is read
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0&semi;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta http-equiv="refresh" content="0;url&equals;${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        // names are case-sensitive: &EQUALS; is not one, and a browser reads this URL as a relative one
+        assert.equal(
+            html`<meta http-equiv="&#x52;efresh" content="0;URL&EQUALS;${js}">`.toString(),
+            '<meta http-equiv="&#x52;efresh" content="0;URL&EQUALS;javascript:alert(1)">',
         )
         // other meta tags are not refreshes
         assert.equal(
@@ -292,12 +323,46 @@ describe('html: SVG and MathML', () => {
             `<svg><font><title><a href="${unsafe}">x</a></title></font></svg>`,
         )
         assert.throws(() => html`<svg><font ${{ color: 'red' }}><title></title></font></svg>`, refused)
+        // an encoding written with references is read
+        assert.throws(
+            () =>
+                html`<math><annotation-xml encoding="text&sol;html"><textarea><a title="</textarea><img src=x onerror='${'alert(1)'}'>"></textarea></annotation-xml></math>`,
+            { ...refused, message: /event handler attribute onerror/ },
+        )
         // </svg> and </foreignObject> end their elements
         assert.equal(html`<svg></svg><title>${'</title>'}</title>`.toString(), '<svg></svg><title>&lt;/title&gt;</title>')
         assert.equal(
             html`<svg><foreignObject><p>${'<'}</p></foreignObject><title><a href="${js}">x</a></title></svg>`.toString(),
             `<svg><foreignObject><p>&lt;</p></foreignObject><title><a href="${unsafe}">x</a></title></svg>`,
         )
+    })
+
+    test('integration points, self-closing tags and the HTML tags that end the content are read as the standard says', () => {
+        const htmlStyle = { ...refused, message: 'A value cannot go inside <style>. Use a class, or a style="…" attribute.' }
+        const foreignStyle = { ...refused, message: /^A value cannot go inside <script> or <style> within <svg> or <math>/ }
+        const style = (prefix: string) => () => template([`${prefix}<style>`, '</style>'], 'x')
+        // <font> ends SVG and MathML content with color, face or size, and only then
+        for (const attribute of ['color', 'face', 'size']) assert.throws(style(`<svg><font ${attribute}="1">`), htmlStyle, attribute)
+        assert.throws(style('<svg><font class="x">'), foreignStyle)
+        // <annotation-xml> holds HTML with these encodings, in any case
+        for (const encoding of ['text/html', 'TEXT/HTML', 'application/xhtml+xml'])
+            assert.throws(style(`<math><annotation-xml encoding="${encoding}">`), htmlStyle, encoding)
+        assert.throws(style('<math><annotation-xml encoding="application/mathml+xml">'), foreignStyle)
+        assert.throws(style('<math><annotation-xml>'), foreignStyle)
+        // <svg> inside <annotation-xml> is SVG whatever the encoding, with its own integration points; elsewhere in
+        // MathML it is a MathML element
+        assert.throws(style('<math><annotation-xml><svg>'), foreignStyle)
+        assert.throws(style('<math><annotation-xml><svg><foreignObject>'), htmlStyle)
+        assert.throws(style('<math><mrow><svg><foreignObject>'), foreignStyle)
+        // the MathML text integration points hold HTML start tags, except <mglyph> and <malignmark>
+        for (const point of ['mi', 'mo', 'mn', 'ms', 'mtext']) assert.throws(style(`<math><${point}>`), htmlStyle, point)
+        assert.throws(style('<math><mi><mglyph>'), foreignStyle)
+        assert.throws(style('<math><mtext><malignmark>'), foreignStyle)
+        // a self-closing tag in SVG or MathML holds nothing
+        assert.throws(style('<svg><foreignObject/>'), foreignStyle)
+        assert.throws(style('<svg><desc/>'), foreignStyle)
+        assert.throws(style('<math><mi/>'), foreignStyle)
+        assert.throws(style('<svg><foreignObject>'), htmlStyle)
     })
 
     test('SVG animation attributes are checked like URLs', () => {
@@ -329,8 +394,34 @@ describe('html: SVG and MathML', () => {
         })
         assert.throws(() => html`<svg><foreignObject><table><tr><td>${'x'}</td></tr></table></foreignObject></svg>`, unsure)
         assert.throws(() => html`<svg><foreignObject><p><b>x</p>y</foreignObject><title><a href="${js}">x</a></title></svg>`, unsure)
+        // a browser opens <b> again before the <svg>: the end tags inside the <svg> stop at it
+        assert.throws(() => html`<math><mi><p><b></p><svg><foreignObject>x</foreignObject><script></math>${'alert(1)'}`, unsure)
+        assert.throws(() => html`<math><mi><p><b></p><svg><script></mi>${'alert(1)'}`, unsure)
+        assert.equal(
+            html`<math><mi><p><b></p><svg><g></g></svg>${'x'}</mi></math>`.toString(),
+            '<math><mi><p><b></p><svg><g></g></svg>x</mi></math>',
+        )
         // values before the doubt are fine
         assert.equal(html`<svg><text>${'a'}</text></g></svg>`.toString(), '<svg><text>a</text></g></svg>')
+    })
+
+    test('inside <select>, values after <svg> or <math> are refused: browsers differ on whether it starts their content', () => {
+        assert.throws(() => html`<select><svg><textarea><a title="</textarea><img src=x onerror='${'alert(1)'}'>"></a>`, {
+            ...refused,
+            message:
+                'A value cannot follow <svg> inside <select>: browsers differ on whether it starts SVG content there, and read the rest of the template in different ways. Put the <svg> outside the <select>.',
+        })
+        assert.throws(() => html`<SELECT name="a"><option>x<math><mi>${'y'}</mi></math>`, refused)
+        assert.throws(() => html`<select>${html.raw('<svg>')}<a href="${js}">x</a>`, {
+            ...refused,
+            message:
+                'Markup with <svg> cannot go inside <select>: browsers differ on whether it starts SVG content there. Put the <svg> outside the <select>.',
+        })
+        // after the <select> ends, <svg> is read as usual
+        assert.equal(
+            html`<select><option>${'a'}</option></select><svg><title>${'b'}</title></svg>`.toString(),
+            '<select><option>a</option></select><svg><title>b</title></svg>',
+        )
     })
 
     test('markup from another template is read where it lands', () => {
@@ -355,6 +446,21 @@ describe('html: SVG and MathML', () => {
             html`<div>${html.raw('<svg>')}<title><a href="${js}">x</a></title></div>`.toString(),
             `<div><svg><title><a href="${unsafe}">x</a></title></div>`,
         )
+        // markup that opens an element whose content is not markup, or <noscript>
+        for (const element of ['noscript', 'xmp', 'iframe', 'noembed', 'noframes', 'title', 'textarea']) {
+            assert.throws(
+                () =>
+                    template(
+                        ['', `<a title="</${element}><img src=x onerror='`, `'>"></a></${element}>`],
+                        html.raw(`<${element}>`),
+                        'alert(1)',
+                    ),
+                refused,
+                element,
+            )
+        }
+        assert.throws(() => html`${html.raw('<script>')}var a = "x ${'y'} z"</script>`, refused)
+        assert.throws(() => html`${html.raw('<STYLE media="print">')}${'x'}</style>`, refused)
     })
 })
 
@@ -368,13 +474,31 @@ describe('html: JavaScript in <script>', () => {
         })
         assert.throws(() => html`<script>var a = 'x ${'y'} z'</script>`, json)
         assert.throws(() => html`<script>var a = \`x ${'y'} z\`</script>`, json)
+        const quotes = {
+            code: 'E_UNSAFE_INTERPOLATION',
+            message: `A value inside <script> is inserted as a complete JSON literal, quotes included: remove the quotes around \${…}.`,
+        }
+        assert.throws(() => html`<script>var a = "${'y'} b"</script>`, quotes)
+        assert.throws(() => html`<script>var a = 'b ${'y'}'</script>`, quotes)
+        assert.throws(() => html`<script>var a = \`${'y'}\`</script>`, quotes)
         assert.throws(() => html`<script>var a = \`\${b} ${'y'}\`</script>`, json)
         assert.throws(() => html`<script>// note ${'y'}\n</script>`, json)
         assert.throws(() => html`<script>/* ${'y'} */</script>`, json)
+        assert.throws(() => html`<script>#!/usr/bin/env node ${'y'}\n</script>`, json)
+        assert.throws(() => html`<script>a\n--> ${'y'}\n</script>`, json)
         assert.throws(() => html`<script>var a = /x ${'y'}/</script>`, json)
         assert.throws(() => html`<script>var a = b <!-- ${'y'}\n</script>`, json)
         assert.throws(() => html`<script type="module">var a = "x ${'y'}"</script>`, json)
         assert.throws(() => html`<script type="application/json">{"a": "x ${'y'}"}</script>`, json)
+        // a type written with references is read
+        assert.throws(() => html`<script type="text&sol;javascript">var a = "x ${'y'} z"</script>`, json)
+        // the first type attribute counts: one from an object before the static one may make it JavaScript
+        assert.throws(() => html`<script ${{ type: 'text/javascript' }} type="text/x-template">var a = "x ${'y'} z"</script>`, json)
+        // after } a / divides in an expression and starts a regular expression after a block: both readings count
+        assert.throws(() => html`<script>if (a) {} / ${1} /.test(b)</script>`, json)
+        assert.throws(() => html`<script>x = {} / 2; y = "/ ${1}"</script>`, json)
+        // a regular expression after export default
+        assert.throws(() => html`<script type="module">export default /"/; window.x = "a ${';alert(1);'} b"; //"</script>`, json)
     })
 
     test('a value in code is allowed, also inside the substitutions of a template literal and after a regular expression', () => {
@@ -389,10 +513,30 @@ describe('html: JavaScript in <script>', () => {
             `<script>var a = 2 / 2, b = '/'; f("x")</script>`,
         )
         assert.equal(html`<script>var a = /'/g; // it's\nf(${1})</script>`.toString(), `<script>var a = /'/g; // it's\nf(1)</script>`)
+        assert.equal(
+            html`<script type="module">export default /"/; f(${1})</script>`.toString(),
+            '<script type="module">export default /"/; f(1)</script>',
+        )
+        // after these words a / starts a regular expression
+        for (const word of ['return', 'typeof', 'instanceof', 'in', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'extends']) {
+            assert.equal(template([`<script>${word} /"/; f(`, ')</script>'], 1), `<script>${word} /"/; f(1)</script>`, word)
+        }
+        // after a property of that name it divides
+        assert.equal(html`<script>a = b.return / ${1} / 2</script>`.toString(), '<script>a = b.return / 1 / 2</script>')
+        // and after a number, its decimal point included
+        assert.equal(html`<script>a = 1. / ${1} / 2.5</script>`.toString(), '<script>a = 1. / 1 / 2.5</script>')
+        // `#!` at the very start ends with its line
+        assert.equal(html`<script>#!/usr/bin/env node\nf(${1})</script>`.toString(), '<script>#!/usr/bin/env node\nf(1)</script>')
+        // `-->` starts a comment only at the start of a line
+        assert.equal(html`<script>while (i --> ${0}) f()</script>`.toString(), '<script>while (i --> 0) f()</script>')
         // a script that is neither JavaScript nor JSON is not read as JavaScript
         assert.equal(
             html`<script type="text/x-template"><p>It's ${'x'}</p></script>`.toString(),
             `<script type="text/x-template"><p>It's "x"</p></script>`,
+        )
+        assert.equal(
+            html`<script type="text/x-template" ${{ type: 'module' }}><p>It's ${'x'}</p></script>`.toString(),
+            `<script type="text/x-template" type="module"><p>It's "x"</p></script>`,
         )
     })
 

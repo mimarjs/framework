@@ -741,6 +741,9 @@ const shapes: readonly (readonly Piece[])[] = [
     ['<script>a = b\n/', gap, '/g.exec(c)</script>'],
     ['<script>x = a++ / ', gap, ' / 2</script>'],
     ['<script>// ', gap, '\nf(', gap, ')</script>'],
+    ['<script>x = typeof / ', gap, ' /.source</script>'],
+    ['<script>if (a) {} / ', gap, ' /.test(b)</script>'],
+    ['<script type="module">export default / ', gap, ' /</script>'],
     ['<script type="application/json">', gap, '</script>'],
     ['<script type="module">import x from "y"; x(', gap, ')</script>'],
     ['<script type="text/x-template"><a href="', gap, '"></script>'],
@@ -806,8 +809,17 @@ interface Case {
     readonly values: unknown[]
 }
 
+/** Where a template may start: inside SVG or MathML, an integration point, or <noscript>. */
+const openers: readonly string[] = [
+    ...['<svg>', '<math>', '<svg><foreignObject>', '<svg><desc>', '<svg><title>', '<math><mi>', '<math><mtext><mglyph>'],
+    ...['<math><annotation-xml encoding="text/html">', '<math><annotation-xml encoding="TEXT/HTML">', '<math><annotation-xml>'],
+    ...['<math><annotation-xml><svg>', '<math><mrow><svg>', '<svg><font color=red>', '<svg><font>', '<svg><foreignObject/>'],
+    ...['<math><mi/>', '<noscript>', '<svg><g><foreignObject><p>', '<svg><desc><b>'],
+]
+
 function template(random: Random): Case {
     const pieces: Piece[] = []
+    if (random.chance(0.4)) pieces.push(random.pick(openers))
     for (let count = 1 + random.int(3); count > 0; count--) {
         if (random.chance(0.5)) pieces.push(...random.pick(shapes))
         else for (let index = random.int(8); index > 0; index--) pieces.push(random.chance(0.3) ? gap : random.pick(fragments))
