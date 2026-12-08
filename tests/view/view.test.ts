@@ -190,6 +190,25 @@ describe('html: escaping by context', () => {
             html`<meta ${{ 'http-equiv': 'refresh', content: `0; ${js}` }}>`.toString(),
             '<meta http-equiv="refresh" content="about:invalid#unsafe">',
         )
+        // the content of an object is checked once the tag shows it is a refresh, wherever http-equiv is
+        const content = { content: `0;url=${js}` }
+        assert.equal(
+            html`<meta http-equiv="refresh" ${content}>`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
+        assert.equal(
+            html`<meta ${content} http-equiv="refresh">`.toString(),
+            '<meta content="about:invalid#unsafe" http-equiv="refresh">',
+        )
+        assert.equal(
+            html`<meta ${content} ${{ 'http-equiv': 'refresh' }}>`.toString(),
+            '<meta content="about:invalid#unsafe" http-equiv="refresh">',
+        )
+        // an http-equiv that may come from an object makes the static content a refresh too
+        assert.equal(
+            html`<meta ${{ 'http-equiv': 'refresh' }} content="0;url=${js}">`.toString(),
+            '<meta http-equiv="refresh" content="about:invalid#unsafe">',
+        )
         assert.equal(
             html`<meta http-equiv="refresh" content="${5}; url=${'/next?a=1&b=2'}">`.toString(),
             '<meta http-equiv="refresh" content="5; url=/next?a=1&amp;b=2">',
