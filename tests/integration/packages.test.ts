@@ -33,8 +33,11 @@ const basePath = join(import.meta.dirname, '..', 'fixtures', 'package-app')
 const packageAssets = join(import.meta.dirname, '..', 'fixtures', 'billing-package', 'assets')
 const env = { LOG_CHANNEL: 'null', BILLING_CURRENCY: 'eur' }
 const folders: string[] = []
-after(() => {
-    for (const folder of folders) rmSync(folder, { recursive: true, force: true })
+const opened: Application[] = []
+after(async () => {
+    // Windows keeps a folder whose files are open, so the applications close their databases first.
+    for (const app of opened) await app.close()
+    for (const folder of folders) rmSync(folder, { recursive: true, force: true, maxRetries: 10 })
 })
 
 /** A copy of the fixture application in a temporary folder, with the framework linked, for commands that write into it. */
@@ -112,6 +115,7 @@ describe('a package installed in an application', () => {
         const app = await createTestApp(Application.configure({ basePath: folder }).withProviders([billing()]).create(), {
             env: { ...env, DB_DATABASE: join(folder, 'database.sqlite') },
         })
+        opened.push(app.app)
         const output = (await app.app.command('migrate --force')).assertSuccessful().output
         const order = ['create_shop_users_table', 'create_billing_invoices_table', 'create_shop_orders_table'].map((name) =>
             output.indexOf(name),
@@ -232,6 +236,7 @@ describe('the install command for pages', () => {
     test('copies the pages, refuses to replace them, and replaces them with --force', async () => {
         const folder = copyOfApp()
         const app = await createTestApp(Application.configure({ basePath: folder }).withProviders([billing()]).create(), { env })
+        opened.push(app.app)
         const first = (await app.app.command('billing:install')).assertSuccessful()
         assert.equal(
             first.output.trim(),
@@ -391,6 +396,7 @@ describe("a package's drivers", () => {
         const app = await createTestApp(Application.configure({ basePath: folder }).withProviders([billing(), drivers]).create(), {
             env: { ...env, DB_CONNECTION: 'libsql', DB_DATABASE: join(folder, 'database.sqlite'), QUEUE_CONNECTION: 'outbox' },
         })
+        opened.push(app.app)
         ;(await app.app.command('migrate --force')).assertSuccessful()
         assert.ok(existsSync(join(folder, 'database.sqlite')))
         await app.app.scope(() => chargeCustomer.dispatch({ customer: 1, amount: 1 }))
