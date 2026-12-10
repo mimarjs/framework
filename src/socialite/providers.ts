@@ -1,5 +1,6 @@
 // How each provider signs users in: its endpoints, the scopes it asks for, and how its answer becomes a user. GitHub,
-// Google and Microsoft are built in; `socialite.oauth2()` and `socialite.oidc()` describe any other.
+// Google, Microsoft and Facebook are built in; `socialite.oauth2()` and `socialite.oidc()` describe any other.
+import { createHmac } from 'node:crypto'
 import { config, type OAuthClientConfig } from '../config/index.ts'
 import type { Frozen } from '../support/index.ts'
 import { MimarError } from '../errors/index.ts'
@@ -32,6 +33,8 @@ export interface ProviderSpec {
     readonly scopes: readonly string[]
     /** OpenID Connect: the sign-in sends a nonce, and the ID token is checked. */
     readonly openId: boolean
+    /** Whether the sign-in sends a PKCE challenge, and the exchange its verifier. */
+    readonly pkce: boolean
     endpoints(context: ProviderContext): Promise<Endpoints>
     /** The issuers an ID token with these claims may come from. */
     issuers(claims: Readonly<Record<string, unknown>>, context: ProviderContext): Promise<readonly string[]>
@@ -97,6 +100,11 @@ export interface OAuth2ProviderOptions {
     /** The provider's name for people, in messages: `Discord`. Default: the name it is registered under. */
     readonly label?: string
     /**
+     * Whether to send a PKCE challenge (S256). Default true. Set false only for a provider that refuses PKCE: the state
+     * still ties the callback to the browser, but a code stolen from a callback URL could be used in another sign-in.
+     */
+    readonly pkce?: boolean
+    /**
      * Reads the user from the provider's API with the access token. Set `emailVerified` only from a field in which the
      * provider says the user owns the address.
      */
@@ -113,11 +121,15 @@ export function oauth2Provider(options: OAuth2ProviderOptions): SocialiteProvide
             "socialite.oauth2() needs a user function that reads the user with the access token: user: (token) => http.withToken(token).get('https://…/me').",
         )
     }
+    if (options.pkce !== undefined && typeof options.pkce !== 'boolean') {
+        throw new MimarError('E_SOCIALITE_INVALID_PROVIDER', 'The pkce option of socialite.oauth2() is true or false.')
+    }
     const read = options.user
     return new SocialiteProvider({
         label: options.label ?? null,
         scopes: scopeList(options.scopes, [], 'socialite.oauth2()'),
         openId: false,
+        pkce: options.pkce ?? true,
         endpoints: async () => ({ authorize, token }),
         issuers: async () => [],
         user: (issued) => read(issued.accessToken),
@@ -145,6 +157,7 @@ export function oidcProvider(options: OidcProviderOptions): SocialiteProvider {
         label: options.label ?? null,
         scopes: scopeList(options.scopes, ['openid', 'profile', 'email'], 'socialite.oidc()'),
         openId: true,
+        pkce: true,
         endpoints: async (context) => {
             const found = await context.discover(issuer)
             return { authorize: found.authorize, token: found.token }
@@ -169,6 +182,7 @@ export const github = new SocialiteProvider({
     label: 'GitHub',
     scopes: ['user:email'],
     openId: false,
+    pkce: true,
     endpoints: async () => ({
         authorize: 'https://github.com/login/oauth/authorize',
         token: 'https://github.com/login/oauth/access_token',
@@ -212,6 +226,7 @@ export const google = new SocialiteProvider({
     label: 'Google',
     scopes: ['openid', 'profile', 'email'],
     openId: true,
+    pkce: true,
     endpoints: async () => ({ authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token' }),
     issuers: async () => ['https://accounts.google.com', 'accounts.google.com'],
     user: async (_issued, claims) => ({ ...standardUser(claims ?? {}), nickname: null }),
@@ -230,6 +245,7 @@ export function microsoft(tenant: string): SocialiteProvider {
         label: 'Microsoft',
         scopes: ['openid', 'profile', 'email'],
         openId: true,
+        pkce: true,
         endpoints: async () => ({ authorize: `${base}/authorize`, token: `${base}/token` }),
         issuers: async (claims) => {
             const tid = text(claims.tid)
@@ -253,3 +269,40 @@ export function microsoft(tenant: string): SocialiteProvider {
         },
     })
 }
+
+/** The Graph API version Facebook's sign-in uses. */
+const graph = 'https://graph.facebook.com/v27.0'
+
+/**
+ * Facebook: OAuth 2.0, with the user from the Graph API. Its standard sign-in has no PKCE (Meta documents PKCE only for
+ * an OpenID Connect flow it calls a test), so the state alone ties the callback to the browser. The Graph API does not
+ * say whether the user's address is verified, so it never is.
+ */
+export const facebook = new SocialiteProvider({
+    label: 'Facebook',
+    scopes: ['email'],
+    openId: false,
+    pkce: false,
+    endpoints: async () => ({ authorize: 'https://www.facebook.com/v27.0/dialog/oauth', token: `${graph}/oauth/access_token` }),
+    issuers: async () => [],
+    user: async (issued, _claims, context) => {
+        const me = new URL(`${graph}/me`)
+        me.searchParams.set('fields', 'id,name,email')
+        // Proves the token is used by this application, which an app set to "Require App Secret" needs.
+        const secret = context.client.clientSecret
+        if (secret !== null && secret !== '') {
+            me.searchParams.set('appsecret_proof', createHmac('sha256', secret).update(issued.accessToken).digest('hex'))
+        }
+        const profile = await getObject(context.name, 'Facebook', 'Graph API', me.href, issued.accessToken)
+        const id = typeof profile.id === 'string' || typeof profile.id === 'number' ? String(profile.id) : ''
+        return {
+            id,
+            nickname: null,
+            name: text(profile.name),
+            email: text(profile.email),
+            emailVerified: false,
+            avatar: id === '' ? null : `${graph}/${encodeURIComponent(id)}/picture?type=large`,
+            raw: profile,
+        }
+    },
+})

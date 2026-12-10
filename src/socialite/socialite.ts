@@ -23,7 +23,7 @@ import {
 import { type FakeSocialUser, SocialUser } from './user.ts'
 
 /** The built-in providers' names, and any other a provider added. */
-export type SocialiteProviderName = 'github' | 'google' | 'microsoft' | (string & {})
+export type SocialiteProviderName = 'github' | 'google' | 'microsoft' | 'facebook' | (string & {})
 
 /** The query parameters social login sets itself, which `with()` may not. */
 const reserved = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge', 'code_challenge_method', 'nonce']
@@ -221,8 +221,10 @@ export class SocialiteDriver {
         if (session !== null) {
             const login: PendingLogin = { state: secret(), verifier: secret(), nonce: spec.openId ? secret() : null, redirect }
             target.searchParams.set('state', login.state)
-            target.searchParams.set('code_challenge', createHash('sha256').update(login.verifier).digest('base64url'))
-            target.searchParams.set('code_challenge_method', 'S256')
+            if (spec.pkce) {
+                target.searchParams.set('code_challenge', createHash('sha256').update(login.verifier).digest('base64url'))
+                target.searchParams.set('code_challenge_method', 'S256')
+            }
             if (login.nonce !== null) target.searchParams.set('nonce', login.nonce)
             session.put(sessionKey(this.name), { ...login })
         }
@@ -275,7 +277,7 @@ export class SocialiteDriver {
             client_id: client.clientId!,
         }
         if (client.clientSecret !== null && client.clientSecret !== '') form.client_secret = client.clientSecret
-        if (login !== null) form.code_verifier = login.verifier
+        if (login !== null && spec.pkce) form.code_verifier = login.verifier
         const issued = await exchange(this.name, label, endpoints.token, form)
 
         let claims: Readonly<Record<string, unknown>> | null = null
@@ -315,7 +317,7 @@ export class SocialiteDriver {
 /** Social login, with Laravel Socialite's names: `socialite.driver('github').redirect()`, then `.user()`. */
 export const socialite = Object.freeze({
     /**
-     * A provider's sign-in: `github`, `google`, `microsoft`, or one added with `app.socialite().extend()`. An unknown
+     * A provider's sign-in: `github`, `google`, `microsoft`, `facebook`, or one added with `app.socialite().extend()`. An unknown
      * name, or a provider without a client ID, is a 404, since the name usually comes from the URL.
      */
     driver(name: SocialiteProviderName): SocialiteDriver {

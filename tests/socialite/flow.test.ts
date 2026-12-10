@@ -454,6 +454,21 @@ describe('stateless()', () => {
     })
 })
 
+describe('an OAuth 2.0 provider without PKCE', () => {
+    test('sends no challenge and no verifier, and the state still ties the callback to the browser', async () => {
+        const { browser, callback, authorize } = await signIn(social.browser(), '/auth/legacy/redirect')
+        for (const parameter of ['code_challenge', 'code_challenge_method', 'nonce'])
+            assert.equal(authorize.searchParams.get(parameter), null)
+        assert.ok(authorize.searchParams.get('state'))
+        const elsewhere = await social.browser().get(`/auth/legacy/callback${callback.search}`)
+        assert.equal(elsewhere.status, 403)
+        const response = await browser.get(`/auth/legacy/callback${callback.search}`)
+        assert.equal(response.status, 200, response.text)
+        assert.equal(response.json<{ user: { id: string } }>().user.id, 'user-1')
+        assert.equal(provider.tokenRequests.at(-1)!.get('code_verifier'), null)
+    })
+})
+
 describe('discovery', () => {
     test("the provider's discovery document is read once, then again after an hour", async () => {
         const fresh = await socialApp(provider)

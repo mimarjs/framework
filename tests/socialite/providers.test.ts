@@ -1,6 +1,7 @@
 // The built-in providers, GitHub, Google and Microsoft, with their HTTP faked: the authorization URL each sends the
 // user to, the token exchange, and how each reads the user and decides whether its address is verified.
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 import { describe, test } from 'node:test'
 import { http } from 'mimarjs/http-client'
 import type { TestApplication } from 'mimarjs/testing'
@@ -13,6 +14,8 @@ const env = {
     GOOGLE_CLIENT_SECRET: 'google-secret',
     MICROSOFT_CLIENT_ID: 'microsoft-id',
     MICROSOFT_CLIENT_SECRET: 'microsoft-secret',
+    FACEBOOK_CLIENT_ID: 'facebook-id',
+    FACEBOOK_CLIENT_SECRET: 'facebook-secret',
 }
 
 /** Runs `work` on its own application, so each test fakes HTTP afresh. */
@@ -385,5 +388,92 @@ describe('Microsoft', () => {
             },
             { MICROSOFT_TENANT: work },
         )
+    })
+})
+
+describe('Facebook', () => {
+    test('the redirect asks for the email permission with a state, and no PKCE or nonce', async () => {
+        await withApp(async (social) => {
+            const { authorize } = await start(social.browser(), 'facebook')
+            assert.equal(`${authorize.origin}${authorize.pathname}`, 'https://www.facebook.com/v27.0/dialog/oauth')
+            assert.equal(authorize.searchParams.get('client_id'), 'facebook-id')
+            assert.equal(authorize.searchParams.get('redirect_uri'), 'http://localhost/auth/facebook/callback')
+            assert.equal(authorize.searchParams.get('scope'), 'email')
+            assert.match(authorize.searchParams.get('state') ?? '', /^[\w-]{43}$/)
+            for (const parameter of ['code_challenge', 'code_challenge_method', 'nonce'])
+                assert.equal(authorize.searchParams.get(parameter), null)
+        })
+    })
+
+    test('the callback trades the code without a verifier and reads the user with an app secret proof; the address is not verified', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'facebook')
+            const outgoing = fake(social, {
+                'graph.facebook.com/v27.0/oauth/access_token': http.response({
+                    access_token: 'fb-token',
+                    token_type: 'bearer',
+                    expires_in: 5183944,
+                }),
+                'graph.facebook.com/v27.0/me*': http.response({ id: '10229', name: 'Ada Lovelace', email: 'ada@example.com' }),
+            })
+            const response = await browser.get(callback)
+            assert.equal(response.status, 200, response.text)
+            const body = response.json<{ user: Record<string, unknown>; token: string; verifiedEmail: string | null }>()
+            assert.equal(body.user.id, '10229')
+            assert.equal(body.user.nickname, null)
+            assert.equal(body.user.name, 'Ada Lovelace')
+            assert.equal(body.user.email, 'ada@example.com')
+            assert.equal(body.user.avatar, 'https://graph.facebook.com/v27.0/10229/picture?type=large')
+            assert.equal(body.user.expiresIn, 5183944)
+            assert.equal(body.verifiedEmail, null)
+            assert.equal(body.token, 'fb-token')
+
+            const [exchange, me] = outgoing.sent()
+            const form = exchange!.data()
+            assert.equal(exchange!.method, 'POST')
+            assert.equal(form.client_id, 'facebook-id')
+            assert.equal(form.client_secret, 'facebook-secret')
+            assert.equal(form.code, 'the-code')
+            assert.equal(form.code_verifier, undefined)
+            const url = new URL(me!.url)
+            assert.equal(url.searchParams.get('fields'), 'id,name,email')
+            assert.equal(url.searchParams.get('appsecret_proof'), createHmac('sha256', 'facebook-secret').update('fb-token').digest('hex'))
+            assert.equal(url.searchParams.get('access_token'), null, 'the token goes in a header, not the URL')
+            assert.ok(me!.hasHeader('authorization', 'Bearer fb-token'))
+        })
+    })
+
+    test("a Graph API error is refused with Facebook's answer", async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'facebook')
+            fake(social, {
+                'graph.facebook.com/v27.0/oauth/access_token': http.response(
+                    { error: { message: 'This authorization code has expired.', type: 'OAuthException', code: 100 } },
+                    400,
+                ),
+            })
+            const body = (await browser.get(callback)).json<{ code: string; message: string }>()
+            assert.equal(body.code, 'E_SOCIALITE_PROVIDER')
+            assert.match(
+                body.message,
+                /^Facebook refused the token exchange with HTTP 400: \{"error":\{"message":"This authorization code has expired\."/,
+            )
+        })
+    })
+
+    test('without an email permission granted, the user has no address', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'facebook')
+            fake(social, {
+                'graph.facebook.com/v27.0/oauth/access_token': http.response({ access_token: 'fb-token', token_type: 'bearer' }),
+                'graph.facebook.com/v27.0/me*': http.response({ id: '10229', name: 'Ada Lovelace' }),
+            })
+            const body = (await browser.get(callback)).json<{ user: { email: string | null }; verifiedEmail: string | null }>()
+            assert.equal(body.user.email, null)
+            assert.equal(body.verifiedEmail, null)
+        })
     })
 })

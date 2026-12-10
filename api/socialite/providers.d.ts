@@ -25,6 +25,8 @@ export interface ProviderSpec {
     readonly scopes: readonly string[];
     /** OpenID Connect: the sign-in sends a nonce, and the ID token is checked. */
     readonly openId: boolean;
+    /** Whether the sign-in sends a PKCE challenge, and the exchange its verifier. */
+    readonly pkce: boolean;
     endpoints(context: ProviderContext): Promise<Endpoints>;
     /** The issuers an ID token with these claims may come from. */
     issuers(claims: Readonly<Record<string, unknown>>, context: ProviderContext): Promise<readonly string[]>;
@@ -51,6 +53,11 @@ export interface OAuth2ProviderOptions {
     readonly scopes?: readonly string[];
     /** The provider's name for people, in messages: `Discord`. Default: the name it is registered under. */
     readonly label?: string;
+    /**
+     * Whether to send a PKCE challenge (S256). Default true. Set false only for a provider that refuses PKCE: the state
+     * still ties the callback to the browser, but a code stolen from a callback URL could be used in another sign-in.
+     */
+    readonly pkce?: boolean;
     /**
      * Reads the user from the provider's API with the access token. Set `emailVerified` only from a field in which the
      * provider says the user owns the address.
@@ -79,3 +86,9 @@ export declare const github: SocialiteProvider;
 export declare const google: SocialiteProvider;
 /** Microsoft work, school and personal accounts: OpenID Connect, with the user from the ID token. */
 export declare function microsoft(tenant: string): SocialiteProvider;
+/**
+ * Facebook: OAuth 2.0, with the user from the Graph API. Its standard sign-in has no PKCE (Meta documents PKCE only for
+ * an OpenID Connect flow it calls a test), so the state alone ties the callback to the browser. The Graph API does not
+ * say whether the user's address is verified, so it never is.
+ */
+export declare const facebook: SocialiteProvider;

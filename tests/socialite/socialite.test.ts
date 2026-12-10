@@ -224,6 +224,13 @@ describe('socialite.oauth2() and socialite.oidc()', () => {
                 message: "socialite.oauth2() takes its scopes as a list of names without spaces: ['openid', 'email'].",
             },
         )
+        assert.throws(
+            () => socialite.oauth2({ authorizeUrl: 'https://a.example', tokenUrl: 'https://a.example/token', pkce: 'no' as never, user }),
+            {
+                code: 'E_SOCIALITE_INVALID_PROVIDER',
+                message: 'The pkce option of socialite.oauth2() is true or false.',
+            },
+        )
         assert.throws(() => socialite.oidc({ issuer: 'https://gitlab.com', scopes: [''] }), {
             code: 'E_SOCIALITE_INVALID_SCOPE',
             message: "socialite.oidc() takes its scopes as a list of names without spaces: ['openid', 'email'].",

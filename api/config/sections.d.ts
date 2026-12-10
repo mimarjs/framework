@@ -375,6 +375,7 @@ export interface ServicesConfig {
     microsoft: OAuthClientConfig & {
         tenant: string;
     };
+    facebook: OAuthClientConfig;
     /** The providers added with `app.socialite().extend()`, by name. */
     [provider: string]: OAuthClientConfig;
 }

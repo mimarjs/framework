@@ -72,7 +72,7 @@ export interface Registrar {
     /** Database drivers by name, for a connection's `driver`: `app.db().extend('libsql', () => libsqlDriver())`. */
     db(): Drivers<DatabaseDriverFactory>;
     /**
-     * Social login providers by name, beside GitHub, Google and Microsoft:
+     * Social login providers by name, beside GitHub, Google, Microsoft and Facebook:
      * `app.socialite().extend('gitlab', () => socialite.oidc({ issuer: 'https://gitlab.com' }))`. Their OAuth clients
      * are `config().services[name]`.
      */

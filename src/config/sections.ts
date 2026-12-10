@@ -398,6 +398,7 @@ export interface ServicesConfig {
     google: OAuthClientConfig
     /** `tenant` says who may sign in (MICROSOFT_TENANT): `common` (the default), `organizations`, `consumers` or a tenant ID. */
     microsoft: OAuthClientConfig & { tenant: string }
+    facebook: OAuthClientConfig
     /** The providers added with `app.socialite().extend()`, by name. */
     [provider: string]: OAuthClientConfig
 }
@@ -870,6 +871,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             github: oauthClient(env, 'GITHUB'),
             google: oauthClient(env, 'GOOGLE'),
             microsoft,
+            facebook: oauthClient(env, 'FACEBOOK'),
         },
     }
     const ssrWorkers = config.inertia.ssrWorkers

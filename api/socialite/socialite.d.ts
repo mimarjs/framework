@@ -3,7 +3,7 @@ import { type ResolvedProvider } from './manager.ts';
 import { type OAuth2ProviderOptions, type OidcProviderOptions, type SocialiteProvider } from './providers.ts';
 import { type FakeSocialUser, SocialUser } from './user.ts';
 /** The built-in providers' names, and any other a provider added. */
-export type SocialiteProviderName = 'github' | 'google' | 'microsoft' | (string & {});
+export type SocialiteProviderName = 'github' | 'google' | 'microsoft' | 'facebook' | (string & {});
 interface DriverState {
     readonly stateless: boolean;
     /** The scopes asked for in place of the provider's, from `setScopes()`; null keeps the provider's. */
@@ -52,7 +52,7 @@ export declare class SocialiteDriver {
 /** Social login, with Laravel Socialite's names: `socialite.driver('github').redirect()`, then `.user()`. */
 export declare const socialite: Readonly<{
     /**
-     * A provider's sign-in: `github`, `google`, `microsoft`, or one added with `app.socialite().extend()`. An unknown
+     * A provider's sign-in: `github`, `google`, `microsoft`, `facebook`, or one added with `app.socialite().extend()`. An unknown
      * name, or a provider without a client ID, is a 404, since the name usually comes from the URL.
      */
     driver(name: SocialiteProviderName): SocialiteDriver;

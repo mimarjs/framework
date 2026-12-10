@@ -6,7 +6,7 @@ import { HttpError, MimarError } from '../errors/index.ts'
 import { log } from '../log/index.ts'
 import { now } from '../time/index.ts'
 import { type Discovery, discover } from './flow.ts'
-import { github, google, microsoft, providerSpec, SocialiteProvider, type ProviderSpec } from './providers.ts'
+import { facebook, github, google, microsoft, providerSpec, SocialiteProvider, type ProviderSpec } from './providers.ts'
 import type { FakeSocialUser } from './user.ts'
 
 /** What an `app.socialite().extend()` factory receives. */
@@ -43,7 +43,7 @@ const providerName = /^[A-Za-z0-9][\w-]{0,63}$/
 
 export class SocialiteManager {
     /** The providers that exist without `extend()`. */
-    static readonly builtInProviders: readonly string[] = Object.freeze(['github', 'google', 'microsoft'])
+    static readonly builtInProviders: readonly string[] = Object.freeze(['github', 'google', 'microsoft', 'facebook'])
 
     readonly #factories: ReadonlyMap<string, SocialiteProviderFactory>
     readonly #config: Frozen<ServicesConfig>
@@ -72,6 +72,7 @@ export class SocialiteManager {
         else if (name === 'github') provider = github
         else if (name === 'google') provider = google
         else if (name === 'microsoft') provider = microsoft(this.#config.microsoft.tenant)
+        else if (name === 'facebook') provider = facebook
         else return null
         if (!(provider instanceof SocialiteProvider)) {
             throw new MimarError(
