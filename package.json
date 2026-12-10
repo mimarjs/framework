@@ -19,6 +19,7 @@
         "bin",
         "dist",
         "src",
+        "stubs",
         "docs"
     ],
     "exports": {

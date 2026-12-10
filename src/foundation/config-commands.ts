@@ -1,6 +1,6 @@
 // `mimar config:show <section>` prints a section's values as config() reads them, with the variable each comes from,
-// secrets hidden. `mimar config:publish <section>` writes config/<section>.ts, a change to a framework section that
-// lists its settings and changes nothing until it is edited.
+// secrets hidden. `mimar config:publish <section>` writes config/<section>.ts, which sets each of a framework section's
+// settings from its variable and default, as Laravel's config files do.
 import { existsSync } from 'node:fs'
 import {
     ConfigRepository,
@@ -172,7 +172,7 @@ const configShow = defineCommand({
 const configPublish = defineCommand({
     name: 'config:publish',
     description:
-        'Write config/<section>.ts: a change to a framework section that lists its settings, their variables and defaults, and changes nothing until it is edited.',
+        "Write config/<section>.ts, which sets each of a framework section's settings from its variable and default, ready to edit.",
     args: { section: arg.string('The framework section, such as database.').optional() },
     flags: {
         all: flag.boolean('Publish every framework section. A file that exists is kept unless --force is given.'),
@@ -207,7 +207,7 @@ const configPublish = defineCommand({
                 const relative = `${folder.replace(/\/+$/, '')}/${one.name}.ts`
                 const existed = existsSync(application.path(...relative.split('/')))
                 try {
-                    write(relative, publishedConfig(one), flags.force)
+                    write(relative, publishedConfig(one.name), flags.force)
                 } catch (error) {
                     if (!(error instanceof Refusal) || !flags.all) throw error
                     io.line(`Kept ${relative}, which exists. Pass --force to replace it.`)

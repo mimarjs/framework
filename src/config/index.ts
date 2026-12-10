@@ -4,7 +4,6 @@ export {
     formatDuration,
     type SectionDescription,
     type SettingRow,
-    sectionDefaults,
     sectionDescription,
     sectionDescriptions,
     settingEntries,
