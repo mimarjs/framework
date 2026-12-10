@@ -94,6 +94,11 @@ export interface TwoFactorUrlOptions {
     readonly secret: string
 }
 
+/** Equal-length digests, so codes of any length compare in constant time. */
+function digest(text: string): Buffer {
+    return createHash('sha256').update(text).digest()
+}
+
 /**
  * Two-factor authentication with an authenticator app: a secret, the setup URL and its QR code, checking a code, and
  * recovery codes. Keep the secret and the recovery codes in `column.encrypted()` columns.
@@ -149,6 +154,19 @@ export const twoFactor = Object.freeze({
     /** Eight new recovery codes, `xxxxxxxxxx-xxxxxxxxxx`, each good for one sign-in in place of a code. */
     recoveryCodes(count = 8): string[] {
         return Array.from({ length: count }, () => `${recoveryPart()}-${recoveryPart()}`)
+    },
+
+    /**
+     * The recovery codes left once `code` is used, or null when it is none of them. Every code is compared in constant
+     * time; spaces around the given code are ignored. Save what it returns, so the code cannot be used again.
+     */
+    redeemRecoveryCode(codes: readonly string[], code: string): string[] | null {
+        const given = digest(typeof code === 'string' ? code.trim() : '')
+        let found = -1
+        codes.forEach((candidate, index) => {
+            if (timingSafeEqual(digest(candidate), given) && found === -1) found = index
+        })
+        return found === -1 ? null : codes.toSpliced(found, 1)
     },
 
     /** The secret's code now, on the application's clock: for tests, which sign in with it. */

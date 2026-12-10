@@ -124,6 +124,16 @@ test('recovery codes are eight distinct xxxxxxxxxx-xxxxxxxxxx codes', () => {
     assert.equal(twoFactor.recoveryCodes(3).length, 3)
 })
 
+test('a recovery code is used once: the codes left come back, or null for a code that is none of them', () => {
+    const codes = ['aaaaaaaaaa-bbbbbbbbbb', 'cccccccccc-dddddddddd', 'aaaaaaaaaa-bbbbbbbbbb']
+    assert.deepEqual(twoFactor.redeemRecoveryCode(codes, ' cccccccccc-dddddddddd '), ['aaaaaaaaaa-bbbbbbbbbb', 'aaaaaaaaaa-bbbbbbbbbb'])
+    assert.deepEqual(twoFactor.redeemRecoveryCode(codes, 'aaaaaaaaaa-bbbbbbbbbb'), ['cccccccccc-dddddddddd', 'aaaaaaaaaa-bbbbbbbbbb'])
+    assert.deepEqual(codes, ['aaaaaaaaaa-bbbbbbbbbb', 'cccccccccc-dddddddddd', 'aaaaaaaaaa-bbbbbbbbbb'], 'the list given is not changed')
+    assert.equal(twoFactor.redeemRecoveryCode(codes, 'cccccccccc-ddddddddde'), null)
+    assert.equal(twoFactor.redeemRecoveryCode(codes, ''), null)
+    assert.equal(twoFactor.redeemRecoveryCode([], 'aaaaaaaaaa-bbbbbbbbbb'), null)
+})
+
 test('the code and verify helpers need an application', async () => {
     assert.throws(() => twoFactor.code(rfcSecret), /twoFactor\.code\(\)/)
 })

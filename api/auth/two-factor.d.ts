@@ -29,6 +29,11 @@ export declare const twoFactor: Readonly<{
     verify(secret: string, code: string): Promise<boolean>;
     /** Eight new recovery codes, `xxxxxxxxxx-xxxxxxxxxx`, each good for one sign-in in place of a code. */
     recoveryCodes(count?: number): string[];
+    /**
+     * The recovery codes left once `code` is used, or null when it is none of them. Every code is compared in constant
+     * time; spaces around the given code are ignored. Save what it returns, so the code cannot be used again.
+     */
+    redeemRecoveryCode(codes: readonly string[], code: string): string[] | null;
     /** The secret's code now, on the application's clock: for tests, which sign in with it. */
     code(secret: string): string;
 }>;
