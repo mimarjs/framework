@@ -345,7 +345,7 @@ jobs:
             - name: The generated routes are up to date
               run: npx mimar types --check
             - name: Test, within the time budget
-              run: node ../framework/benchmarks/starter-tests.ts
+              run: node ../framework/benchmarks/application-tests.ts
             - run: npm run build
             - run: npm audit --audit-level=moderate
             - name: Add the API with install:api, then check and test again

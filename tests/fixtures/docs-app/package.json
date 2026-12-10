@@ -9,6 +9,7 @@
         "./database/*": "./database/*.ts",
         "./routes/*": "./routes/*.ts",
         "./tests/*": "./tests/*.ts",
+        "./resources/*": "./resources/*",
         "./*": "./app/*.ts"
     }
 }

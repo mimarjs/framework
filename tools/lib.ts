@@ -63,6 +63,32 @@ export function walk(directory: string, accept: (name: string) => boolean): stri
     return found.sort()
 }
 
+/**
+ * A guide without its HTML comments: the lines from one that starts `<!--` to the one that ends `-->`, outside code
+ * blocks. A comment inside a code block is part of the sample and stays.
+ */
+export function withoutComments(markdown: string): string {
+    const kept: string[] = []
+    let fence: string | null = null
+    let comment = false
+    for (const line of markdown.split('\n')) {
+        const trimmed = line.trim()
+        if (comment) {
+            if (trimmed.endsWith('-->')) comment = false
+            continue
+        }
+        if (fence === null && trimmed.startsWith('<!--')) {
+            comment = !trimmed.endsWith('-->')
+            continue
+        }
+        const marker = /^(`{3,}|~{3,})/.exec(trimmed)?.[1]
+        if (marker && fence === null) fence = marker
+        else if (marker && trimmed === fence) fence = null
+        kept.push(line)
+    }
+    return kept.join('\n')
+}
+
 /** Prints the problems and sets a failing exit code, or prints the success line. */
 export function report(tool: string, problems: readonly string[], success: string): void {
     if (problems.length === 0) {

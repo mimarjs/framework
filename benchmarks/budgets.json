@@ -30,8 +30,8 @@
         "$comment": "tsc on the generated application, against benchmarks/typecheck.json: instantiations and types on any machine, seconds on the machine that recorded them.",
         "tolerancePercent": 20
     },
-    "starterTests": {
-        "$comment": "The starter's own test suite on SQLite, timed by benchmarks/starter-tests.ts in the starter CI job.",
+    "applicationTests": {
+        "$comment": "A new application's own test suite on SQLite, in the base application and each starter kit, timed by benchmarks/application-tests.ts in the starter CI job.",
         "maxSeconds": 10,
         "tolerancePercent": 10
     },

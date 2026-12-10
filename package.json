@@ -222,7 +222,7 @@
     },
     "scripts": {
         "build": "tsc -p tsconfig.build.json",
-        "check": "biome check . && pnpm typecheck && node tools/check-layers.ts && node tools/check-exports.ts && pnpm build && node tools/api-snapshot.ts --check && node tools/check-docs.ts",
+        "check": "biome check . && pnpm typecheck && node tools/check-layers.ts && node tools/check-exports.ts && pnpm build && node tools/api-snapshot.ts --check && node tools/check-docs.ts && node tools/check-api-docs.ts",
         "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p benchmarks/tsconfig.json",
         "test": "node --test --conditions=mimar-source \"tests/**/*.test.ts\" \"tools/*.test.ts\"",
         "test:db": "TEST_DATABASES=sqlite,postgres,mysql,redis node --test --conditions=mimar-source \"tests/**/*.test.ts\"",
@@ -278,6 +278,8 @@
         "@opentelemetry/api": "^1.10.0",
         "@opentelemetry/sdk-trace": "^3.1.2",
         "@types/node": "^26.6.11",
+        "@types/react": "^19.3.3",
+        "@types/react-dom": "^19.3.0",
         "@types/ws": "^8.18.2",
         "@vitejs/plugin-react": "6.3.1",
         "better-sqlite3": "^13.2.0",
