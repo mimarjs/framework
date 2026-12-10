@@ -1,6 +1,7 @@
-// `config:show` prints a section's values with their variables and hides secrets; `config:publish` writes a change to a
-// framework section that lists its settings. The last tests publish every section into a new application: the files
-// pass tsc and Biome, their examples type-check once uncommented, and booting with them changes no setting.
+// `config:show` prints a section's values with their variables and hides secrets; `config:publish` writes a framework
+// section's file, which sets each setting from its variable and default. The last test publishes every section into a
+// new application: the files pass tsc and Biome, their examples type-check once uncommented, and booting with them
+// changes no setting.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -50,8 +51,7 @@ function skeleton(files: Record<string, string> = {}): string {
             null,
             4,
         ),
-        // The starter's: its formatter, the recommended rules, and no warning for the parameters of a published file's
-        // function, which only its comments use.
+        // The starter's: its formatter and the recommended rules.
         'biome.json': JSON.stringify(
             {
                 formatter: { enabled: true, indentStyle: 'space', indentWidth: 4, lineWidth: 140 },
@@ -62,7 +62,6 @@ function skeleton(files: Record<string, string> = {}): string {
                     enabled: true,
                     rules: { preset: 'recommended', style: { noDefaultExport: 'off', useImportType: 'error', noNonNullAssertion: 'off' } },
                 },
-                overrides: [{ includes: ['config/**'], linter: { rules: { correctness: { noUnusedFunctionParameters: 'off' } } } }],
             },
             null,
             4,
@@ -205,7 +204,7 @@ describe('config:show', () => {
 
     test("prints a section of the application's own config folder, and both when it shares a framework section's name", async () => {
         const root = skeleton({
-            'config/services.ts': publishedConfig(sectionDescriptions.find((section) => section.name === 'services')!).replace(
+            'config/services.ts': publishedConfig('services').replace(
                 "    // stripe: { key: env.required('STRIPE_KEY') },",
                 "    stripe: { key: _env.string('STRIPE_KEY', ''), timeout: _env.duration('STRIPE_TIMEOUT', '10s') },",
             ),
@@ -269,6 +268,29 @@ describe('config:show', () => {
     })
 })
 
+/**
+ * A published file with its examples uncommented: in the function, the comment lines after one that ends with ":", up
+ * to the next line that is not a comment.
+ */
+function withExamples(text: string): string {
+    let inFunction = false
+    let inExample = false
+    return text
+        .split('\n')
+        .map((line) => {
+            if (line.startsWith('export default defineConfig(')) inFunction = true
+            const comment = /^(\s*)\/\/ ?(.*)$/.exec(line)
+            if (!inFunction || comment === null) {
+                inExample = false
+                return line
+            }
+            if (inExample) return `${comment[1]}${comment[2]}`
+            inExample = comment[2]!.endsWith(':')
+            return line
+        })
+        .join('\n')
+}
+
 describe('config:publish', () => {
     test('writes config/<section>.ts, refuses to replace it, and replaces it with --force', async () => {
         const root = skeleton()
@@ -276,7 +298,7 @@ describe('config:publish', () => {
             const result = await app.command('config:publish database')
             result.assertSuccessful()
             assert.equal(result.output, 'Created config/database.ts\n')
-            assert.equal(readFileSync(join(root, 'config/database.ts'), 'utf8'), publishedConfig(sectionDescriptions[3]!))
+            assert.equal(readFileSync(join(root, 'config/database.ts'), 'utf8'), publishedConfig('database'))
             writeFileSync(join(root, 'config/database.ts'), '// edited\n')
             const again = await app.command('config:publish database')
             again.assertExitCode(1)
@@ -285,7 +307,7 @@ describe('config:publish', () => {
             const forced = await app.command('config:publish database --force')
             forced.assertSuccessful()
             assert.equal(forced.output, 'Replaced config/database.ts\n')
-            assert.equal(readFileSync(join(root, 'config/database.ts'), 'utf8'), publishedConfig(sectionDescriptions[3]!))
+            assert.equal(readFileSync(join(root, 'config/database.ts'), 'utf8'), publishedConfig('database'))
         })
     })
 
@@ -344,17 +366,16 @@ describe('config:publish', () => {
             },
             values,
         )
-        // Each example, uncommented, in a file of its own outside the config folder.
+        // Each file with its examples uncommented, in a file of its own outside the config folder.
+        mkdirSync(join(root, 'examples'))
+        const examples: string[] = []
         for (const section of sectionDescriptions) {
-            const commented = section.example.code.map((line) => `    // ${line}`).join('\n')
             const text = readFileSync(join(root, 'config', `${section.name}.ts`), 'utf8')
-            assert.ok(text.includes(commented))
-            mkdirSync(join(root, 'examples'), { recursive: true })
-            writeFileSync(
-                join(root, 'examples', `${section.name}.ts`),
-                text.replace(commented, section.example.code.map((line) => `    ${line}`).join('\n')),
-            )
+            const uncommented = withExamples(text)
+            if (uncommented !== text) examples.push(section.name)
+            writeFileSync(join(root, 'examples', `${section.name}.ts`), uncommented)
         }
+        assert.deepEqual(examples, ['database', 'storage', 'mail', 'services', 'redis', 'tracing'])
         const tsc = spawnSync(
             process.execPath,
             [join(framework, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '-p', join(root, 'tsconfig.json')],

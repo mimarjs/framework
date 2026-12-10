@@ -3,7 +3,7 @@
     "compilerOptions": {
         "noEmit": true
     },
-    "include": ["src", "tests", "tools"],
+    "include": ["src", "stubs", "tests", "tools"],
     // Four fixtures are applications of their own (named `app`): tools/check-docs.ts compiles the docs fixture with the
     // guides' samples, the Vite and Inertia browser tests build the browser code of two others with Vite, and the
     // generated-routes tests compile and bundle the client fixture's pages in a copy that has its generated routes.

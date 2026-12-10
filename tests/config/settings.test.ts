@@ -1,15 +1,11 @@
-// The table of settings `config:show` and `config:publish` describe the framework's sections with: checked against
-// what frameworkConfig() builds and reads, so a setting or variable added there and not here fails, and so does a
-// default read from the environment that depends on another variable without saying so in words.
+// The table of settings `config:show` describes the framework's sections with: checked against what frameworkConfig()
+// builds and reads, so a setting or variable added there and not here fails.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
     checkingVariables,
     formatDuration,
     frameworkConfig,
-    publishedConfig,
-    sectionDefaults,
-    sectionDescription,
     sectionDescriptions,
     settingEntries,
     settingVariables,
@@ -76,106 +72,11 @@ describe('the settings of the framework sections', () => {
         assert.deepEqual(unread, [], 'variables listed that frameworkConfig() never reads')
     })
 
-    test('a default given as a value depends on no other variable; one that does is described in words', () => {
-        const probes: readonly EnvValues[] = [
-            { APP_ENV: 'local' },
-            { APP_ENV: 'testing' },
-            { APP_NAME: 'Shop', APP_URL: 'https://shop.test' },
-            { DATABASE_URL: 'postgres://shop:secret@db.internal/shop' },
-        ]
-        for (const section of sectionDescriptions) {
-            const values = (env: EnvValues) =>
-                new Map(
-                    settingEntries(
-                        frameworkConfig(createEnv({ ...section.defaultsEnv, ...env })).config[section.name],
-                        section.settings,
-                    ).map(([path, value]) => [path, JSON.stringify(value)]),
-                )
-            const base = values({})
-            for (const probe of probes) {
-                const probed = values(probe)
-                for (const row of section.settings) {
-                    if (row[2] !== undefined || settingVariables(row).some((name) => Object.hasOwn(probe, name))) continue
-                    assert.equal(
-                        probed.get(row[0]),
-                        base.get(row[0]),
-                        `${section.name}.${row[0]} changes with ${Object.keys(probe).join(', ')}`,
-                    )
-                }
-            }
-        }
-    })
-
-    test('defaults read from frameworkConfig() are written as a person would', () => {
-        const defaults = (name: string) => new Map(sectionDefaults(sectionDescription(name)!).map((row) => [row.key, row.default]))
-        assert.equal(defaults('server').get('shutdownTimeout'), '20 seconds')
-        assert.equal(defaults('server').get('trustedProxies'), 'none')
-        assert.equal(defaults('session').get('lifetime'), '2 hours')
-        assert.equal(defaults('auth').get('rememberLifetime'), '400 days')
-        assert.equal(defaults('database').get('connections.default.url'), 'unset')
-        assert.equal(defaults('log').get('channels'), 'stderr')
-        assert.equal(defaults('mail').get('mailers.failover.mailers'), 'smtp, log')
-        assert.equal(defaults('reverb').get('apps[0].pingInterval'), '1 minute')
-        assert.equal(defaults('reverb').get('apps[0].id'), 'unset: no application is served')
+    test('a duration is written in its largest whole unit', () => {
+        assert.equal(formatDuration(Temporal.Duration.from({ seconds: 20 })), '20 seconds')
+        assert.equal(formatDuration(Temporal.Duration.from({ minutes: 120 })), '2 hours')
+        assert.equal(formatDuration(Temporal.Duration.from({ days: 1 })), '1 day')
         assert.equal(formatDuration(Temporal.Duration.from({ milliseconds: 1500 })), '1500 milliseconds')
         assert.equal(formatDuration(Temporal.Duration.from({ seconds: 0 })), '0 seconds')
-    })
-})
-
-describe('publishedConfig()', () => {
-    test('opens with the section, its settings, variables and defaults, and changes nothing', () => {
-        const text = publishedConfig(sectionDescription('database')!)
-        const lines = text.split('\n')
-        assert.equal(lines[0], "import { defineConfig } from 'mimarjs'")
-        assert.match(lines[2]!, /^\/\/ The database connections, and the one used when none is named\. /)
-        assert.ok(lines.includes("// connections.default.driver            DB_CONNECTION         sqlite, or DATABASE_URL's scheme"))
-        assert.ok(lines.includes('// connections.default.poolTimeout       DB_POOL_TIMEOUT       10 seconds'))
-        assert.ok(lines.includes('// default                               —                     default'))
-        assert.deepEqual(lines.slice(lines.indexOf("export default defineConfig('database', (database, env) => {")), [
-            "export default defineConfig('database', (database, env) => {",
-            "    // A second connection, used with db.connection('analytics'):",
-            "    // database.connections.analytics = { url: env.required('ANALYTICS_DATABASE_URL') }",
-            '})',
-            '',
-        ])
-    })
-
-    test('every file is comments around one function whose body is comments, in lines Biome keeps', () => {
-        for (const section of sectionDescriptions) {
-            const lines = publishedConfig(section).split('\n')
-            const start = lines.indexOf(`export default defineConfig('${section.name}', (${section.name}, env) => {`)
-            const end = lines.indexOf('})', start)
-            assert.ok(start > 0 && end > start, `${section.name} has its function`)
-            assert.ok(
-                lines.slice(1, start).every((line) => line === '' || line.startsWith('//')),
-                `${section.name}: only comments before the function`,
-            )
-            assert.ok(
-                lines.slice(start + 1, end).every((line) => line.startsWith('    // ')),
-                `${section.name}: only comments in the function`,
-            )
-            assert.ok(
-                lines.every((line) => line.length <= 140 && line === line.trimEnd()),
-                `${section.name}: no line is longer than 140 characters or ends in a space`,
-            )
-        }
-    })
-
-    test("config/services.ts keeps the application's own services section after the change", () => {
-        const text = publishedConfig(sectionDescription('services')!)
-        assert.ok(
-            text.endsWith("export const services = defineConfig((_env) => ({\n    // stripe: { key: env.required('STRIPE_KEY') },\n}))\n"),
-        )
-        assert.ok(!publishedConfig(sectionDescription('mail')!).includes('export const'))
-    })
-
-    test('a long default is wrapped, and each of several variables is on a line of its own', () => {
-        const tracing = publishedConfig(sectionDescription('tracing')!).split('\n')
-        const endpoint = tracing.findIndex((line) => line.startsWith('// endpoint'))
-        assert.match(tracing[endpoint]!, /^\/\/ endpoint {5}OTEL_EXPORTER_OTLP_TRACES_ENDPOINT {2}unset: no spans are exported$/)
-        assert.match(tracing[endpoint + 1]!, /^\/\/ {14}OTEL_EXPORTER_OTLP_ENDPOINT$/)
-        const log = publishedConfig(sectionDescription('log')!).split('\n')
-        const redact = log.findIndex((line) => line.startsWith('// redact'))
-        assert.ok(log[redact + 1]!.trim().endsWith('keys in LOG_REDACT'))
     })
 })
