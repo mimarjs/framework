@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { type AwsCredentials, awsEncode, presignAwsUrl, signAwsRequest } from '../aws/index.ts'
 import { currentScope } from '../scope/index.ts'
-import type { Clock } from '../support/index.ts'
+import { type Clock, responseBody } from '../support/index.ts'
 import type {
     ByteRange,
     DiskConfig,
@@ -289,7 +289,8 @@ export class S3Disk implements DiskDriver {
             await response.body?.cancel()
             return null
         }
-        return { stat: this.#stat(response), body: response.body ?? new Blob([]).stream() }
+        // Not response.body: fetch cancels the unread body of a Response that is collected, and the caller may read it later.
+        return { stat: this.#stat(response), body: responseBody(response) ?? new Blob([]).stream() }
     }
 
     async stat(path: string): Promise<DiskStat | null> {

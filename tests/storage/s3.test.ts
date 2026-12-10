@@ -6,6 +6,7 @@ import { after, before, describe, test } from 'node:test'
 import { type DiskConfig, S3Disk, StorageError } from '../../src/storage/index.ts'
 import { testDiskDriver } from '../../src/testing/conformance/index.ts'
 import { TestClock } from '../../src/time/index.ts'
+import { collectGarbage } from '../fixtures/gc.ts'
 import { FakeS3, s3Credentials, s3Region } from '../fixtures/s3.ts'
 
 let fake: FakeS3
@@ -123,6 +124,17 @@ describe('the s3 driver', () => {
             code: 'E_STORAGE_S3',
             message: /^The s3 disk could not read a\.txt: S3 could not be reached/,
         })
+    })
+
+    test('a file read after a garbage collection is all there, whole or a range', async () => {
+        // Fetch cancels the unread body of a Response that is collected, so the body read() gives keeps its Response.
+        const s3 = disk(fake)
+        await s3.put('collected/file.txt', new TextEncoder().encode('kept until read'), { contentType: 'text/plain' })
+        const whole = await s3.read('collected/file.txt')
+        const range = await s3.read('collected/file.txt', { start: 5, end: 9 })
+        await collectGarbage()
+        assert.equal(await new Response(whole!.body).text(), 'kept until read')
+        assert.equal(await new Response(range!.body).text(), 'until')
     })
 
     test('a presigned URL reads the file until it expires, and can name a download', async () => {

@@ -6,7 +6,8 @@ import { describe, test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ConnectionError, HttpClientError, type HttpClientRequestEvent, HttpResponse, http, TimeoutError } from 'mimarjs/http-client'
 import { openScope } from '../../src/scope/index.ts'
-import { closedPort, collectGarbage, echo, type Handler, inApp, json, withServer } from './support.ts'
+import { collectGarbage } from '../fixtures/gc.ts'
+import { closedPort, echo, type Handler, inApp, json, withServer } from './support.ts'
 
 interface Echo {
     method: string
