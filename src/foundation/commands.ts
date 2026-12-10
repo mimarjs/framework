@@ -1,6 +1,6 @@
-// The built-in commands of this version: list, help, serve, dev, test, about, route:list, types, model:show,
-// model:check, env, key:generate, eval, docs, down, up, the database, cache and queue commands, the make: generators and
-// install:api.
+// The built-in commands of this version: list, help, serve, dev, test, about, config:show, config:publish, route:list,
+// types, model:show, model:check, env, key:generate, eval, docs, down, up, the database, cache and queue commands, the
+// make: generators and install:api.
 import cluster from 'node:cluster'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -22,6 +22,7 @@ import { workflowCommands } from '../workflow/index.ts'
 import { aboutCommand } from './about.ts'
 import type { Application } from './application.ts'
 import { cacheCommands } from './cache-commands.ts'
+import { configCommands } from './config-commands.ts'
 import { parseWorkers, runWorkers, WorkerStartError, workerCount } from './cluster.ts'
 import { featureCommands } from './feature-commands.ts'
 import { databaseCommands } from './database-commands.ts'
@@ -418,6 +419,7 @@ export const builtInCommands = Object.freeze([
     devCommand,
     testCommand,
     aboutCommand,
+    ...configCommands,
     routeList,
     types,
     modelShow,

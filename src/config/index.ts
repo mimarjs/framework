@@ -1,3 +1,15 @@
+export { publishedConfig } from './publish.ts'
+export {
+    checkingVariables,
+    formatDuration,
+    type SectionDescription,
+    type SettingRow,
+    sectionDefaults,
+    sectionDescription,
+    sectionDescriptions,
+    settingEntries,
+    settingVariables,
+} from './settings.ts'
 export { type ConfigChange, ConfigRepository, type ConfigSection, config, defineConfig, isConfigChange, isConfigSection } from './config.ts'
 export {
     type AppConfig,

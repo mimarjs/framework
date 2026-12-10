@@ -151,7 +151,21 @@ interface Setup {
 
 /** Commands that must work on a fresh clone, before the environment is complete. */
 // `types` and `optimize` run in a build, which has no secrets: a container image's build stage has no APP_KEY.
-const lenientCommands = ['list', 'help', 'about', 'key:generate', 'docs', 'env', 'dev', 'test', 'types', 'optimize', 'optimize:clear']
+const lenientCommands = [
+    'list',
+    'help',
+    'about',
+    'config:show',
+    'config:publish',
+    'key:generate',
+    'docs',
+    'env',
+    'dev',
+    'test',
+    'types',
+    'optimize',
+    'optimize:clear',
+]
 
 /** How long the server waits, before it listens, for the database to say whether the sessions table exists. */
 const sessionTableCheckTimeout = 3000
@@ -242,6 +256,7 @@ export class Application implements ScopeApplication, Services {
     #problems: StartupProblem[] = []
     #discovered: Discovery[] = []
     #configFiles: string[] = []
+    #configSections: { name: string; file: string; section: ConfigSection<unknown> }[] = []
     readonly #about: { section: string; values: AboutValues | (() => AboutValues | Promise<AboutValues>) }[] = []
     readonly #optimizes: OptimizeTask[] = []
     #registeringProvider: string | null = null
@@ -383,6 +398,11 @@ export class Application implements ScopeApplication, Services {
         return this.#configFiles
     }
 
+    /** The sections the files of the config folder define, with the names they are exported as, for `mimar config:show`. */
+    get configSections(): readonly { name: string; file: string; section: ConfigSection<unknown> }[] {
+        return this.#configSections
+    }
+
     /** The sections providers added to `mimar about`, in the order they were added. */
     get aboutSections(): readonly { section: string; values: AboutValues | (() => AboutValues | Promise<AboutValues>) }[] {
         return this.#about
@@ -430,6 +450,11 @@ export class Application implements ScopeApplication, Services {
     /** The application's handlers folder, relative to its root, or false when discovery of handlers is off. */
     get handlersFolder(): string | false {
         return this.#setup.discovery.handlers
+    }
+
+    /** The application's config folder, relative to its root, or false when discovery of config files is off. */
+    get configFolder(): string | false {
+        return this.#setup.discovery.config
     }
 
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
@@ -586,12 +611,15 @@ export class Application implements ScopeApplication, Services {
             }
         }
         delete (draft as unknown as Record<string, unknown>).add
+        this.#configSections = []
         if (this.#setup.discovery.config !== false) {
             for (const { value, source } of await this.#discover(this.#setup.discovery.config)) {
                 const file = source.slice(0, source.lastIndexOf(' '))
                 if ((isConfigSection(value) || isConfigChange(value)) && !this.#configFiles.includes(file)) this.#configFiles.push(file)
-                if (isConfigSection(value)) add(value)
-                else if (isConfigChange(value)) {
+                if (isConfigSection(value)) {
+                    add(value)
+                    this.#configSections.push({ name: source.slice(source.lastIndexOf(' ') + 1), file, section: value })
+                } else if (isConfigChange(value)) {
                     if (!(value.section in draft)) {
                         problem(
                             'E_UNKNOWN_CONFIG_SECTION',
