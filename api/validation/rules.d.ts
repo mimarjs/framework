@@ -4,10 +4,15 @@ import { type SizeInput, type Simplify } from '../support/index.ts';
 import type { AnyModel, ColumnName, Query } from '../model/index.ts';
 import { type Messages } from './messages.ts';
 import { type UniqueOptions } from './presence.ts';
+import { type CustomRuleName, type CustomRules, type ValidationRegistry } from './registry.ts';
 import type { StandardSchemaV1 } from './standard.ts';
 declare const outputType: unique symbol;
 /** A message for one rule, or messages by rule name: `.message('Pick a title.')`, `.message({ max: 'Too long.' })`. */
 export type RuleMessage = string | Readonly<Record<string, string>>;
+/** The names of the rules providers added (`CustomRules`) that check a value of type `T`. */
+export type CustomRuleFor<T> = {
+    [N in CustomRuleName]: [T] extends [CustomRules[N]] ? N : never;
+}[CustomRuleName];
 /**
  * A rule. `T` is the value once present; `R` whether blank input fails instead of becoming null; `S` whether the key
  * may be left out of the request entirely.
@@ -20,6 +25,11 @@ export interface Rule<T, R extends boolean = false, S extends boolean = false> e
     sometimes(): Rule<T, R, true>;
     /** A custom rule: return a message to fail. May be async. */
     check(rule: (value: T) => string | undefined | void | Promise<string | undefined | void>): this;
+    /**
+     * A rule a provider registered by name with `app.validation().rule()`: `v.string().rule('vatNumber')`. It fails with
+     * the message registered for its name, which `.message({ vatNumber: … })` and the input's `messages()` can change.
+     */
+    rule(name: CustomRuleFor<T>): this;
     message(message: RuleMessage): this;
     /** The name used in messages, instead of the key in words. */
     label(text: string): this;
@@ -178,6 +188,8 @@ export interface Context {
     readonly now: () => Temporal.Instant;
     readonly errors: Map<string, string[]>;
     readonly stopOnFirstFailure: boolean;
+    /** What the application's providers registered: rules by name, the password defaults. Null outside an application. */
+    readonly registry: ValidationRegistry | null;
 }
 type Verdict = string | null | Promise<string | null>;
 interface Check {
@@ -208,6 +220,8 @@ interface State {
     readonly values: readonly unknown[];
     readonly item: RuleImpl | null;
     readonly shape: Readonly<Record<string, RuleImpl>> | null;
+    /** A password rule that checks the application's password defaults: `v.password()` until a strength method is called. */
+    readonly passwordDefaults: boolean;
 }
 /** Reads a dotted path (`meta.canonical`, `tags.0`) from plain data. */
 export declare function valueAt(data: unknown, path: string): unknown;
@@ -220,6 +234,7 @@ export declare class RuleImpl {
     required(): this;
     sometimes(): this;
     check(rule: (value: never) => string | undefined | void | Promise<string | undefined | void>): this;
+    rule(name: string): this;
     message(message: RuleMessage): this;
     label(text: string): this;
     requiredIf(field: string, value: unknown): this;

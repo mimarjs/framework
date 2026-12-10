@@ -17,5 +17,6 @@ export {
 export { BillingCacheStore, billingCacheStore } from './drivers.ts'
 export { charge, invoicePage, portal, webhook } from './handlers.ts'
 export { Invoice } from './models.ts'
+export { invoiceNumber } from './rules.ts'
 export { type BillingOptions, BillingServiceProvider, billing, billingHeader, installBilling } from './provider.ts'
 export { type InvoiceView, invoiceView } from './views.ts'

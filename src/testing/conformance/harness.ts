@@ -12,6 +12,7 @@ import { FactoryRegistry, Faker } from '../../factory/index.ts'
 import { Hasher } from '../../hash/index.ts'
 import { openScope, type ScopeApplication } from '../../scope/index.ts'
 import { TestClock } from '../../time/index.ts'
+import { ValidationRegistry } from '../../validation/index.ts'
 
 export interface ConformanceDatabase {
     /** Where the test database is: a URL or the separate fields. Every table in it may be dropped by the suite. */
@@ -58,6 +59,8 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
     const hasher = new Hasher('low')
     const encrypter = Encrypter.fromConfig({ key: generateKey(), previousKeys: [] })
     const factories = new FactoryRegistry()
+    // Database rules run here: the validation they run in has no rules by name, English messages and no password defaults.
+    const validation = new ValidationRegistry('en')
     // Nothing listens to the models' events here: a write asks, and dispatches nothing.
     const events: EventDispatcher = Object.assign(Object.create(EventDispatcher.prototype) as EventDispatcher, {
         listening: () => false,
@@ -75,8 +78,9 @@ export async function openHarness(options: ConformanceDatabase, prefix: string):
             if (key === Faker) return harness.faker as T
             if (key === FactoryRegistry) return factories as T
             if (key === EventDispatcher) return events as T
+            if (key === ValidationRegistry) return validation as T
             throw new Error(
-                'The conformance suite resolves only the database manager, the hasher, the encrypter, the fake generator, the factories and the event dispatcher.',
+                'The conformance suite resolves only the database manager, the hasher, the encrypter, the fake generator, the factories, the event dispatcher and the validation registry.',
             )
         },
         report: (error) => void reported.push(error),

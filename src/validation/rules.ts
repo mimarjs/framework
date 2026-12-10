@@ -7,12 +7,16 @@ import { parseSizeBytes, type SizeInput, type Simplify } from '../support/index.
 import type { AnyModel, ColumnName, Query } from '../model/index.ts'
 import { attributeName, english, fill, type Messages } from './messages.ts'
 import { presenceOf, type UniqueOptions } from './presence.ts'
+import { type CustomRuleName, type CustomRules, currentRegistry, type ValidationRegistry } from './registry.ts'
 import type { StandardSchemaV1 } from './standard.ts'
 
 declare const outputType: unique symbol
 
 /** A message for one rule, or messages by rule name: `.message('Pick a title.')`, `.message({ max: 'Too long.' })`. */
 export type RuleMessage = string | Readonly<Record<string, string>>
+
+/** The names of the rules providers added (`CustomRules`) that check a value of type `T`. */
+export type CustomRuleFor<T> = { [N in CustomRuleName]: [T] extends [CustomRules[N]] ? N : never }[CustomRuleName]
 
 /**
  * A rule. `T` is the value once present; `R` whether blank input fails instead of becoming null; `S` whether the key
@@ -27,6 +31,11 @@ export interface Rule<T, R extends boolean = false, S extends boolean = false>
     sometimes(): Rule<T, R, true>
     /** A custom rule: return a message to fail. May be async. */
     check(rule: (value: T) => string | undefined | void | Promise<string | undefined | void>): this
+    /**
+     * A rule a provider registered by name with `app.validation().rule()`: `v.string().rule('vatNumber')`. It fails with
+     * the message registered for its name, which `.message({ vatNumber: … })` and the input's `messages()` can change.
+     */
+    rule(name: CustomRuleFor<T>): this
     message(message: RuleMessage): this
     /** The name used in messages, instead of the key in words. */
     label(text: string): this
@@ -212,6 +221,8 @@ export interface Context {
     readonly now: () => Temporal.Instant
     readonly errors: Map<string, string[]>
     readonly stopOnFirstFailure: boolean
+    /** What the application's providers registered: rules by name, the password defaults. Null outside an application. */
+    readonly registry: ValidationRegistry | null
 }
 
 type Verdict = string | null | Promise<string | null>
@@ -239,6 +250,8 @@ interface State {
     readonly values: readonly unknown[]
     readonly item: RuleImpl | null
     readonly shape: Readonly<Record<string, RuleImpl>> | null
+    /** A password rule that checks the application's password defaults: `v.password()` until a strength method is called. */
+    readonly passwordDefaults: boolean
 }
 
 function sizeOf(value: unknown): number {
@@ -298,6 +311,7 @@ export class RuleImpl {
             values: [],
             item: null,
             shape: null,
+            passwordDefaults: false,
             ...state,
         })
     }
@@ -310,11 +324,20 @@ export class RuleImpl {
         return this.#with({ checks: [...this.state.checks, { name, params, test, database }] })
     }
 
-    /** A bound replaces an earlier one of its kind: `v.password().min(1)` lifts the default minimum of 8. */
+    /**
+     * A bound replaces an earlier one of its kind: `v.password().min(1)` lifts the default minimum of 8. On a password,
+     * it is the rule's own strength, so the application's password defaults no longer apply.
+     */
     #bound(name: string, params: Record<string, unknown>, test: Check['test']): this {
         return this.#with({
             checks: [...this.state.checks.filter((check) => check.name !== name), { name, params, test, database: false }],
+            passwordDefaults: false,
         })
+    }
+
+    /** A strength check of a password: the rule states its own strength, so the password defaults no longer apply. */
+    #strength(name: string, test: Check['test']): this {
+        return this.#with({ checks: [...this.state.checks, { name, params: {}, test, database: false }], passwordDefaults: false })
     }
 
     required() {
@@ -325,6 +348,15 @@ export class RuleImpl {
     }
     check(rule: (value: never) => string | undefined | void | Promise<string | undefined | void>) {
         return this.#check('custom', {}, async (value) => (await rule(value)) ?? null)
+    }
+    rule(name: string) {
+        if (typeof name !== 'string' || name === '') {
+            throw new MimarError(
+                'E_INVALID_RULE',
+                ".rule() takes the name a provider registered the rule under: v.string().rule('vatNumber').",
+            )
+        }
+        return this.#check(name, {}, async (value: never, context) => (await registeredRule(name, context).passes(value)) === true)
     }
     message(message: RuleMessage) {
         return this.#with({ messages: typeof message === 'string' ? { '*': message } : { ...this.state.messages, ...message } })
@@ -581,16 +613,16 @@ export class RuleImpl {
         })
     }
     letters() {
-        return this.#check('letters.password', {}, (value: Password) => /\p{L}/u.test(value.expose()))
+        return this.#strength('letters.password', (value: Password) => /\p{L}/u.test(value.expose()))
     }
     mixedCase() {
-        return this.#check('mixedCase.password', {}, (value: Password) => /\p{Lu}/u.test(value.expose()) && /\p{Ll}/u.test(value.expose()))
+        return this.#strength('mixedCase.password', (value: Password) => /\p{Lu}/u.test(value.expose()) && /\p{Ll}/u.test(value.expose()))
     }
     numbers() {
-        return this.#check('numbers.password', {}, (value: Password) => /\p{N}/u.test(value.expose()))
+        return this.#strength('numbers.password', (value: Password) => /\p{N}/u.test(value.expose()))
     }
     symbols() {
-        return this.#check('symbols.password', {}, (value: Password) => /[\p{Z}\p{S}\p{P}]/u.test(value.expose()))
+        return this.#strength('symbols.password', (value: Password) => /[\p{Z}\p{S}\p{P}]/u.test(value.expose()))
     }
 
     get '~standard'(): StandardSchemaV1.Props<unknown, unknown> {
@@ -598,14 +630,16 @@ export class RuleImpl {
             version: 1,
             vendor: 'mimar',
             validate: async (value: unknown) => {
+                const registry = currentRegistry()
                 const context: Context = {
                     source: 'data',
                     root: value,
-                    messages: english,
+                    messages: registry?.catalogue() ?? english,
                     overrides: {},
                     now: () => Temporal.Now.instant(),
                     errors: new Map(),
                     stopOnFirstFailure: false,
+                    registry,
                 }
                 const output = await this.run(value, '', context)
                 if (context.errors.size === 0) return { value: output.value }
@@ -620,6 +654,17 @@ export class RuleImpl {
 
     /** Validates one value. Errors go into the context; the result says whether the key belongs in the output. */
     async run(raw: unknown, path: string, context: Context): Promise<{ present: boolean; value: unknown }> {
+        const defaults = this.state.passwordDefaults ? context.registry?.passwordDefaults() : null
+        if (defaults) {
+            // The defaults replace the built-in minimum of 8; the rule's other checks (confirmed, check, rule) still run.
+            const policy = impl(defaults).state
+            return new RuleImpl({
+                ...this.state,
+                passwordDefaults: false,
+                checks: [...policy.checks, ...this.state.checks.filter((check) => check.name !== 'min.password')],
+                messages: { ...policy.messages, ...this.state.messages },
+            }).run(raw, path, context)
+        }
         const state = this.state
         let value = raw
         if (typeof value === 'string' && state.kind !== 'password' && state.kind !== 'file') {
@@ -808,6 +853,23 @@ export async function runShape(
     return output
 }
 
+/** The rule a provider registered under `name`, or an error that says why there is none. */
+function registeredRule(name: string, context: Context) {
+    const rule = context.registry?.findRule(name)
+    if (rule !== undefined) return rule
+    if (context.registry === null) {
+        throw new MimarError(
+            'E_UNKNOWN_RULE',
+            `.rule('${name}') ran outside an application, where no provider registered rules. Validate inside a request, a command, a job or a test application's scope.`,
+        )
+    }
+    const names = context.registry.ruleNames()
+    throw new MimarError(
+        'E_UNKNOWN_RULE',
+        `.rule('${name}'): no provider registered a rule of that name. The provider that adds it calls app.validation().rule('${name}', …); list it in .withProviders([...]). ${names.length === 0 ? 'No rules are registered.' : `Registered rules: ${names.join(', ')}.`}`,
+    )
+}
+
 function make<T>(kind: Kind, extra: Partial<State> = {}): T {
     // One implementation serves every kind; the interfaces decide which methods a kind offers and what it outputs.
     return new RuleImpl({ kind, ...extra }) as unknown as T
@@ -830,7 +892,11 @@ export const v = Object.freeze({
     array: <R extends AnyRule>(item: R): ArrayRule<RuleOutput<R>> => make('array', { item: impl(item) }),
     object: <S extends Shape>(shape: S): Rule<Output<S>> => make('object', { shape: shape as unknown as Record<string, RuleImpl> }),
     record: <R extends AnyRule>(item: R): RecordRule<RuleOutput<R>> => make('record', { item: impl(item) }),
-    password: (): PasswordRule => make<PasswordRule>('password').min(8),
+    password: (): PasswordRule => {
+        // At least 8 characters, until a provider sets the application's defaults or the rule sets its own strength.
+        const state = make<RuleImpl>('password').min(8).state
+        return new RuleImpl({ ...state, passwordDefaults: true }) as unknown as PasswordRule
+    },
     json: <T = unknown>(): Rule<T> => make('json'),
     file: (): FileRule => make('file'),
     any: (): Rule<unknown> => make('any'),
