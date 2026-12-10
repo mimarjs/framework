@@ -541,6 +541,36 @@ describe('check-starter-kits', () => {
         ])
     })
 
+    /** Leaves out the lines that end in an option's marker, as create-mimar does with none chosen. */
+    const leaveOut = (text: string) => (text.includes('// @') ? text.replace(/^.*\/\/ @teams\n/gm, '') : null)
+
+    test("a kit with options is compared without them, as create-mimar makes it, and only with the installer's code", () => {
+        const kit = checkout('react-starter-kit', {
+            ...base,
+            'app/models/user.ts': "export class User {}\nexport { Team } from './team.ts' // @teams\n",
+            'app/models/team.ts': 'export class Team {}\n',
+            'create-mimar.json': '{ "options": { "teams": ["app/models/team.ts"] } }\n',
+        })
+        const mimar = checkout('mimar', base)
+        assert.deepEqual(checkStarterKit(mimar, kit, ['README.md', 'routes/web.ts'], leaveOut), [])
+        assert.deepEqual(checkStarterKit(mimar, kit, ['README.md', 'routes/web.ts']), [
+            'react-starter-kit has options (create-mimar.json): compare it without them, as create-mimar makes it, with --installer <a checkout of mimarjs/installer>.',
+        ])
+    })
+
+    test('the kits list the same server files for each option, and their own pages', () => {
+        const options = (page: string, server: string[]) =>
+            `${JSON.stringify({ options: { teams: [...server, `resources/js/pages/Settings/${page}`] } })}\n`
+        const mimar = checkout('mimar', base)
+        const react = checkout('react-starter-kit', { ...base, 'create-mimar.json': options('Teams.tsx', ['app/models/team.ts']) })
+        const vue = checkout('vue-starter-kit', { ...base, 'create-mimar.json': options('Teams.vue', ['app/models/team.ts']) })
+        const svelte = checkout('svelte-starter-kit', { ...base, 'create-mimar.json': options('Teams.svelte', []) })
+        assert.deepEqual(checkKitServers(mimar, [react, vue]), [])
+        assert.deepEqual(checkKitServers(mimar, [react, svelte]), [
+            'create-mimar.json differs between react-starter-kit and svelte-starter-kit: the kits have the same server, so make the same change in every kit.',
+        ])
+    })
+
     test('the kits have the same server files, whatever their pages', () => {
         const server = {
             ...base,

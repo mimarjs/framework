@@ -366,8 +366,8 @@ jobs:
                   npm test
 
     # The kits copy the base application's code, as Laravel's kits do: every file of mimarjs/mimar is in each kit and the
-    # same there, apart from the few a kit changes by design and, in the Vue and Svelte kits, the pages; and the kits have
-    # the same server, file for file (tools/check-starter-kits.ts).
+    # same there once the kit's options are left out, apart from the few a kit changes by design and, in the Vue and Svelte
+    # kits, the pages; and the kits have the same server, file for file (tools/check-starter-kits.ts).
     starter-kits:
         name: Starter kits share the base application's files and their server
         needs: refs
@@ -396,10 +396,16 @@ jobs:
                   repository: mimarjs/svelte-starter-kit
                   ref: ${{ needs.refs.outputs.svelte-starter-kit }}
                   path: svelte-starter-kit
+            # Its code for markers leaves the kits' options out, as create-mimar does, to compare them with the base.
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/installer
+                  ref: ${{ needs.refs.outputs.installer }}
+                  path: installer
             - uses: actions/setup-node@v5
               with:
                   node-version: "26.x"
                   check-latest: true
                   # The job installs nothing, and setup-node caches the packageManager's store by default.
                   package-manager-cache: false
-            - run: node framework/tools/check-starter-kits.ts mimar react-starter-kit vue-starter-kit svelte-starter-kit
+            - run: node framework/tools/check-starter-kits.ts --installer installer mimar react-starter-kit vue-starter-kit svelte-starter-kit
