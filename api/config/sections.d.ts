@@ -354,6 +354,8 @@ export interface AuthConfig {
     resetExpires: Temporal.Duration;
     /** How long an email verification link works. */
     verifyExpires: Temporal.Duration;
+    /** How long a password confirmation lasts: `confirmPassword()` asks again after it. */
+    passwordTimeout: Temporal.Duration;
 }
 /** An OAuth client: what a social login provider's developer console gives an application. */
 export interface OAuthClientConfig {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { StartupError } from 'mimarjs'
-import { auth, authenticate, authVia, guest, verified } from 'mimarjs/auth'
+import { auth, authenticate, authVia, confirmPassword, guest, verified } from 'mimarjs/auth'
 import { json, text } from 'mimarjs/http'
 import { Password } from 'mimarjs/hash'
 import { column, Model } from 'mimarjs/model'
@@ -23,6 +23,7 @@ function routes(route: Router): void {
     route.get('/private', () => text('private')).middleware(authenticate())
     route.get('/guests', () => text('guests')).middleware(guest())
     route.get('/verified', () => text('verified')).middleware(verified())
+    route.get('/sensitive', () => text('sensitive')).middleware(confirmPassword())
     route.get('/whoami', () => json({ check: auth.check(), id: auth.id() }))
 }
 
@@ -100,6 +101,17 @@ describe('without auth.pages()', () => {
         ;(await instance.get('/private', { headers: { accept: 'application/json' } }))
             .assertUnauthorized()
             .assertJson({ message: 'Unauthenticated.' })
+        await instance.app.close()
+    })
+
+    test('confirmPassword() answers 423 without a confirmPassword page, and 401 to a guest', async () => {
+        const instance = await createTestApp(application, { env })
+        const client = instance.actingAs({ id: 1 } as never)
+        ;(await client.get('/sensitive')).assertStatus(423).assertSee('Password confirmation required.')
+        ;(await client.get('/sensitive', { headers: { accept: 'application/json' } }))
+            .assertStatus(423)
+            .assertJson({ message: 'Password confirmation required.' })
+        ;(await instance.get('/sensitive')).assertUnauthorized()
         await instance.app.close()
     })
 

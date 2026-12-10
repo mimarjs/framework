@@ -6,7 +6,7 @@ import { defineMiddleware, type HttpRequest, type HttpResponse, json, type Middl
 import { currentApplication, userSlot } from '../scope/index.ts'
 import { type Session, sessionSlot } from '../session/index.ts'
 import { milliseconds } from '../time/index.ts'
-import { type AuthUser, loginRecord, type SessionLogin, sessionKey } from './auth.ts'
+import { type AuthUser, confirmedKey, loginRecord, type SessionLogin, sessionKey } from './auth.ts'
 import { AuthenticationError, pagePath, rememberIntended, wantsJson } from './errors.ts'
 import { AuthManager, passwordDigest, rememberTokenHash, type SessionGuard, sameText } from './manager.ts'
 import { AuthState } from './state.ts'
@@ -150,6 +150,32 @@ export const verified = defineMiddleware(
         return redirect(pagePath(notice))
     },
     'verified',
+)
+
+/**
+ * Lets a signed-in user through when they confirmed their password (`auth.confirmPassword()`) within
+ * AUTH_PASSWORD_TIMEOUT. Others get 423, or the confirmPassword page of `auth.pages`, and come back to the page they
+ * asked for once confirmed (`auth.redirectIntended()`); a guest gets AuthenticationError. For pages that change how a
+ * user signs in, such as two-factor settings.
+ */
+export const confirmPassword = defineMiddleware(
+    (): Middleware => async (request, next) => {
+        if ((userSlot.get()?.current ?? null) === null) throw new AuthenticationError()
+        const auth = currentApplication('confirmPassword()').resolve(AuthManager)
+        const confirmedAt = sessionSlot.get()?.get<number>(confirmedKey)
+        if (
+            typeof confirmedAt === 'number' &&
+            auth.clock.now().epochMilliseconds - confirmedAt < milliseconds(auth.config.passwordTimeout)
+        ) {
+            return next(request)
+        }
+        const page = auth.pages?.confirmPassword
+        if (wantsJson(request)) return json({ message: 'Password confirmation required.' }, 423)
+        if (page === undefined) throw new HttpError(423, 'Password confirmation required.')
+        rememberIntended(request)
+        return redirect(pagePath(page))
+    },
+    'confirmPassword',
 )
 
 /** Finds the user a request authenticates as (by its bearer token), or null for a guest. */

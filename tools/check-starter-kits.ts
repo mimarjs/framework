@@ -9,10 +9,17 @@
 // other files, their server, are the same in every kit: each kit is compared with the first one named. CI runs it on
 // checkouts of the same-named branches.
 //
-//   node tools/check-starter-kits.ts <base> <kit>...     exits 1 and lists each difference
+// A kit holds its options too (teams, two-factor authentication, social login): files of their own, listed in its
+// create-mimar.json, and lines between markers in shared files. create-mimar removes the options a new application
+// leaves out, so a kit is compared with the base application as create-mimar makes it with none, using the installer's
+// own code for markers. The kits list the same server files for each option.
+//
+//   node tools/check-starter-kits.ts [--installer <installer>] <base> <kit>...     exits 1 and lists each difference
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { pathToFileURL } from 'node:url'
 
 /** The base application's files that a kit changes: the routes and pages it adds, and how it describes itself. */
 export const kitChanges: readonly string[] = [
@@ -58,6 +65,12 @@ export const pagePackages: readonly string[] = [
     'svelte-check',
     'typescript',
 ]
+
+/** The kit's list of each option's files, which create-mimar reads. */
+const optionsManifest = 'create-mimar.json'
+
+/** A kit file's text with every option left out, as create-mimar writes it; null when the file has no marker. */
+export type LeaveOptionsOut = (text: string, path: string) => string | null
 
 interface Manifest {
     dependencies?: Record<string, string>
@@ -106,11 +119,23 @@ function serverManifest(folder: string): string {
     })
 }
 
-/** What differs between the base application and a kit. Empty when the kit is the base application plus its own files. */
-export function checkStarterKit(base: string, kit: string, changes: readonly string[] = kitChanges): string[] {
+/**
+ * What differs between the base application and a kit, with the kit's options left out by `leaveOut`. Empty when the
+ * kit is the base application plus its own files.
+ */
+export function checkStarterKit(base: string, kit: string, changes: readonly string[] = kitChanges, leaveOut?: LeaveOptionsOut): string[] {
     const name = basename(resolve(kit))
     const ownPages = adapter(kit) !== adapter(base)
     const problems: string[] = []
+    if (leaveOut === undefined && existsSync(join(kit, optionsManifest))) {
+        return [
+            `${name} has options (${optionsManifest}): compare it without them, as create-mimar makes it, with --installer <a checkout of mimarjs/installer>.`,
+        ]
+    }
+    const withoutOptions = (path: string) => {
+        const text = content(join(kit, path))
+        return leaveOut?.(text, path) ?? text
+    }
     for (const path of trackedFiles(base)) {
         if (changes.includes(path) || (ownPages && isPageFile(path) && path !== 'package.json')) continue
         if (!existsSync(join(kit, path))) {
@@ -123,11 +148,19 @@ export function checkStarterKit(base: string, kit: string, changes: readonly str
                     `package.json differs between the base application and ${name} beyond the packages for the pages: make the same change in both.`,
                 )
             }
-        } else if (content(join(base, path)) !== content(join(kit, path))) {
+        } else if (content(join(base, path)) !== withoutOptions(path)) {
             problems.push(`${path} differs between the base application and ${name}: make the same change in both.`)
         }
     }
     return problems
+}
+
+/** A server file's content; for the options manifest, the server files it lists, which are the same in every kit. */
+function serverContent(kit: string, path: string): string {
+    const text = content(join(kit, path))
+    if (path !== optionsManifest) return text
+    const { options = {} } = JSON.parse(text) as { options?: Record<string, string[]> }
+    return JSON.stringify(Object.entries(options).map(([option, files]) => [option, files.filter((file) => !isPageFile(file)).sort()]))
 }
 
 /**
@@ -150,7 +183,7 @@ export function checkKitServers(base: string, kits: readonly string[], changes: 
                 problems.push(`${path} is in ${reference} but not in ${name}: the kits have the same server, so add it to every kit.`)
             } else if (!firstFiles.has(path)) {
                 problems.push(`${path} is in ${name} but not in ${reference}: the kits have the same server, so add it to every kit.`)
-            } else if (content(join(first, path)) !== content(join(kit, path))) {
+            } else if (serverContent(first, path) !== serverContent(kit, path)) {
                 problems.push(
                     `${path} differs between ${reference} and ${name}: the kits have the same server, so make the same change in every kit.`,
                 )
@@ -161,12 +194,21 @@ export function checkKitServers(base: string, kits: readonly string[], changes: 
 }
 
 if (import.meta.main) {
-    const [base, ...kits] = process.argv.slice(2)
+    const { values, positionals } = parseArgs({ options: { installer: { type: 'string' } }, allowPositionals: true })
+    const [base, ...kits] = positionals
     if (base === undefined || kits.length === 0) {
-        console.error('Usage: node tools/check-starter-kits.ts <base application> <kit>...')
+        console.error('Usage: node tools/check-starter-kits.ts [--installer <installer>] <base application> <kit>...')
         process.exit(2)
     }
-    const problems = [...kits.flatMap((kit) => checkStarterKit(base, kit)), ...checkKitServers(base, kits)]
+    const leaveOut: LeaveOptionsOut | undefined =
+        values.installer === undefined
+            ? undefined
+            : await import(pathToFileURL(resolve(values.installer, 'src/kit-options.ts')).href).then(
+                  ({ applyMarkers }: { applyMarkers: (text: string, chosen: ReadonlySet<string>, path: string) => string | null }) =>
+                      (text: string, path: string) =>
+                          applyMarkers(text, new Set(), path),
+              )
+    const problems = [...kits.flatMap((kit) => checkStarterKit(base, kit, kitChanges, leaveOut)), ...checkKitServers(base, kits)]
     for (const problem of problems) console.error(problem)
     if (problems.length > 0) process.exit(1)
     console.log(`${kits.map((kit) => basename(resolve(kit))).join(', ')}: the base application's files, and the same server.`)

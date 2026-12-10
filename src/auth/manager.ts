@@ -19,6 +19,8 @@ export interface AuthPages {
     readonly home: Handler<any>
     /** Where `verified()` sends a user whose email address is not verified. */
     readonly verificationNotice?: Handler<any> | undefined
+    /** Where `confirmPassword()` sends a user to type their password again. */
+    readonly confirmPassword?: Handler<any> | undefined
 }
 
 /** The one session guard: which model signs in, and with which columns. */
@@ -91,6 +93,10 @@ export class AuthManager {
     readonly session: SessionConfig
     readonly appUrl: string
     readonly mail: AuthMailer
+    /** The application's clock. */
+    readonly clock: Clock
+    /** The store reset tokens and two-factor steps are kept in: the default cache store, or this manager's memory. */
+    readonly cache: () => Cache
     /** Password reset tokens. */
     readonly resetTokens: ResetTokens
     /** A hash of a random password per hasher, checked when no user matches, at the cost real hashes take. */
@@ -105,6 +111,7 @@ export class AuthManager {
         this.session = options.session
         this.appUrl = options.appUrl
         this.mail = options.mail
+        this.clock = options.clock
         let cache = options.cache
         if (cache === undefined) {
             const own = new Cache({
@@ -116,6 +123,7 @@ export class AuthManager {
             })
             cache = () => own
         }
+        this.cache = cache
         this.resetTokens = new ResetTokens({ clock: options.clock, cache })
     }
 

@@ -21,6 +21,9 @@ export type Credentials = { readonly password: Password } & { readonly [column: 
 /** The session key that holds the signed-in user's id and password digest. */
 export const sessionKey = userSessionKey
 
+/** The session key that holds when the signed-in user last confirmed their password, in epoch milliseconds. */
+export const confirmedKey = 'auth.password_confirmed_at'
+
 /** What the session holds for a signed-in user. */
 export interface SessionLogin {
     readonly id: string | number
@@ -197,6 +200,30 @@ async function validate(credentials: Credentials): Promise<AuthUser | null> {
     return (await verifyCredentials('auth.validate()', credentials)) as AuthUser | null
 }
 
+/**
+ * Checks the signed-in user's password again, as `confirmPassword()` asks, and records the time in the session. A wrong
+ * password, or a user who has none (one who signs in only through a social login provider), is a ValidationError on
+ * `password`. One hash check either way.
+ */
+async function confirmPassword(password: Password): Promise<void> {
+    const helper = 'auth.confirmPassword()'
+    const auth = manager(helper)
+    const guard = auth.requireGuard(helper)
+    const session = requireSession(helper)
+    const row = requireUser(guard, userOrFail(), helper)
+    if (!(password instanceof Password)) {
+        throw new MimarError(
+            'E_NOT_A_PASSWORD',
+            `${helper} takes the password as a Password, which v.password() gives: auth.confirmPassword(form.password).`,
+        )
+    }
+    const hasher = currentApplication(helper).resolve(Hasher)
+    const stored = readableHash(auth, guard, hasher, row)
+    const valid = await hasher.check(password, stored ?? (await auth.dummyHash(hasher)))
+    if (stored === null || !valid) throw ValidationError.withMessages({ password: 'The provided password is incorrect.' })
+    session.put(confirmedKey, auth.clock.now().epochMilliseconds)
+}
+
 async function logout(): Promise<void> {
     const auth = manager('auth.logout()')
     const state = requireState('auth.logout()')
@@ -317,6 +344,11 @@ export const auth = Object.freeze({
     logoutOtherDevices,
     /** Saves a new password and signs the user out everywhere else. */
     updatePassword,
+    /**
+     * Checks the signed-in user's password again and records the time, which `confirmPassword()` reads; a wrong one is
+     * a ValidationError on `password`. For the page `confirmPassword()` sends users to.
+     */
+    confirmPassword,
     redirectIntended,
     actingAs,
 })
