@@ -3,6 +3,7 @@ import { HttpError, MimarError } from '../errors/index.ts'
 import { back, HttpRequest, type HttpResponse, json, noContent, validateWith, type Validates } from '../http/index.ts'
 import { currentScope, currentUser } from '../scope/index.ts'
 import { english, fill, type Messages } from './messages.ts'
+import { currentRegistry } from './registry.ts'
 import { type AnyRule, type Context, type Output, RuleImpl, runShape, type Shape, type Source } from './rules.ts'
 import { isStandardSchema, type StandardSchemaV1 } from './standard.ts'
 
@@ -41,7 +42,7 @@ export class ValidationError extends MimarError {
         bag = 'default',
         options: { messages?: Messages; sensitive?: readonly string[] } = {},
     ) {
-        const messages = options.messages ?? english
+        const messages = options.messages ?? currentRegistry()?.catalogue() ?? english
         const entries = Object.values(errors)
         const first = entries[0]?.[0] ?? 'The given data was invalid.'
         const others = entries.reduce((count, list) => count + list.length, 0) - 1
@@ -121,14 +122,16 @@ async function runSchema(
     source: Source,
     options: InputOptions,
 ): Promise<{ value: unknown; errors: Map<string, string[]> }> {
+    const registry = currentRegistry()
     const context: Context = {
         source,
         root: data,
-        messages: english,
+        messages: registry?.catalogue() ?? english,
         overrides: options.messages,
         now: () => currentScope()?.app.clock.now() ?? Temporal.Now.instant(),
         errors: new Map(),
         stopOnFirstFailure: options.stopOnFirstFailure,
+        registry,
     }
     if (isStandardSchema(schema)) {
         const result = await schema['~standard'].validate(data)
@@ -203,7 +206,7 @@ class AuthorizedInputImpl<T> implements AuthorizedInput<T> {
             }
             // A 404 denial answers as a plain 404, so the response does not confirm the record exists.
             if (object?.status === 404) throw new HttpError(404)
-            throw new HttpError(object?.status ?? 403, object?.message ?? english.unauthorized)
+            throw new HttpError(object?.status ?? 403, object?.message ?? (currentRegistry()?.catalogue() ?? english).unauthorized)
         }
         if (request.header('precognition') !== 'true') return this.#check(data, source)
         // Precognition: validate, answer, and never run the rest of the handler.

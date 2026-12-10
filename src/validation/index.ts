@@ -15,11 +15,19 @@ export {
     validateQuery,
 } from './input.ts'
 export { attributeName, english, type Messages } from './messages.ts'
+export {
+    type CustomRule,
+    type CustomRuleName,
+    type CustomRules,
+    type ValidationRegistrar,
+    ValidationRegistry,
+} from './registry.ts'
 export { type Presence, type PresenceOptions, type PresenceSource, presenceKey, type UniqueOptions } from './presence.ts'
 export {
     type AnyRule,
     type ArrayRule,
     type BooleanRule,
+    type CustomRuleFor,
     type FileRule,
     isRule,
     type NumberRule,

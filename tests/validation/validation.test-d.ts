@@ -4,6 +4,7 @@ import type { HttpRequest } from '../../src/http/index.ts'
 import { column, Model } from '../../src/model/index.ts'
 import { assertTrue, type Equal } from '../../src/support/index.ts'
 import { anyone, authenticated, input } from '../../src/validation/input.ts'
+import type { ValidationRegistrar } from '../../src/validation/registry.ts'
 import { type Output, v } from '../../src/validation/rules.ts'
 
 const StorePost = input({
@@ -94,3 +95,28 @@ v.string().unique(Member)
 v.number().exists(Member, 'id', (query) => query.where('title', 'x'))
 // @ts-expect-error — booleans are not looked up
 v.boolean().exists(Member)
+
+// rules by name: only the names providers declared in CustomRules (vatNumber: string, evenNumber: number and
+// notPassword: Password are declared by registry.test.ts), and only on rules of the value each one checks
+v.string().required().rule('vatNumber').max(20)
+v.number().rule('evenNumber')
+v.password().rule('notPassword')
+// @ts-expect-error — no provider declared a rule of that name
+v.string().rule('postcode')
+// @ts-expect-error — vatNumber checks strings, not numbers
+v.number().rule('vatNumber')
+declare const registrar: ValidationRegistrar
+registrar
+    .rule('vatNumber', {
+        message: 'The :attribute field must be a VAT number.',
+        passes: (value) => {
+            assertTrue<Equal<typeof value, string>>()
+            return value.length > 8
+        },
+    })
+    .messages('fr', { vatNumber: 'Le champ :attribute doit être un numéro de TVA.' })
+    .passwords(() => v.password().min(12).mixedCase())
+// @ts-expect-error — a rule's check takes the value its declaration names
+registrar.rule('evenNumber', { message: 'Even.', passes: (value: string) => value === '' })
+// @ts-expect-error — the defaults are a password rule
+registrar.passwords(() => v.string().min(12))

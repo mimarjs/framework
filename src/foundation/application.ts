@@ -77,7 +77,7 @@ import { Routing, RouteTable, VendorAssets } from '../routing/index.ts'
 import { context, openScope, type ScopeApplication, type ScopeKind } from '../scope/index.ts'
 import { camel } from '../str/index.ts'
 import { type Clock, type Draft, formatList, type Frozen, type Key, systemClock } from '../support/index.ts'
-import { isUnauthorizedInput } from '../validation/index.ts'
+import { isUnauthorizedInput, ValidationRegistry } from '../validation/index.ts'
 import { isTick, type TickDefinition, TickRunner } from '../task/index.ts'
 import { humanize, milliseconds } from '../time/index.ts'
 import { OtlpExporter, type SpanProcessor, Tracer } from '../tracing/index.ts'
@@ -275,6 +275,7 @@ export class Application implements ScopeApplication, Services {
     readonly #databaseDrivers = new Map<string, DatabaseDriverFactory>()
     readonly #socialiteProviders = new Map<string, SocialiteProviderFactory>()
     readonly #headDefaults: HeadData[] = []
+    #validation = new ValidationRegistry('en')
     readonly #migrationDirectories: string[] = []
     readonly #spanProcessors: SpanProcessor[] = []
     #exporter = true
@@ -973,6 +974,8 @@ export class Application implements ScopeApplication, Services {
         // 3. Providers register
         const names = new Map<string, number>()
         const definitions: { value: unknown; source: string }[] = []
+        this.#validation = new ValidationRegistry(config.app.locale)
+        container.instance(ValidationRegistry, this.#validation, { internal: true })
         const registrar = this.#registrar(definitions)
         container.registering = true
         for (const provider of this.#setup.providers) {
@@ -1632,6 +1635,7 @@ export class Application implements ScopeApplication, Services {
             db: () => ({ extend: (name, factory) => void this.#databaseDrivers.set(name, factory) }),
             socialite: () => ({ extend: (name, factory) => void this.#socialiteProviders.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
+            validation: () => this.#validation,
             migrations: () => ({
                 add: (directory) => {
                     const path = directory instanceof URL ? fileURLToPath(directory) : directory
