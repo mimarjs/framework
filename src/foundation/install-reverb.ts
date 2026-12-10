@@ -1,9 +1,10 @@
 // reverb:install: broadcasting to the browsers through the WebSocket server, as Laravel's `reverb:install` and
 // `install:broadcasting` set it up. It writes the server's credentials into .env and points BROADCAST_CONNECTION at it;
-// adds Echo, the Pusher client and the server's `ws` package to package.json; configures Echo in resources/js/app.tsx
-// and hands it Inertia's live props; and creates routes/channels.ts, mounted in bootstrap/app.ts. Each step leaves what is already there as it is, so a
-// second run changes nothing. A file that does not read as the starter wrote it is not edited: the lines to add are
-// printed instead.
+// adds Echo (its package for React, Vue or Svelte), the Pusher client and the server's `ws` package to package.json;
+// configures Echo in the page script, resources/js/app.tsx or app.ts, and hands it Inertia's live props; and creates
+// routes/channels.ts, mounted in bootstrap/app.ts. Each step leaves what is already there as it is, so a second run
+// changes nothing. A file that does not read as the starter wrote it is not edited: the lines to add are printed
+// instead.
 import { randomInt } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { defineCommand, type Io } from '../console/index.ts'
@@ -73,27 +74,47 @@ function updateEnvironment(text: string): EnvironmentChange {
     return { text: updated, added, connection: current }
 }
 
-/** What package.json gains: Echo for the pages (its React hooks with React), the Pusher client, and the server's `ws`. */
-function addPackages(file: string): { added: readonly string[]; react: boolean } {
+/** A page framework Echo and Inertia's live props have a package for, known by its dependency in package.json. */
+interface Frontend {
+    readonly dependency: string
+    /** Echo for its pages, with `configureEcho()`. */
+    readonly echo: string
+    /** Inertia's `echo()`, which hands live props to that Echo. */
+    readonly live: string
+}
+
+const frontends: readonly Frontend[] = [
+    { dependency: 'react', echo: '@laravel/echo-react', live: '@inertiajs/react/echo' },
+    { dependency: 'vue', echo: '@laravel/echo-vue', live: '@inertiajs/vue3/echo' },
+    { dependency: 'svelte', echo: '@laravel/echo-svelte', live: '@inertiajs/svelte/echo' },
+]
+
+/** Where the page script is looked for, in this order: the React kit's, then the Vue and Svelte kits'. */
+const pageScripts: readonly string[] = ['resources/js/app.tsx', 'resources/js/app.ts', 'resources/js/app.jsx', 'resources/js/app.js']
+
+/**
+ * What package.json gains: Echo for the pages (its package for React, Vue or Svelte, plain Echo otherwise), the Pusher
+ * client, and the server's `ws`. Also says which page framework it found; null for none of the three.
+ */
+function addPackages(file: string): { added: readonly string[]; frontend: Frontend | null } {
     const text = readFileSync(file, 'utf8')
     const json = JSON.parse(text) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
     const installed = { ...json.devDependencies, ...json.dependencies }
-    const react = installed.react !== undefined
+    const frontend = frontends.find(({ dependency }) => installed[dependency] !== undefined) ?? null
     const wanted: [string, string][] = [
-        [react ? '@laravel/echo-react' : 'laravel-echo', '^2.6.3'],
+        [frontend?.echo ?? 'laravel-echo', '^2.6.3'],
         ['pusher-js', '^8.6.0'],
         ['ws', '^8.18.0'],
     ]
     const missing = wanted.filter(([name]) => installed[name] === undefined)
-    if (missing.length === 0) return { added: [], react }
+    if (missing.length === 0) return { added: [], frontend }
     const dependencies = { ...json.dependencies, ...Object.fromEntries(missing) }
     json.dependencies = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
     const indent = /^([ \t]+)"/m.exec(text)?.[1] ?? '    '
     writeFileSync(file, `${JSON.stringify(json, null, indent)}\n`)
-    return { added: missing.map(([name]) => name), react }
+    return { added: missing.map(([name]) => name), frontend }
 }
 
-const echoImport = "import { configureEcho } from '@laravel/echo-react'"
 const echoSetup = [
     '// Echo, which brings the broadcasts to the pages: it connects to the WebSocket server the VITE_REVERB_ variables name.',
     'configureEcho({',
@@ -106,7 +127,7 @@ const echoSetup = [
     "    enabledTransports: ['ws', 'wss'],",
     '})',
 ]
-/** Echo without React, for a page script of another kind. */
+/** Echo without React, Vue or Svelte, for a page script of another kind. */
 const plainEcho = [
     "import Echo from 'laravel-echo'",
     "import Pusher from 'pusher-js'",
@@ -122,12 +143,22 @@ function importsEnd(text: string): number | null {
     return last === undefined ? null : last.index + last[0].length
 }
 
-/** Configures Echo in resources/js/app.tsx, after its imports. Returns what happened, or the lines to add. */
-function configureEcho(application: Application, react: boolean): 'configured' | 'already' | readonly string[] {
-    if (!react) return plainEcho
+/** The page script that exists, from the project root; null when there is none. */
+function pageScript(application: Application): string | null {
+    return pageScripts.find((path) => existsSync(application.path(...path.split('/')))) ?? null
+}
+
+/** Configures Echo in the page script, after its imports. Returns what happened, or the lines to add. */
+function configureEcho(
+    application: Application,
+    frontend: Frontend | null,
+    script: string | null,
+): 'configured' | 'already' | readonly string[] {
+    if (frontend === null) return plainEcho
+    const echoImport = `import { configureEcho } from '${frontend.echo}'`
     const lines = [echoImport, '', ...echoSetup]
-    const file = application.path('resources', 'js', 'app.tsx')
-    if (!existsSync(file)) return lines
+    if (script === null) return lines
+    const file = application.path(...script.split('/'))
     const text = readFileSync(file, 'utf8')
     if (text.includes('configureEcho')) return 'already'
     const end = importsEnd(text)
@@ -141,16 +172,16 @@ function configureEcho(application: Application, react: boolean): 'configured' |
     return 'configured'
 }
 
-const liveImport = "import { echo } from '@inertiajs/react/echo'"
 const liveOption = ['// Live props reload when an event they listen for is broadcast: Echo hears it.', 'live: echo(),']
 
 /** Hands Inertia's live props to Echo: `live: echo()` in createInertiaApp(). Returns what happened, or the lines to add. */
-function wireLiveProps(application: Application): 'wired' | 'already' | readonly string[] {
+function wireLiveProps(application: Application, frontend: Frontend, script: string | null): 'wired' | 'already' | readonly string[] {
+    const liveImport = `import { echo } from '${frontend.live}'`
     const lines = [liveImport, '', 'createInertiaApp({', ...liveOption.map((line) => `    ${line}`), '    // …', '})']
-    const file = application.path('resources', 'js', 'app.tsx')
-    if (!existsSync(file)) return lines
+    if (script === null) return lines
+    const file = application.path(...script.split('/'))
     const text = readFileSync(file, 'utf8')
-    if (text.includes("from '@inertiajs/react/echo'")) return 'already'
+    if (text.includes(`from '${frontend.live}'`)) return 'already'
     const calls = [...text.matchAll(/createInertiaApp\(\{[ \t]*\r?\n([ \t]+)/g)]
     const call = calls[0]
     const end = importsEnd(text)
@@ -204,7 +235,7 @@ function list(names: readonly string[]): string {
 export const installReverb = defineCommand({
     name: 'reverb:install',
     description:
-        'Set up broadcasting through the WebSocket server: its credentials in .env, Echo in package.json and resources/js/app.tsx, and routes/channels.ts.',
+        'Set up broadcasting through the WebSocket server: its credentials in .env, Echo in package.json and the page script, and routes/channels.ts.',
     run({ io }) {
         return generate(io, () => {
             const application = currentApplication('reverb:install') as Application
@@ -230,17 +261,18 @@ export const installReverb = defineCommand({
             }
 
             const packageFile = application.path('package.json')
-            const { added, react } = existsSync(packageFile) ? addPackages(packageFile) : { added: [], react: false }
+            const { added, frontend } = existsSync(packageFile) ? addPackages(packageFile) : { added: [], frontend: null }
             if (added.length > 0) io.line(`Added ${list(added)} to package.json`)
             changed ||= added.length > 0
 
-            const echo = configureEcho(application, react)
-            if (echo === 'configured') io.line('Configured Echo in resources/js/app.tsx')
+            const script = pageScript(application)
+            const echo = configureEcho(application, frontend, script)
+            if (echo === 'configured') io.line(`Configured Echo in ${script}`)
             else if (echo !== 'already') printLines(io, 'Configure Echo where the page script starts', echo)
             changed ||= echo === 'configured'
-            if (react) {
-                const live = wireLiveProps(application)
-                if (live === 'wired') io.line('Handed live props to Echo in resources/js/app.tsx')
+            if (frontend !== null) {
+                const live = wireLiveProps(application, frontend, script)
+                if (live === 'wired') io.line(`Handed live props to Echo in ${script}`)
                 else if (live !== 'already') printLines(io, 'Hand live props to Echo in createInertiaApp()', live)
                 changed ||= live === 'wired'
             }

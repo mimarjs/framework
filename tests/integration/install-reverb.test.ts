@@ -1,7 +1,8 @@
 // reverb:install in a new application folder shaped like the starter: it writes the server's credentials into .env and
 // sets BROADCAST_CONNECTION, adds Echo, pusher-js and ws to package.json, configures Echo in resources/js/app.tsx and
-// hands it the live props, and creates and mounts routes/channels.ts; the result reads as a working configuration and passes tsc and Biome. Then a
-// second run, a .env with some of the variables, and an application whose files read otherwise.
+// hands it the live props, and creates and mounts routes/channels.ts; the result reads as a working configuration and
+// passes tsc and Biome. Then the Vue and Svelte kits' resources/js/app.ts, a second run, a .env with some of the
+// variables, and an application whose files read otherwise.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -272,6 +273,85 @@ describe('reverb:install', () => {
             files,
         )
     })
+
+    for (const [kit, client, library, echoPackage] of [
+        ['Vue', '@inertiajs/vue3', 'vue', '@laravel/echo-vue'],
+        ['Svelte', '@inertiajs/svelte', 'svelte', '@laravel/echo-svelte'],
+    ] as const) {
+        test(`configures ${kit}'s Echo and hands it the live props in resources/js/app.ts`, async () => {
+            const script = [
+                "// The browser's entry point: Inertia's client, with the pages in resources/js/pages.",
+                `import { createInertiaApp } from '${client}'`,
+                "import { page } from 'app/resources/js/pages.ts'",
+                '',
+                'void createInertiaApp({',
+                '    resolve: page,',
+                "    progress: { color: '#71717a' },",
+                '})',
+                '',
+            ].join('\n')
+            const root = skeleton({
+                'package.json': `${JSON.stringify({ name: 'app', dependencies: { [client]: '^3.11.0', mimarjs: '~0.0.1-alpha.1', [library]: '^5.0.0' } }, null, 4)}\n`,
+                'resources/js/app.tsx': null,
+                'resources/js/app.ts': script,
+            })
+            const result = await installReverb(root)
+            result.assertSuccessful()
+            assert.match(result.output, new RegExp(`\nAdded ${echoPackage.replace('/', '\\/')}, pusher-js and ws to package\\.json\n`))
+            assert.match(
+                result.output,
+                /\nConfigured Echo in resources\/js\/app\.ts\nHanded live props to Echo in resources\/js\/app\.ts\n/,
+            )
+            const pkg = JSON.parse(read(root, 'package.json')) as { dependencies: Record<string, string> }
+            assert.equal(pkg.dependencies[echoPackage], '^2.6.3')
+            assert.equal(pkg.dependencies['laravel-echo'], undefined)
+            assert.equal(
+                read(root, 'resources/js/app.ts'),
+                script
+                    .replace(
+                        "import { page } from 'app/resources/js/pages.ts'\n\n",
+                        [
+                            "import { page } from 'app/resources/js/pages.ts'",
+                            `import { configureEcho } from '${echoPackage}'`,
+                            `import { echo } from '${client}/echo'`,
+                            '',
+                            '// Echo, which brings the broadcasts to the pages: it connects to the WebSocket server the VITE_REVERB_ variables name.',
+                            'configureEcho({',
+                            "    broadcaster: 'reverb',",
+                            '    key: import.meta.env.VITE_REVERB_APP_KEY,',
+                            '    wsHost: import.meta.env.VITE_REVERB_HOST,',
+                            '    wsPort: import.meta.env.VITE_REVERB_PORT,',
+                            '    wssPort: import.meta.env.VITE_REVERB_PORT,',
+                            "    forceTLS: import.meta.env.VITE_REVERB_SCHEME === 'https',",
+                            "    enabledTransports: ['ws', 'wss'],",
+                            '})',
+                            '',
+                            '',
+                        ].join('\n'),
+                    )
+                    .replace(
+                        'void createInertiaApp({\n',
+                        'void createInertiaApp({\n    // Live props reload when an event they listen for is broadcast: Echo hears it.\n    live: echo(),\n',
+                    ),
+            )
+            const biome = spawnSync(
+                process.execPath,
+                [
+                    join(framework, 'node_modules', '@biomejs', 'biome', 'bin', 'biome'),
+                    'check',
+                    `--config-path=${root}`,
+                    '--error-on-warnings',
+                    'resources/js/app.ts',
+                ],
+                { cwd: root, encoding: 'utf8' },
+            )
+            assert.equal(biome.status, 0, `Biome found problems:\n${biome.stdout}${biome.stderr}`)
+
+            const again = await installReverb(root)
+            again.assertSuccessful()
+            assert.equal(again.output, 'Broadcasting through the WebSocket server is set up already.\n')
+        })
+    }
 
     test('keeps the variables .env has, and points BROADCAST_CONNECTION at the server', async () => {
         const root = skeleton({
