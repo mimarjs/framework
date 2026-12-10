@@ -1,5 +1,5 @@
 import { type AwsCredentials } from '../aws/index.ts';
-import type { Clock } from '../support/index.ts';
+import { type Clock } from '../support/index.ts';
 import type { ByteRange, DiskConfig, DiskDriver, DiskListing, DiskRead, DiskStat, TemporaryUploadUrl, TemporaryUrlOptions } from './driver.ts';
 export interface S3DiskOptions {
     /** The disk's name, for messages. */
