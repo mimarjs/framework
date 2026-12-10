@@ -1,8 +1,9 @@
-// The application a new user gets, end to end. CI makes it with create-mimar from this commit, the installer and the
-// starter, all packed as npm would publish them, builds it and runs its tests, then passes its folder in MIMAR_E2E_APP.
-// Here the application serves itself (`node main.ts serve`) and Chromium uses it as a person would: registers, opens the
-// verification link from the logged mail, signs out and in again, moves between pages with Inertia, submits a form the
-// server refuses and sees the field's error, and signs out.
+// The application a new user gets with a starter kit, end to end. CI makes it with create-mimar from this commit, the
+// installer and the kit, all packed as npm would publish them, builds it and runs its tests, then passes its folder in
+// MIMAR_E2E_APP. Here the application serves itself (`node main.ts serve`) and Chromium uses it as a person would:
+// registers, opens the verification link from the logged mail, signs out and in again, moves between pages with
+// Inertia, submits a form the server refuses and sees the field's error, and signs out. The base application has no
+// sign-in, so on it this test is skipped; welcome.e2e.ts covers what every application has.
 import assert from 'node:assert/strict'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -16,6 +17,9 @@ const folder = process.env.MIMAR_E2E_APP
 if (folder === undefined || !existsSync(join(folder, 'main.ts'))) {
     throw new Error('Set MIMAR_E2E_APP to the folder of an application made with create-mimar, built (npm run build) and migrated.')
 }
+const skip = existsSync(join(folder, 'app/http/handlers/auth/register.ts'))
+    ? false
+    : 'the application has no sign-up: make it with create-mimar --starter react'
 
 let server: ChildProcess
 let output = ''
@@ -44,6 +48,7 @@ async function waitForOutput(pattern: RegExp, what: string): Promise<RegExpMatch
 }
 
 before(async () => {
+    if (skip !== false) return
     const port = await freePort()
     url = `http://127.0.0.1:${port}`
     server = spawn(process.execPath, ['main.ts', 'serve', '--host', '127.0.0.1', '--port', String(port)], {
@@ -69,7 +74,7 @@ async function signIn(page: Page, email: string, password: string): Promise<void
     await page.getByRole('button', { name: 'Sign in' }).click()
 }
 
-test('register, verify, sign out and in, move with Inertia, see a field error, sign out', async () => {
+test('register, verify, sign out and in, move with Inertia, see a field error, sign out', { skip }, async () => {
     const page = await browser.newPage()
     const email = `ada.${Date.now()}@example.com`
     const password = 'correct horse battery staple'

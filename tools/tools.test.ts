@@ -1,15 +1,17 @@
 // Tests of the repository checks themselves: each check must fail on the defect it exists to catch, with a message
 // that names the fix.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { compareSnapshot, updateSnapshot } from './api-snapshot.ts'
 import { auditedPackages } from './audit.ts'
 import { checkDocs, extractSamples } from './check-docs.ts'
 import { checkExports } from './check-exports.ts'
 import { checkLayers, findImports } from './check-layers.ts'
+import { checkStarterKit } from './check-starter-kits.ts'
 import { exportsMap, makeRepository } from './fixture.ts'
 
 describe('check-layers', () => {
@@ -312,5 +314,51 @@ describe('check-docs', () => {
         )
         assert.equal(result.samples, 1)
         assert.match(result.problems[0]!, /^docs\/guide\.md:7:7 error TS2322: Type 'number' is not assignable to type 'string'\./)
+    })
+})
+
+describe('check-starter-kits', () => {
+    const folders: string[] = []
+    after(() => {
+        for (const directory of folders) rmSync(directory, { recursive: true, force: true })
+    })
+
+    /** A Git checkout named `name` holding `files`, added to the index. */
+    function checkout(name: string, files: Record<string, string>): string {
+        const parent = mkdtempSync(join(tmpdir(), 'mimar-kits-'))
+        folders.push(parent)
+        const root = join(parent, name)
+        for (const [path, text] of Object.entries(files)) {
+            mkdirSync(dirname(join(root, path)), { recursive: true })
+            writeFileSync(join(root, path), text)
+        }
+        spawnSync('git', ['init', '--quiet'], { cwd: root })
+        spawnSync('git', ['add', '--all'], { cwd: root })
+        return root
+    }
+
+    const base = {
+        'app/models/user.ts': 'export class User {}\n',
+        'routes/web.ts': "route.get('/', welcome.show)\n",
+        'README.md': '# Base\n',
+    }
+
+    test('a kit with the base files, its own changes to the routes and README, and files of its own passes', () => {
+        const kit = checkout('react-starter-kit', {
+            ...base,
+            'app/models/user.ts': 'export class User {}\r\n',
+            'routes/web.ts': "route.get('/', welcome.show)\nroute.get('/login', login.create)\n",
+            'README.md': '# React\n',
+            'app/http/handlers/auth/login.ts': 'export function create() {}\n',
+        })
+        assert.deepEqual(checkStarterKit(checkout('mimar', base), kit), [])
+    })
+
+    test('a shared file changed in one of them, or missing from the kit, fails', () => {
+        const kit = checkout('react-starter-kit', { 'app/models/user.ts': 'export class User { name = "" }\n' })
+        assert.deepEqual(checkStarterKit(checkout('mimar', base), kit, ['README.md']), [
+            'app/models/user.ts differs between the base application and react-starter-kit: make the same change in both.',
+            'routes/web.ts is in the base application but not in react-starter-kit: a kit is the base application plus its own files. Copy it over.',
+        ])
     })
 })
