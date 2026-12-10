@@ -2,7 +2,8 @@
 // ApiToken model and its migration, the middleware that signs a request in by its token, routes/api.ts with the routes
 // that issue, use and revoke tokens, and their tests; then it mounts routes/api.ts in bootstrap/app.ts. Unlike the
 // make: generators it edits that one file, and only where it reads as the starter wrote it; otherwise it prints the
-// lines to add. All the files are checked before any is written, so a refusal leaves the application as it was.
+// lines to add. All the files are checked before any is written, so a refusal leaves the application as it was. When
+// app/models/user.ts has the starter kits' two-factor columns, the token route asks those users for a code too.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { defineCommand, flag, type Io } from '../console/index.ts'
 import { currentApplication } from '../scope/index.ts'
@@ -15,6 +16,8 @@ import {
     apiTokensMigrationStub,
     tokensHandlerStub,
     tokensTestStub,
+    twoFactorTokensHandlerStub,
+    twoFactorTokensTestStub,
     userHandlerStub,
     userTestStub,
 } from './stubs/api.ts'
@@ -37,6 +40,14 @@ function mountRoutes(application: Application): 'mounted' | 'already' | readonly
     return 'mounted'
 }
 
+/** The starter kits' two-factor columns, which the two-factor tokens handler reads. */
+const twoFactorColumns = ['twoFactorSecret', 'twoFactorRecoveryCodes', 'twoFactorConfirmedAt']
+
+/** Whether the User model declares every two-factor column, outside comments. */
+function hasTwoFactor(userModel: string): boolean {
+    return twoFactorColumns.every((column) => new RegExp(`^\\s*${column}\\s*:`, 'm').test(userModel))
+}
+
 function created(io: Io, path: string): void {
     io.line(`Created ${path}`)
 }
@@ -49,11 +60,13 @@ export const installApi = defineCommand({
     run({ flags, io }) {
         return generate(io, () => {
             const application = currentApplication('install:api') as Application
-            if (!existsSync(application.path('app', 'models', 'user.ts'))) {
+            const userModel = application.path('app', 'models', 'user.ts')
+            if (!existsSync(userModel)) {
                 throw new Refusal(
                     'install:api gives tokens to the users of app/models/user.ts, which this application does not have. Create it first: npx mimar make:model User --migration',
                 )
             }
+            const twoFactor = hasTwoFactor(readFileSync(userModel, 'utf8'))
             const migrations = application.migrationsFolder
             if (migrations === false) {
                 throw new Refusal(
@@ -63,14 +76,19 @@ export const installApi = defineCommand({
             const files: [path: string, text: string][] = [
                 ['app/models/api-token.ts', apiTokenModelStub],
                 ['app/http/middleware/api-token.ts', apiTokenMiddlewareStub],
-                ['app/http/handlers/api/tokens.ts', tokensHandlerStub],
+                ['app/http/handlers/api/tokens.ts', twoFactor ? twoFactorTokensHandlerStub : tokensHandlerStub],
                 ['app/http/handlers/api/user.ts', userHandlerStub],
                 ['routes/api.ts', apiRoutesStub],
             ]
             const testable = ['tests/setup.ts', 'database/factories/user.ts'].every((path) =>
                 existsSync(application.path(...path.split('/'))),
             )
-            if (testable) files.push(['tests/feature/api/tokens.test.ts', tokensTestStub], ['tests/feature/api/user.test.ts', userTestStub])
+            if (testable) {
+                files.push(
+                    ['tests/feature/api/tokens.test.ts', twoFactor ? twoFactorTokensTestStub : tokensTestStub],
+                    ['tests/feature/api/user.test.ts', userTestStub],
+                )
+            }
 
             // A second run keeps the migration it wrote: another would create the table twice.
             const folder = migrations.replace(/\/+$/, '')
@@ -101,6 +119,11 @@ export const installApi = defineCommand({
                 io.newLine()
             }
             if (!testable) io.line('No tests written: they use tests/setup.ts and the users factory in database/factories/user.ts.')
+            if (twoFactor) {
+                io.line(
+                    'Users with two-factor authentication on (app/models/user.ts) send a code from their authenticator app, or a recoveryCode, as well.',
+                )
+            }
             io.line(
                 'Next: npx mimar migrate. POST /api/tokens with an email, a password and a deviceName answers with a token; send it as Authorization: Bearer <token>.',
             )
