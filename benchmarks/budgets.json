@@ -1,8 +1,9 @@
 {
     "$comment": "The performance budgets. pnpm bench:check fails when a result is past its limit by more than its tolerance, the room left for the noise of a shared machine; past the limit within the tolerance, it warns. A change that needs a looser budget changes it here, with a line in history saying why.",
     "requestOverhead": {
-        "$comment": "The framework's p50 latency over bare node:http's, through the full stack without a database (results/request-overhead.json).",
+        "$comment": "The framework's p50 latency over bare node:http's, through the full stack without a database (results/request-overhead.json). The ratio depends on the CPU, so CI measures a change against the commit it is based on, on the same runner: the change may slow the framework by at most maxSlowdownPercent, and the base's recorded ratio, scaled by the change, is held to maxLatencyRatioP50.",
         "maxLatencyRatioP50": 3,
+        "maxSlowdownPercent": 10,
         "tolerancePercent": 10
     },
     "scope": {
@@ -39,6 +40,10 @@
         {
             "date": "2026-12-08",
             "change": "Every budget has a limit and a CI check. The database-request floor of 85% is enforced, the request overhead is measured at p50 with benchmarks/load.ts instead of by throughput with autocannon, and the scope's cost is measured in one process, against the time the framework adds to a request."
+        },
+        {
+            "date": "2026-12-10",
+            "change": "The request overhead's 3x is unchanged, but CI no longer holds the ratio it measures on its runner to it: the same code measured 2.2x on an AMD EPYC 9V45 runner and 3.6x on an AMD EPYC 7763, so the check failed on the runner's CPU, not the change. CI now measures a change against its base commit on the same runner, in interleaved batches; a change may slow the framework by at most 10% (maxSlowdownPercent, new), and the base's recorded ratio scaled by the change is held to 3x."
         }
     ]
 }

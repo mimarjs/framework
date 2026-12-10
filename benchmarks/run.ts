@@ -6,7 +6,9 @@
 //   - results are compared only with results from the same machine.
 //
 //   pnpm bench scope            run the scope-overhead benchmark and write results/scope.json
-//   pnpm bench overhead         the framework's request overhead (http/app.ts) against bare node:http
+//   pnpm bench overhead         the framework's request overhead (http/app.ts) against bare node:http; with BENCH_BASE,
+//                               a checkout of another commit with its dependencies installed (CI: the commit a change is
+//                               based on), also against that commit's framework, to judge the change on any machine
 //   pnpm bench database         a post list from PostgreSQL (database/app.ts) against a hand-written pg handler;
 //                               BENCH_POSTGRES_URL (or TEST_POSTGRES_URL) names the database, whose bench_* tables it
 //                               makes and drops
@@ -25,7 +27,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { cpus, totalmem } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { createClient } from 'redis'
 import WebSocket from 'ws'
 import { seed, unseed } from './database/seed.ts'
@@ -97,13 +99,16 @@ async function start(scenario: Scenario): Promise<Started> {
     return startProcess([join(directory, 'http', 'server.ts'), ...scenario.args], /listening (\d+)/)
 }
 
-/** Starts a framework application of this folder with `serve`: from its source, or from the built package. */
+/**
+ * Starts a framework application of this folder with `serve`: from its source, or from the built package. An absolute
+ * path names an application elsewhere, such as another checkout's, which runs on that checkout's framework.
+ */
 function serve(app: string, env: Record<string, string>, options: { built?: boolean; probe?: boolean } = {}): Promise<Started> {
     return startProcess(
         [
             ...(options.probe ? ['--expose-gc', '--import', join(directory, 'memory-probe.ts')] : []),
             ...(options.built ? [] : ['--conditions=mimar-source']),
-            join(directory, app),
+            isAbsolute(app) ? app : join(directory, app),
             'serve',
             '--port=0',
         ],
@@ -146,13 +151,19 @@ async function startProcess(args: string[], ready: RegExp, env: Record<string, s
 }
 
 /** One measured run against a server that is already running. */
-async function measureOnce(name: string, port: number, paths: readonly string[], connections = method.connections): Promise<Measurement> {
+async function measureOnce(
+    name: string,
+    port: number,
+    paths: readonly string[],
+    connections = method.connections,
+    timing: { warmupSeconds: number; durationSeconds: number } = method,
+): Promise<Measurement> {
     const result = await load({
         port,
         paths,
         connections,
-        warmupSeconds: method.warmupSeconds,
-        durationSeconds: method.durationSeconds,
+        warmupSeconds: timing.warmupSeconds,
+        durationSeconds: timing.durationSeconds,
     })
     return {
         scenario: name,
@@ -210,6 +221,45 @@ async function compare(servers: readonly Compared[]): Promise<ReturnType<typeof 
     } finally {
         await Promise.all(started.map((server) => server.stop()))
     }
+}
+
+/**
+ * A batch of the interleaved benchmarks: one second recorded, after a quarter of a second on its new connections; and
+ * as many rounds of them as give a server the load compare() gives it, rounds times duration seconds.
+ */
+const batch = { warmupSeconds: 0.25, durationSeconds: 1 }
+const interleavedRounds = Math.max(2, Math.round((method.rounds * method.durationSeconds) / batch.durationSeconds))
+
+/**
+ * Measures servers against each other in short batches, so that each figure can be taken as a ratio within a round. All
+ * are started and warmed up, then each round loads every server for one batch, the servers of a round within seconds of
+ * each other, so that a change in the machine's load falls on them alike. The order changes from round to round, so
+ * that each server runs in each place as often: for two, A B then B A; for three, all six orders.
+ */
+async function interleave(servers: readonly Compared[]): Promise<Measurement[][]> {
+    const started: Started[] = []
+    try {
+        for (const server of servers) started.push(await server.start())
+        const run = (index: number, timing: typeof batch) =>
+            measureOnce(servers[index]!.name, started[index]!.port, servers[index]!.paths, method.connections, timing)
+        const indexes = servers.map((_, index) => index)
+        for (const index of indexes) await run(index, { ...batch, warmupSeconds: method.warmupSeconds })
+        const runs: Measurement[][] = servers.map(() => [])
+        for (let round = 0; round < interleavedRounds; round++) {
+            const shift = Math.floor(round / 2) % servers.length
+            const order = [...indexes.slice(shift), ...indexes.slice(0, shift)]
+            for (const index of round % 2 === 0 ? order : order.reverse()) runs[index]!.push(await run(index, batch))
+        }
+        return runs
+    } finally {
+        await Promise.all(started.map((server) => server.stop()))
+    }
+}
+
+/** The median of a figure's ratio between two servers, round by round. */
+function medianRatio(over: readonly Measurement[], under: readonly Measurement[], pick: (run: Measurement) => number): number {
+    const ratios = over.map((run, round) => pick(run) / pick(under[round]!)).sort((a, b) => a - b)
+    return ratios[Math.floor(ratios.length / 2)]!
 }
 
 function report(result: Measurement): void {
@@ -292,32 +342,90 @@ async function scopeBenchmark() {
     console.log(`\nScope cost over HTTP: ${JSON.stringify(overhead)}`)
 }
 
+/** What a result file of the overhead benchmark says, as bench:check and a later run against it read it. */
+interface OverheadResult {
+    measured: string
+    machine: { cpu: string }
+    latencyRatioP50: number
+    results: { requestsPerSecond: number; errors: number }[]
+    base?: {
+        commit: string
+        latencyRatioP50: number
+        changeP50: number
+        recorded: { latencyRatioP50: number; measured: string; cpu: string } | null
+        projectedLatencyRatioP50: number | null
+    }
+}
+
+/**
+ * The request overhead: http/app.ts against bare node:http, interleaved, the ratio taken round by round. The ratio
+ * depends on the machine: the same code measures 2.2x to 3.8x on the CPUs of GitHub's runners. So with BENCH_BASE (CI
+ * sets it to a checkout of the commit a change is based on), the base's http/app.ts on its own framework runs in the
+ * same rounds, and the change is measured as this checkout's p50 over the base's, which holds from one machine to the
+ * next. bench:check then judges the budget by the base's recorded figure, from the machine it was recorded on, scaled
+ * by that change.
+ */
 async function overheadBenchmark() {
-    const [bare, framework] = await compare([
+    const base = process.env.BENCH_BASE ? resolve(process.env.BENCH_BASE) : null
+    const commit = (folder: string) => spawnSync('git', ['-C', folder, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout.trim()
+    const paths = ['/api/greetings']
+    const servers: Compared[] = [
         { name: 'bare node:http, JSON', paths: ['/'], start: () => start({ name: 'bare', args: [] }) },
         {
             name: 'http/app.ts GET /api/greetings through the full stack',
-            paths: ['/api/greetings'],
+            paths,
             start: () => serve('http/app.ts', productionEnv),
         },
-    ])
-    for (const result of [bare!, framework!]) report(result)
-    const ratio = Math.round((framework!.latencyP50 / bare!.latencyP50) * 100) / 100
-    const result = {
+    ]
+    if (base !== null) {
+        servers.push({
+            name: `the same at the base commit, ${commit(base)}`,
+            paths,
+            start: () => serve(join(base, 'benchmarks', 'http', 'app.ts'), productionEnv),
+        })
+    }
+    const [bareRuns, frameworkRuns, baseRuns] = (await interleave(servers)) as [Measurement[], Measurement[], Measurement[]?]
+    const p50 = (run: Measurement) => run.latencyP50
+    const hundredths = (value: number) => Math.round(value * 100) / 100
+    const results = [bareRuns, frameworkRuns, ...(baseRuns === undefined ? [] : [baseRuns])].map(median)
+    for (const result of results) report(result)
+    const ratio = hundredths(medianRatio(frameworkRuns, bareRuns, p50))
+    const result: OverheadResult & Record<string, unknown> = {
         benchmark: 'request overhead',
         measured: new Date().toISOString().slice(0, 10),
         machine: machine(),
         method: {
             ...method,
+            batch: { ...batch, rounds: interleavedRounds },
             loadGenerator,
-            notes: 'APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors, maintenance, spoofMethod',
+            notes: 'APP_ENV=production, LOG_CHANNEL=null; global middleware: securityHeaders, trustHosts, cors, maintenance, spoofMethod. The servers run in interleaved one-second batches; each ratio is the median of the ratios within each round.',
         },
         latencyRatioP50: ratio,
-        throughputShare: Math.round((framework!.requestsPerSecond / bare!.requestsPerSecond) * 1000) / 10,
-        results: [bare, framework],
+        throughputShare: Math.round(medianRatio(frameworkRuns, bareRuns, (run) => run.requestsPerSecond) * 1000) / 10,
+        results,
+    }
+    console.log(
+        `\nThe framework's p50 latency is ${ratio}x bare node:http's on this machine (${result.machine.cpu}); its throughput is ${result.throughputShare}% of bare.`,
+    )
+    if (base !== null && baseRuns !== undefined) {
+        const file = join(base, 'benchmarks', 'results', 'request-overhead.json')
+        const recorded = existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as OverheadResult) : null
+        const change = medianRatio(frameworkRuns, baseRuns, p50)
+        result.base = {
+            commit: commit(base),
+            latencyRatioP50: hundredths(medianRatio(baseRuns, bareRuns, p50)),
+            changeP50: Math.round(change * 1000) / 1000,
+            recorded:
+                recorded === null
+                    ? null
+                    : { latencyRatioP50: recorded.latencyRatioP50, measured: recorded.measured, cpu: recorded.machine.cpu },
+            projectedLatencyRatioP50: recorded === null ? null : hundredths(recorded.latencyRatioP50 * change),
+        }
+        console.log(
+            `Against the base commit ${result.base.commit} (${result.base.latencyRatioP50}x bare here), its p50 is ${result.base.changeP50}x the base's.`,
+        )
     }
     writeResult('request-overhead', result)
-    console.log(`\nThe framework's p50 latency is ${ratio}x bare node:http's; its throughput is ${result.throughputShare}% of bare.`)
 }
 
 function postgresUrl(): string {
@@ -836,7 +944,7 @@ async function websocketsBenchmark() {
 }
 
 interface Budgets {
-    requestOverhead: { maxLatencyRatioP50: number; tolerancePercent: number }
+    requestOverhead: { maxLatencyRatioP50: number; maxSlowdownPercent: number; tolerancePercent: number }
     scope: { maxShareOfFrameworkOverheadPercent: number; tolerancePercent: number }
     databaseRequest: { minThroughputSharePercent: number; tolerancePercent: number }
     coldBoot: { maxManifestMilliseconds: number; tolerancePercent: number }
@@ -870,24 +978,49 @@ function check() {
         if (errors > 0) fail(`the ${name} run had ${errors} failed requests; run it again.`)
     }
 
-    const overhead = read<{ latencyRatioP50: number; results: { requestsPerSecond: number; errors: number }[] }>(
-        'request-overhead',
-        'overhead',
-    )
+    const overhead = read<OverheadResult>('request-overhead', 'overhead')
     if (overhead !== null) {
         clean(
             'request-overhead',
             overhead.results.reduce((sum, result) => sum + result.errors, 0),
         )
-        const { maxLatencyRatioP50, tolerancePercent } = budgets.requestOverhead
-        gate(
-            "the framework's p50 latency over bare node:http's",
-            overhead.latencyRatioP50,
-            maxLatencyRatioP50,
-            'max',
-            tolerancePercent,
-            'x',
-        )
+        const { maxLatencyRatioP50, maxSlowdownPercent, tolerancePercent } = budgets.requestOverhead
+        const base = overhead.base
+        if (base === undefined) {
+            gate(
+                "the framework's p50 latency over bare node:http's",
+                overhead.latencyRatioP50,
+                maxLatencyRatioP50,
+                'max',
+                tolerancePercent,
+                'x',
+            )
+        } else {
+            // Measured against the base commit: the ratio on this machine depends on its CPU, the change does not.
+            console.log(
+                `bench:check: on this machine (${overhead.machine.cpu}) the framework's p50 latency is ${overhead.latencyRatioP50}x bare node:http's, and ${base.latencyRatioP50}x at the base commit ${base.commit}; the budget is judged by the change.`,
+            )
+            gate(
+                `the change's effect on the framework's p50 latency, against the base commit ${base.commit} on the same machine,`,
+                Math.round((base.changeP50 - 1) * 1000) / 10,
+                maxSlowdownPercent,
+                'max',
+                tolerancePercent,
+                '%',
+            )
+            if (base.recorded === null || base.projectedLatencyRatioP50 === null) {
+                console.warn(`bench:check: the base commit ${base.commit} has no recorded request overhead to judge the 3x budget by.`)
+            } else {
+                gate(
+                    `the framework's p50 latency over bare node:http's on the machine of the base's recorded figure (${base.recorded.latencyRatioP50}x on ${base.recorded.cpu}, times this change's ${base.changeP50})`,
+                    base.projectedLatencyRatioP50,
+                    maxLatencyRatioP50,
+                    'max',
+                    tolerancePercent,
+                    'x',
+                )
+            }
+        }
     }
     const scope = read<{ inProcess: { reads: Record<string, { microsecondsPerRequest: number }> } }>('scope', 'scope')
     if (scope !== null && overhead !== null) {
