@@ -11,7 +11,7 @@ import { auditedPackages } from './audit.ts'
 import { checkDocs, extractSamples } from './check-docs.ts'
 import { checkExports } from './check-exports.ts'
 import { checkLayers, findImports } from './check-layers.ts'
-import { checkStarterKit } from './check-starter-kits.ts'
+import { checkKitServers, checkStarterKit } from './check-starter-kits.ts'
 import { exportsMap, makeRepository } from './fixture.ts'
 
 describe('check-layers', () => {
@@ -359,6 +359,66 @@ describe('check-starter-kits', () => {
         assert.deepEqual(checkStarterKit(checkout('mimar', base), kit, ['README.md']), [
             'app/models/user.ts differs between the base application and react-starter-kit: make the same change in both.',
             'routes/web.ts is in the base application but not in react-starter-kit: a kit is the base application plus its own files. Copy it over.',
+        ])
+    })
+
+    /** A package.json with these dependencies, the check script given, and the base application's other fields. */
+    function manifest(dependencies: Record<string, string>, check: string): string {
+        return `${JSON.stringify({ name: 'app', type: 'module', scripts: { check, test: 'mimar test' }, dependencies }, null, 4)}\n`
+    }
+
+    const react = {
+        ...base,
+        'package.json': manifest({ '@inertiajs/react': '^3.11.0', mimarjs: '~0.0.1', react: '^19.3.1' }, 'tsc --noEmit -p resources/js'),
+        'resources/js/app.tsx': 'createInertiaApp({})\n',
+        'vite.config.ts': 'export default defineConfig({ plugins: [react()] })\n',
+    }
+
+    test('a kit whose pages use another library has its own pages, Vite settings and packages for them', () => {
+        const kit = checkout('vue-starter-kit', {
+            ...base,
+            'package.json': manifest(
+                { '@inertiajs/vue3': '^3.11.0', mimarjs: '~0.0.1', vue: '^3.5.47' },
+                'vue-tsc --noEmit -p resources/js',
+            ),
+            'resources/js/app.ts': 'createInertiaApp({})\n',
+            'resources/js/pages/Welcome.vue': '<template><h1>Welcome</h1></template>\n',
+            'vite.config.ts': 'export default defineConfig({ plugins: [vue()] })\n',
+        })
+        assert.deepEqual(checkStarterKit(checkout('mimar', react), kit), [])
+    })
+
+    test("its package.json still has the base application's other packages and fields", () => {
+        const kit = checkout('svelte-starter-kit', {
+            ...base,
+            'package.json': manifest({ '@inertiajs/svelte': '^3.11.0', mimarjs: '~0.0.2', svelte: '^5.60.2' }, 'svelte-check'),
+        })
+        assert.deepEqual(checkStarterKit(checkout('mimar', react), kit), [
+            'package.json differs between the base application and svelte-starter-kit beyond the packages for the pages: make the same change in both.',
+        ])
+    })
+
+    test('the kits have the same server files, whatever their pages', () => {
+        const server = {
+            ...base,
+            'app/http/handlers/auth/login.ts': 'export function create() {}\n',
+            'tests/feature/login.test.ts': "test('signs in', () => {})\n",
+        }
+        const kits = [
+            checkout('react-starter-kit', { ...server, 'resources/js/pages/Auth/Login.tsx': 'export default function Login() {}\n' }),
+            checkout('vue-starter-kit', { ...server, 'resources/js/pages/Auth/Login.vue': '<template><form /></template>\n' }),
+            checkout('svelte-starter-kit', {
+                ...base,
+                'app/http/handlers/auth/login.ts': 'export function create() { return 1 }\n',
+                'app/http/handlers/auth/register.ts': 'export function create() {}\n',
+            }),
+        ]
+        const mimar = checkout('mimar', base)
+        assert.deepEqual(checkKitServers(mimar, kits.slice(0, 2)), [])
+        assert.deepEqual(checkKitServers(mimar, kits), [
+            'app/http/handlers/auth/login.ts differs between react-starter-kit and svelte-starter-kit: the kits have the same server, so make the same change in every kit.',
+            'app/http/handlers/auth/register.ts is in svelte-starter-kit but not in react-starter-kit: the kits have the same server, so add it to every kit.',
+            'tests/feature/login.test.ts is in react-starter-kit but not in svelte-starter-kit: the kits have the same server, so add it to every kit.',
         ])
     })
 })

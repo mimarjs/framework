@@ -1,6 +1,6 @@
 # Instructions for coding agents
 
-This is the **framework** repository of Mimar (`mimarjs/framework`), a Laravel-inspired web framework for Node.js written in TypeScript. The base application (`mimarjs/mimar`), the starter kits (`mimarjs/react-starter-kit`) and the guides (`mimarjs/docs`) are separate repositories, checked out next to this one.
+This is the **framework** repository of Mimar (`mimarjs/framework`), a Laravel-inspired web framework for Node.js written in TypeScript. The base application (`mimarjs/mimar`), the starter kits (`mimarjs/react-starter-kit`, `mimarjs/vue-starter-kit`, `mimarjs/svelte-starter-kit`) and the guides (`mimarjs/docs`) are separate repositories, checked out next to this one.
 
 ## Before you start
 
