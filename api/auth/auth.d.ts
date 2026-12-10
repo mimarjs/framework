@@ -17,6 +17,8 @@ export type Credentials = {
 };
 /** The session key that holds the signed-in user's id and password digest. */
 export declare const sessionKey = "_auth";
+/** The session key that holds when the signed-in user last confirmed their password, in epoch milliseconds. */
+export declare const confirmedKey = "auth.password_confirmed_at";
 /** What the session holds for a signed-in user. */
 export interface SessionLogin {
     readonly id: string | number;
@@ -46,6 +48,12 @@ declare function attempt(credentials: Credentials, options?: {
     remember?: boolean;
 }): Promise<AuthUser>;
 declare function validate(credentials: Credentials): Promise<AuthUser | null>;
+/**
+ * Checks the signed-in user's password again, as `confirmPassword()` asks, and records the time in the session. A wrong
+ * password, or a user who has none (one who signs in only through a social login provider), is a ValidationError on
+ * `password`. One hash check either way.
+ */
+declare function confirmPassword(password: Password): Promise<void>;
 declare function logout(): Promise<void>;
 declare function logoutOtherDevices(password: Password): Promise<void>;
 export declare function updatePassword(user: object, password: Password): Promise<void>;
@@ -85,6 +93,11 @@ export declare const auth: Readonly<{
     logoutOtherDevices: typeof logoutOtherDevices;
     /** Saves a new password and signs the user out everywhere else. */
     updatePassword: typeof updatePassword;
+    /**
+     * Checks the signed-in user's password again and records the time, which `confirmPassword()` reads; a wrong one is
+     * a ValidationError on `password`. For the page `confirmPassword()` sends users to.
+     */
+    confirmPassword: typeof confirmPassword;
     redirectIntended: typeof redirectIntended;
     actingAs: typeof actingAs;
 }>;

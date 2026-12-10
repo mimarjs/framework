@@ -446,6 +446,62 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
             })
         })
 
+        describe('password confirmation', () => {
+            test('confirmPassword() sends an unconfirmed user to the page, and back to what they asked for once confirmed', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                await signIn(client, 'ada@example.com')
+                ;(await client.get('/sensitive?tab=keys')).assertRedirect('/confirm-password')
+                const wrong = await client.post('/confirm-password', { json: { password: 'not-the-password' } })
+                wrong.assertUnprocessable().assertInvalid({ password: 'The provided password is incorrect.' })
+                ;(await client.post('/confirm-password', { form: { password } })).assertRedirect('/sensitive?tab=keys')
+                ;(await client.get('/sensitive')).assertOk().assertSee('sensitive')
+                ;(await client.post('/sensitive')).assertOk().assertSee('changed')
+            })
+
+            test('a confirmation lasts AUTH_PASSWORD_TIMEOUT, three hours by default', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                await signIn(client, 'ada@example.com')
+                ;(await client.post('/confirm-password', { form: { password } })).assertRedirect('/home')
+                // Two steps, each within the session's own lifetime of inactivity.
+                instance.clock.travel('100 minutes')
+                ;(await client.get('/sensitive')).assertOk()
+                instance.clock.travel('79 minutes')
+                ;(await client.get('/sensitive')).assertOk()
+                instance.clock.travel('1 minute')
+                ;(await client.get('/sensitive')).assertRedirect('/confirm-password')
+                instance.clock.travel(Temporal.Duration.from({ minutes: -180 }))
+            })
+
+            test('a JSON client gets 423, a POST is sent to the page without being remembered, a guest is sent to sign in', async () => {
+                await createUser('ada@example.com')
+                const client = browser()
+                await signIn(client, 'ada@example.com')
+                ;(await client.get('/sensitive', { headers: { accept: 'application/json' } }))
+                    .assertStatus(423)
+                    .assertJson({ message: 'Password confirmation required.' })
+                ;(await client.post('/sensitive')).assertRedirect('/confirm-password')
+                ;(await client.post('/confirm-password', { form: { password } })).assertRedirect('/home')
+                ;(await browser().get('/sensitive')).assertRedirect('/login')
+                const user = await createUser('api@example.com')
+                ;(await instance.actingAs(user).get('/api/sensitive'))
+                    .assertStatus(423)
+                    .assertJson({ message: 'Password confirmation required.' })
+            })
+
+            test('a user without a password cannot confirm one, after the same single hash check', async () => {
+                await unit(() => User.create({ name: 'Ada', email: 'social@example.com', password: null }))
+                const client = browser()
+                ;(await client.post('/login/social', { form: { email: 'social@example.com' } })).assertRedirect('/home')
+                const hasher = instance.swap(Hasher, new CountingHasher('low'))
+                const response = await client.post('/confirm-password', { json: { password: 'anything-at-all' } })
+                response.assertUnprocessable().assertInvalid({ password: 'The provided password is incorrect.' })
+                assert.equal(hasher.checks, 1)
+                ;(await client.get('/sensitive')).assertRedirect('/confirm-password')
+            })
+        })
+
         describe('test helpers', () => {
             test('actingAs() signs every request in, on web and API routes, without the session', async () => {
                 const user = await createUser('ada@example.com')

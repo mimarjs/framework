@@ -36,7 +36,7 @@ export interface AuthSetup {
      */
     session<M extends AnyModel & (new () => Authenticatable)>(model: M, options?: { username?: StringProperties<InstanceType<M>> }): void
     /** The handlers the framework redirects to. Handlers, not URLs. */
-    pages(pages: { login: Handler<any>; home: Handler<any>; verificationNotice?: Handler<any> }): void
+    pages(pages: { login: Handler<any>; home: Handler<any>; verificationNotice?: Handler<any>; confirmPassword?: Handler<any> }): void
     /**
      * The application's own reset and verification mails, in place of ResetPasswordMail and VerifyEmailMail:
      * `auth.mail({ reset: ResetYourPassword })`.

@@ -15,6 +15,13 @@ export declare const guest: import("../http/middleware.ts").MiddlewareFactory<[]
  * (`auth.redirectIntended()`); a guest gets AuthenticationError.
  */
 export declare const verified: import("../http/middleware.ts").MiddlewareFactory<[]>;
+/**
+ * Lets a signed-in user through when they confirmed their password (`auth.confirmPassword()`) within
+ * AUTH_PASSWORD_TIMEOUT. Others get 423, or the confirmPassword page of `auth.pages`, and come back to the page they
+ * asked for once confirmed (`auth.redirectIntended()`); a guest gets AuthenticationError. For pages that change how a
+ * user signs in, such as two-factor settings.
+ */
+export declare const confirmPassword: import("../http/middleware.ts").MiddlewareFactory<[]>;
 /** Finds the user a request authenticates as (by its bearer token), or null for a guest. */
 export type AuthResolver = (request: HttpRequest<unknown>) => AuthUser | null | Promise<AuthUser | null>;
 /**

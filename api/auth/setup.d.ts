@@ -38,6 +38,7 @@ export interface AuthSetup {
         login: Handler<any>;
         home: Handler<any>;
         verificationNotice?: Handler<any>;
+        confirmPassword?: Handler<any>;
     }): void;
     /**
      * The application's own reset and verification mails, in place of ResetPasswordMail and VerifyEmailMail:

@@ -1,7 +1,7 @@
 // An application with session authentication, as an application sets it up: a users table, the guard, the pages, a
-// login form with throttling, password reset and email verification, and routes behind authenticate(), guest(),
-// verified() and authVia().
-import { auth, authenticate, authVia, guest, passwords, verification, verified } from 'mimarjs/auth'
+// login form with throttling, password reset, email verification and password confirmation, and routes behind
+// authenticate(), guest(), verified(), confirmPassword() and authVia().
+import { auth, authenticate, authVia, confirmPassword, guest, passwords, verification, verified } from 'mimarjs/auth'
 import { type HttpRequest, json, rateLimit, redirect, text } from 'mimarjs/http'
 import { column, Model } from 'mimarjs/model'
 import type { Router } from 'mimarjs/routing'
@@ -53,6 +53,10 @@ export function verificationNotice() {
     return text('verify your email')
 }
 
+export function showConfirmPassword() {
+    return text('confirm your password')
+}
+
 const Login = input({
     email: v.string().required().email(),
     password: v.password().required(),
@@ -97,6 +101,12 @@ async function logoutOtherDevices(request: HttpRequest) {
     const data = await request.validate(CurrentPassword)
     await auth.logoutOtherDevices(data.password)
     return json({ done: true })
+}
+
+async function storeConfirmPassword(request: HttpRequest) {
+    const data = await request.validate(CurrentPassword)
+    await auth.confirmPassword(data.password)
+    return auth.redirectIntended(home)
 }
 
 function whoami() {
@@ -163,11 +173,16 @@ export function web(route: Router): void {
     route.post('/reset-password', resetPassword).middleware(guest())
     route.post('/email/verification-notification', resendVerification).middleware(authenticate())
     route.get('/verify-email/{id}/{hash}', verifyEmail).middleware(authenticate())
+    route.get('/confirm-password', showConfirmPassword).middleware(authenticate())
+    route.post('/confirm-password', storeConfirmPassword).middleware(authenticate())
+    route.get('/sensitive', () => text('sensitive')).middleware(authenticate(), confirmPassword())
+    route.post('/sensitive', () => text('changed')).middleware(authenticate(), confirmPassword())
 }
 
 export function api(route: Router): void {
     route.group({ middleware: [apiToken, authenticate()] }, (group) => {
         group.get('/me', () => json({ email: auth.userOrFail().email }))
+        group.get('/sensitive', () => json({ sensitive: true })).middleware(confirmPassword())
     })
     route.get('/whoami', () => whoami())
 }
@@ -180,6 +195,6 @@ export const application = setup
     })
     .withAuth((setup) => {
         setup.session(User)
-        setup.pages({ login: showLogin, home, verificationNotice })
+        setup.pages({ login: showLogin, home, verificationNotice, confirmPassword: showConfirmPassword })
     })
     .create()

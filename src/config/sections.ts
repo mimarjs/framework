@@ -377,6 +377,8 @@ export interface AuthConfig {
     resetExpires: Temporal.Duration
     /** How long an email verification link works. */
     verifyExpires: Temporal.Duration
+    /** How long a password confirmation lasts: `confirmPassword()` asks again after it. */
+    passwordTimeout: Temporal.Duration
 }
 
 /** An OAuth client: what a social login provider's developer console gives an application. */
@@ -653,6 +655,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             rememberLifetime: env.duration('AUTH_REMEMBER_LIFETIME', '400 days'),
             resetExpires: env.duration('AUTH_RESET_EXPIRES', '60 minutes'),
             verifyExpires: env.duration('AUTH_VERIFY_EXPIRES', '60 minutes'),
+            passwordTimeout: env.duration('AUTH_PASSWORD_TIMEOUT', '3 hours'),
         },
         mail: {
             mailer: env.string('MAIL_MAILER', environment === 'testing' ? 'array' : 'log'),

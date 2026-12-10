@@ -37,6 +37,7 @@ const auth: SectionDescription = {
         ['rememberLifetime', 'AUTH_REMEMBER_LIFETIME'],
         ['resetExpires', 'AUTH_RESET_EXPIRES'],
         ['verifyExpires', 'AUTH_VERIFY_EXPIRES'],
+        ['passwordTimeout', 'AUTH_PASSWORD_TIMEOUT'],
     ],
 }
 

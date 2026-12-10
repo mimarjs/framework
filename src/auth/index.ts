@@ -9,9 +9,10 @@ export {
     type SessionGuard,
     type VerifyEmailMailData,
 } from './manager.ts'
-export { type AuthResolver, authenticate, authVia, guest, startAuth, verified } from './middleware.ts'
+export { type AuthResolver, authenticate, authVia, confirmPassword, guest, startAuth, verified } from './middleware.ts'
 export { passwords } from './passwords.ts'
 export { type Authenticatable, type AuthMailable, type AuthMailables, AuthRegistry, type AuthSetup } from './setup.ts'
+export { type TwoFactorUrlOptions, twoFactor } from './two-factor.ts'
 export { type VerificationPage, verification } from './verification.ts'
 export {
     type Ability,
