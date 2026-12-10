@@ -224,9 +224,10 @@ jobs:
     # sign out and in, move between pages with Inertia, submit a form the server refuses and see the field's error, and
     # sign out (tests/e2e/starter.e2e.ts); with broadcasting set up by reverb:install, a job queued from another process
     # broadcasts on the user's private channel through the WebSocket server, and a live prop on the page Chromium shows
-    # refreshes (tests/e2e/live.e2e.ts).
+    # refreshes (tests/e2e/live.e2e.ts). Each kit runs again with every option, where the same tests also cover teams,
+    # two-factor authentication and social login (tests/e2e/teams.e2e.ts, two-factor.e2e.ts, social-login.e2e.ts).
     e2e:
-        name: End to end (create-mimar ${{ matrix.starter }}, Chromium)
+        name: End to end (create-mimar ${{ matrix.starter }}${{ matrix.options && ' with every option' || '' }}, Chromium)
         needs: refs
         runs-on: ubuntu-latest
         strategy:
@@ -241,6 +242,15 @@ jobs:
                       repository: vue-starter-kit
                     - starter: svelte
                       repository: svelte-starter-kit
+                    - starter: react
+                      repository: react-starter-kit
+                      options: --teams --two-factor --social
+                    - starter: vue
+                      repository: vue-starter-kit
+                      options: --teams --two-factor --social
+                    - starter: svelte
+                      repository: svelte-starter-kit
+                      options: --teams --two-factor --social
         steps:
             - uses: actions/checkout@v5
               with:
@@ -271,7 +281,7 @@ jobs:
                   (cd installer && pnpm install --frozen-lockfile && pnpm pack --pack-destination ..)
                   git -C starter archive --prefix=mimar/ --output ../starter.tar.gz HEAD
             - name: Create the application, as create-mimar does
-              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --starter ${{ matrix.starter }} --from starter.tar.gz --mimar "$(ls mimarjs-*.tgz)" --no-interaction
+              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --starter ${{ matrix.starter }} ${{ matrix.options }} --from starter.tar.gz --mimar "$(ls mimarjs-*.tgz)" --no-interaction
             - name: Set up broadcasting through the WebSocket server
               if: matrix.starter != 'none'
               run: npx mimar reverb:install && npm install
