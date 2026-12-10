@@ -6,7 +6,20 @@ import { HttpError, MimarError } from '../errors/index.ts'
 import { log } from '../log/index.ts'
 import { now } from '../time/index.ts'
 import { type Discovery, discover } from './flow.ts'
-import { facebook, github, google, microsoft, providerSpec, SocialiteProvider, type ProviderSpec } from './providers.ts'
+import {
+    bitbucket,
+    facebook,
+    github,
+    gitlab,
+    google,
+    linkedinOpenId,
+    microsoft,
+    providerSpec,
+    SocialiteProvider,
+    slackOpenId,
+    type ProviderSpec,
+    x,
+} from './providers.ts'
 import type { FakeSocialUser } from './user.ts'
 
 /** What an `app.socialite().extend()` factory receives. */
@@ -43,7 +56,17 @@ const providerName = /^[A-Za-z0-9][\w-]{0,63}$/
 
 export class SocialiteManager {
     /** The providers that exist without `extend()`. */
-    static readonly builtInProviders: readonly string[] = Object.freeze(['github', 'google', 'microsoft', 'facebook'])
+    static readonly builtInProviders: readonly string[] = Object.freeze([
+        'github',
+        'google',
+        'microsoft',
+        'facebook',
+        'x',
+        'linkedin-openid',
+        'gitlab',
+        'bitbucket',
+        'slack-openid',
+    ])
 
     readonly #factories: ReadonlyMap<string, SocialiteProviderFactory>
     readonly #config: Frozen<ServicesConfig>
@@ -69,11 +92,8 @@ export class SocialiteManager {
         const factory = this.#factories.get(name)
         let provider: unknown
         if (factory !== undefined) provider = factory(Object.freeze({ name, config: this.#client(name) }))
-        else if (name === 'github') provider = github
-        else if (name === 'google') provider = google
-        else if (name === 'microsoft') provider = microsoft(this.#config.microsoft.tenant)
-        else if (name === 'facebook') provider = facebook
-        else return null
+        else provider = this.#builtIn(name)
+        if (provider === null) return null
         if (!(provider instanceof SocialiteProvider)) {
             throw new MimarError(
                 'E_SOCIALITE_INVALID_PROVIDER',
@@ -83,6 +103,31 @@ export class SocialiteManager {
         const spec = provider[providerSpec]
         this.#providers.set(name, spec)
         return spec
+    }
+
+    #builtIn(name: string): SocialiteProvider | null {
+        switch (name) {
+            case 'github':
+                return github
+            case 'google':
+                return google
+            case 'microsoft':
+                return microsoft(this.#config.microsoft.tenant)
+            case 'facebook':
+                return facebook
+            case 'x':
+                return x
+            case 'linkedin-openid':
+                return linkedinOpenId
+            case 'gitlab':
+                return gitlab(this.#config.gitlab.host)
+            case 'bitbucket':
+                return bitbucket
+            case 'slack-openid':
+                return slackOpenId
+            default:
+                return null
+        }
     }
 
     /**

@@ -16,6 +16,16 @@ const env = {
     MICROSOFT_CLIENT_SECRET: 'microsoft-secret',
     FACEBOOK_CLIENT_ID: 'facebook-id',
     FACEBOOK_CLIENT_SECRET: 'facebook-secret',
+    X_CLIENT_ID: 'x-id',
+    X_CLIENT_SECRET: 'x-secret',
+    LINKEDIN_OPENID_CLIENT_ID: 'linkedin-id',
+    LINKEDIN_OPENID_CLIENT_SECRET: 'linkedin-secret',
+    GITLAB_CLIENT_ID: 'gitlab-id',
+    GITLAB_CLIENT_SECRET: 'gitlab-secret',
+    BITBUCKET_CLIENT_ID: 'bitbucket-id',
+    BITBUCKET_CLIENT_SECRET: 'bitbucket-secret',
+    SLACK_OPENID_CLIENT_ID: 'slack-id',
+    SLACK_OPENID_CLIENT_SECRET: 'slack-secret',
 }
 
 /** Runs `work` on its own application, so each test fakes HTTP afresh. */
@@ -474,6 +484,297 @@ describe('Facebook', () => {
             const body = (await browser.get(callback)).json<{ user: { email: string | null }; verifiedEmail: string | null }>()
             assert.equal(body.user.email, null)
             assert.equal(body.verifiedEmail, null)
+        })
+    })
+})
+
+const basic = (id: string, secret: string) => `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`
+
+describe('X', () => {
+    test('the redirect asks for users.read and tweet.read with state and PKCE', async () => {
+        await withApp(async (social) => {
+            const { authorize } = await start(social.browser(), 'x')
+            assert.equal(`${authorize.origin}${authorize.pathname}`, 'https://x.com/i/oauth2/authorize')
+            assert.equal(authorize.searchParams.get('scope'), 'users.read tweet.read')
+            assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256')
+            assert.equal(authorize.searchParams.get('redirect_uri'), 'http://localhost/auth/x/callback')
+        })
+    })
+
+    test('the exchange authenticates with a Basic header; the user comes without an address unless users.email was granted', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'x')
+            const outgoing = fake(social, {
+                'api.x.com/2/oauth2/token': tokens({ scope: 'users.read tweet.read' }),
+                'api.x.com/2/users/me*': http.response({
+                    data: {
+                        id: '2244994945',
+                        username: 'XDevelopers',
+                        name: 'Developers',
+                        profile_image_url: 'https://pbs.twimg.com/x.jpg',
+                    },
+                }),
+            })
+            const body = (await browser.get(callback)).json<{ user: Record<string, unknown>; verifiedEmail: string | null }>()
+            assert.equal(body.user.id, '2244994945')
+            assert.equal(body.user.nickname, 'XDevelopers')
+            assert.equal(body.user.name, 'Developers')
+            assert.equal(body.user.avatar, 'https://pbs.twimg.com/x.jpg')
+            assert.equal(body.user.email, null)
+            const [exchange, me] = outgoing.sent()
+            assert.ok(exchange!.hasHeader('authorization', basic('x-id', 'x-secret')))
+            assert.equal(exchange!.data().client_secret, undefined)
+            assert.match(String(exchange!.data().code_verifier), /^[\w-]{43}$/)
+            assert.equal(new URL(me!.url).searchParams.get('user.fields'), 'profile_image_url')
+        })
+    })
+
+    test("with users.email granted, X's confirmed address is the verified email", async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const authorize = location(await browser.get('/with/x?scope=users.email'))
+            assert.equal(authorize.searchParams.get('scope'), 'users.read tweet.read users.email')
+            const outgoing = fake(social, {
+                'api.x.com/2/oauth2/token': tokens({ scope: 'users.read tweet.read users.email' }),
+                'api.x.com/2/users/me*': http.response({
+                    data: { id: '1', username: 'ada', name: 'Ada', confirmed_email: 'ada@example.com' },
+                }),
+            })
+            const body = (await browser.get(`/auth/x/callback?code=c&state=${authorize.searchParams.get('state')}`)).json<{
+                verifiedEmail: string | null
+            }>()
+            assert.equal(body.verifiedEmail, 'ada@example.com')
+            assert.equal(new URL(outgoing.sent()[1]!.url).searchParams.get('user.fields'), 'profile_image_url,confirmed_email')
+        })
+    })
+})
+
+describe('LinkedIn', () => {
+    test('asks for the OpenID Connect scopes with a state, without PKCE or a nonce, and reads the user info', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { authorize, callback } = await start(browser, 'linkedin-openid')
+            assert.equal(`${authorize.origin}${authorize.pathname}`, 'https://www.linkedin.com/oauth/v2/authorization')
+            assert.equal(authorize.searchParams.get('scope'), 'openid profile email')
+            for (const parameter of ['code_challenge', 'nonce']) assert.equal(authorize.searchParams.get(parameter), null)
+            const outgoing = fake(social, {
+                'www.linkedin.com/oauth/v2/accessToken': tokens({ expires_in: 5184000 }),
+                'api.linkedin.com/v2/userinfo': http.response({
+                    sub: '782bbtaQ',
+                    name: 'Ada Lovelace',
+                    email: 'ada@example.com',
+                    email_verified: true,
+                    picture: 'https://media.licdn.com/ada.jpg',
+                }),
+            })
+            const body = (await browser.get(callback)).json<{ user: Record<string, unknown>; verifiedEmail: string | null }>()
+            assert.equal(body.user.id, '782bbtaQ')
+            assert.equal(body.user.avatar, 'https://media.licdn.com/ada.jpg')
+            assert.equal(body.verifiedEmail, 'ada@example.com')
+            const [exchange] = outgoing.sent()
+            assert.equal(exchange!.data().client_secret, 'linkedin-secret')
+            assert.equal(exchange!.data().code_verifier, undefined)
+        })
+    })
+
+    test('an address LinkedIn does not call verified is not', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'linkedin-openid')
+            fake(social, {
+                'www.linkedin.com/oauth/v2/accessToken': tokens(),
+                'api.linkedin.com/v2/userinfo': http.response({ sub: '782bbtaQ', email: 'ada@example.com' }),
+            })
+            assert.equal((await browser.get(callback)).json<{ verifiedEmail: string | null }>().verifiedEmail, null)
+        })
+    })
+})
+
+describe('GitLab', () => {
+    const discovery = (host: string) =>
+        http.response({
+            issuer: host,
+            authorization_endpoint: `${host}/oauth/authorize`,
+            token_endpoint: `${host}/oauth/token`,
+            userinfo_endpoint: `${host}/oauth/userinfo`,
+        })
+    const claims = (host: string, nonce: string | null) => ({
+        iss: host,
+        aud: 'gitlab-id',
+        sub: '1234',
+        nonce,
+        nickname: 'ada',
+        name: 'Ada Lovelace',
+    })
+
+    test('signs in with OpenID Connect on gitlab.com: PKCE, a nonce, the ID token and the user info', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            fake(social, { 'gitlab.com/.well-known/openid-configuration': discovery('https://gitlab.com') })
+            const { authorize, callback } = await start(browser, 'gitlab')
+            assert.equal(`${authorize.origin}${authorize.pathname}`, 'https://gitlab.com/oauth/authorize')
+            assert.equal(authorize.searchParams.get('scope'), 'openid profile email')
+            assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256')
+            const nonce = authorize.searchParams.get('nonce')
+            fake(social, {
+                'gitlab.com/oauth/token': tokens({ id_token: idToken(claims('https://gitlab.com', nonce)) }),
+                'gitlab.com/oauth/userinfo': http.response({
+                    sub: '1234',
+                    nickname: 'ada',
+                    email: 'ada@example.com',
+                    email_verified: true,
+                    picture: 'https://gitlab.com/uploads/ada.png',
+                }),
+            })
+            const response = await browser.get(callback)
+            assert.equal(response.status, 200, response.text)
+            const body = response.json<{ user: Record<string, unknown>; verifiedEmail: string | null }>()
+            assert.equal(body.user.id, '1234')
+            assert.equal(body.user.nickname, 'ada')
+            assert.equal(body.user.avatar, 'https://gitlab.com/uploads/ada.png')
+            assert.equal(body.verifiedEmail, 'ada@example.com')
+        })
+    })
+
+    test('a self-managed instance is set with GITLAB_HOST, and its tokens must name it', async () => {
+        await withApp(
+            async (social) => {
+                const browser = social.browser()
+                fake(social, { 'gitlab.example.com/.well-known/openid-configuration': discovery('https://gitlab.example.com') })
+                const { authorize, callback } = await start(browser, 'gitlab')
+                assert.equal(authorize.origin, 'https://gitlab.example.com')
+                fake(social, {
+                    'gitlab.example.com/oauth/token': tokens({
+                        id_token: idToken(claims('https://gitlab.com', authorize.searchParams.get('nonce'))),
+                    }),
+                })
+                assert.deepEqual((await browser.get(callback)).json(), {
+                    code: 'E_SOCIALITE_PROVIDER',
+                    message: `GitLab's ID token was issued by "https://gitlab.com", not "https://gitlab.example.com".`,
+                })
+            },
+            { GITLAB_HOST: 'https://gitlab.example.com/' },
+        )
+    })
+
+    test("a GITLAB_HOST that is not a URL is the application's error", async () => {
+        await withApp(
+            async (social) => {
+                const response = await social.browser().withHeaders({ accept: 'application/json' }).get('/auth/gitlab/redirect')
+                assert.equal(response.status, 500)
+                assert.equal(
+                    response.json<{ message: string }>().message,
+                    'The GitLab host (GITLAB_HOST) must be an absolute http or https URL, not "gitlab.example.com".',
+                )
+            },
+            { GITLAB_HOST: 'gitlab.example.com', APP_DEBUG: 'true' },
+        )
+    })
+})
+
+describe('Bitbucket', () => {
+    const profile = {
+        uuid: '{c788b2da-b7a2-404c-9e26-d3f077557007}',
+        username: 'ada',
+        display_name: 'Ada Lovelace',
+        links: { avatar: { href: 'https://bitbucket.org/account/ada/avatar/' } },
+    }
+
+    test('the exchange authenticates with a Basic header and no PKCE; the primary address is verified when confirmed', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { authorize, callback } = await start(browser, 'bitbucket')
+            assert.equal(`${authorize.origin}${authorize.pathname}`, 'https://bitbucket.org/site/oauth2/authorize')
+            assert.equal(authorize.searchParams.get('scope'), 'email')
+            assert.equal(authorize.searchParams.get('code_challenge'), null)
+            const outgoing = fake(social, {
+                'bitbucket.org/site/oauth2/access_token': tokens(),
+                'api.bitbucket.org/2.0/user': http.response(profile),
+                'api.bitbucket.org/2.0/user/emails': http.response({
+                    values: [
+                        { type: 'email', email: 'old@example.com', is_primary: false, is_confirmed: true },
+                        { type: 'email', email: 'ada@example.com', is_primary: true, is_confirmed: true },
+                    ],
+                }),
+            })
+            const body = (await browser.get(callback)).json<{ user: Record<string, unknown>; verifiedEmail: string | null }>()
+            assert.equal(body.user.id, '{c788b2da-b7a2-404c-9e26-d3f077557007}')
+            assert.equal(body.user.nickname, 'ada')
+            assert.equal(body.user.name, 'Ada Lovelace')
+            assert.equal(body.user.avatar, 'https://bitbucket.org/account/ada/avatar/')
+            assert.equal(body.verifiedEmail, 'ada@example.com')
+            const [exchange] = outgoing.sent()
+            assert.ok(exchange!.hasHeader('authorization', basic('bitbucket-id', 'bitbucket-secret')))
+            assert.equal(exchange!.data().client_secret, undefined)
+            assert.equal(exchange!.data().code_verifier, undefined)
+        })
+    })
+
+    test('an unconfirmed primary address is the email, but not a verified one', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'bitbucket')
+            fake(social, {
+                'bitbucket.org/site/oauth2/access_token': tokens(),
+                'api.bitbucket.org/2.0/user': http.response(profile),
+                'api.bitbucket.org/2.0/user/emails': http.response({
+                    values: [{ email: 'ada@example.com', is_primary: true, is_confirmed: false }],
+                }),
+            })
+            const body = (await browser.get(callback)).json<{ user: { email: string }; verifiedEmail: string | null }>()
+            assert.equal(body.user.email, 'ada@example.com')
+            assert.equal(body.verifiedEmail, null)
+        })
+    })
+})
+
+describe('Slack', () => {
+    test('signs in with OpenID Connect: PKCE, a nonce, and the user from the ID token', async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { authorize, callback } = await start(browser, 'slack-openid')
+            assert.equal(`${authorize.origin}${authorize.pathname}`, 'https://slack.com/openid/connect/authorize')
+            assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256')
+            const nonce = authorize.searchParams.get('nonce')
+            assert.ok(nonce)
+            fake(social, {
+                'slack.com/api/openid.connect.token': http.response({
+                    ok: true,
+                    access_token: 'xoxp-1234',
+                    token_type: 'Bearer',
+                    id_token: idToken({
+                        iss: 'https://slack.com',
+                        aud: 'slack-id',
+                        sub: 'U123ABC456',
+                        nonce,
+                        name: 'Ada Lovelace',
+                        email: 'ada@example.com',
+                        email_verified: true,
+                        'https://slack.com/team_id': 'T0123',
+                        'https://slack.com/user_image_512': 'https://avatars.slack-edge.com/ada_512.png',
+                    }),
+                }),
+            })
+            const response = await browser.get(callback)
+            assert.equal(response.status, 200, response.text)
+            const body = response.json<{ user: Record<string, unknown>; verifiedEmail: string | null }>()
+            assert.equal(body.user.id, 'U123ABC456')
+            assert.equal(body.user.avatar, 'https://avatars.slack-edge.com/ada_512.png')
+            assert.equal((body.user.raw as Record<string, unknown>)['https://slack.com/team_id'], 'T0123')
+            assert.equal(body.verifiedEmail, 'ada@example.com')
+        })
+    })
+
+    test("Slack's error answer, sent with HTTP 200, is refused", async () => {
+        await withApp(async (social) => {
+            const browser = social.browser()
+            const { callback } = await start(browser, 'slack-openid')
+            fake(social, { 'slack.com/api/openid.connect.token': http.response({ ok: false, error: 'invalid_code' }) })
+            assert.deepEqual((await browser.get(callback)).json(), {
+                code: 'E_SOCIALITE_PROVIDER',
+                message: 'Slack refused the token exchange with HTTP 200: invalid_code.',
+            })
         })
     })
 })

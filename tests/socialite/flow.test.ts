@@ -469,6 +469,20 @@ describe('an OAuth 2.0 provider without PKCE', () => {
     })
 })
 
+describe('an OAuth 2.0 provider whose token endpoint takes a Basic header', () => {
+    test('sends the client ID and secret in the header, not the secret in the form', async () => {
+        const { browser, callback } = await signIn(social.browser(), '/auth/basic/redirect')
+        const response = await browser.get(`/auth/basic/callback${callback.search}`)
+        assert.equal(response.status, 200, response.text)
+        const expected = Buffer.from(`${provider.clientId}:${provider.clientSecret}`).toString('base64')
+        assert.equal(provider.tokenAuthorizations.at(-1), `Basic ${expected}`)
+        const form = provider.tokenRequests.at(-1)!
+        assert.equal(form.get('client_secret'), null)
+        assert.equal(form.get('client_id'), provider.clientId)
+        assert.ok(form.get('code_verifier'))
+    })
+})
+
 describe('discovery', () => {
     test("the provider's discovery document is read once, then again after an hour", async () => {
         const fresh = await socialApp(provider)

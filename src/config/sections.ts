@@ -399,6 +399,12 @@ export interface ServicesConfig {
     /** `tenant` says who may sign in (MICROSOFT_TENANT): `common` (the default), `organizations`, `consumers` or a tenant ID. */
     microsoft: OAuthClientConfig & { tenant: string }
     facebook: OAuthClientConfig
+    x: OAuthClientConfig
+    'linkedin-openid': OAuthClientConfig
+    /** `host` is gitlab.com or a self-managed instance (GITLAB_HOST): `https://gitlab.example.com`. */
+    gitlab: OAuthClientConfig & { host: string }
+    bitbucket: OAuthClientConfig
+    'slack-openid': OAuthClientConfig
     /** The providers added with `app.socialite().extend()`, by name. */
     [provider: string]: OAuthClientConfig
 }
@@ -598,6 +604,7 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
     const name = env.string('APP_NAME', 'Mimar')
     const url = env.string('APP_URL', 'http://localhost:8000')
     const microsoft: ServicesConfig['microsoft'] = { ...oauthClient(env, 'MICROSOFT'), tenant: env.string('MICROSOFT_TENANT') || 'common' }
+    const gitlab: ServicesConfig['gitlab'] = { ...oauthClient(env, 'GITLAB'), host: env.string('GITLAB_HOST') || 'https://gitlab.com' }
     const config: Config = {
         app: {
             name,
@@ -872,6 +879,11 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             google: oauthClient(env, 'GOOGLE'),
             microsoft,
             facebook: oauthClient(env, 'FACEBOOK'),
+            x: oauthClient(env, 'X'),
+            'linkedin-openid': oauthClient(env, 'LINKEDIN_OPENID'),
+            gitlab,
+            bitbucket: oauthClient(env, 'BITBUCKET'),
+            'slack-openid': oauthClient(env, 'SLACK_OPENID'),
         },
     }
     const ssrWorkers = config.inertia.ssrWorkers

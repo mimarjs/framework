@@ -27,6 +27,8 @@ export interface ProviderSpec {
     readonly openId: boolean;
     /** Whether the sign-in sends a PKCE challenge, and the exchange its verifier. */
     readonly pkce: boolean;
+    /** Whether the exchange authenticates with a Basic header instead of the secret in the form. */
+    readonly basicAuth: boolean;
     endpoints(context: ProviderContext): Promise<Endpoints>;
     /** The issuers an ID token with these claims may come from. */
     issuers(claims: Readonly<Record<string, unknown>>, context: ProviderContext): Promise<readonly string[]>;
@@ -58,6 +60,8 @@ export interface OAuth2ProviderOptions {
      * still ties the callback to the browser, but a code stolen from a callback URL could be used in another sign-in.
      */
     readonly pkce?: boolean;
+    /** Whether the token exchange sends the client ID and secret in an `Authorization: Basic` header. Default false. */
+    readonly basicAuth?: boolean;
     /**
      * Reads the user from the provider's API with the access token. Set `emailVerified` only from a field in which the
      * provider says the user owns the address.
@@ -92,3 +96,22 @@ export declare function microsoft(tenant: string): SocialiteProvider;
  * say whether the user's address is verified, so it never is.
  */
 export declare const facebook: SocialiteProvider;
+/** GitLab, on gitlab.com or a self-managed instance: OpenID Connect, set up from the instance's discovery document. */
+export declare function gitlab(host: string): SocialiteProvider;
+/**
+ * LinkedIn's sign-in with OpenID Connect scopes. The user comes from its user info endpoint. LinkedIn documents neither
+ * PKCE nor a nonce for it, so the state alone ties the callback to the browser.
+ */
+export declare const linkedinOpenId: SocialiteProvider;
+/** Slack's sign-in: OpenID Connect, with the user from the ID token. */
+export declare const slackOpenId: SocialiteProvider;
+/**
+ * Bitbucket Cloud: OAuth 2.0, with the user from its API and the address from its emails API. Its token endpoint takes
+ * the client in a Basic header, and it documents no PKCE.
+ */
+export declare const bitbucket: SocialiteProvider;
+/**
+ * X: OAuth 2.0 with PKCE, with the user from its API. Its token endpoint takes the client in a Basic header. The address
+ * comes only with the `users.email` scope, as X's confirmed address.
+ */
+export declare const x: SocialiteProvider;

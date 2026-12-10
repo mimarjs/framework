@@ -23,7 +23,17 @@ import {
 import { type FakeSocialUser, SocialUser } from './user.ts'
 
 /** The built-in providers' names, and any other a provider added. */
-export type SocialiteProviderName = 'github' | 'google' | 'microsoft' | 'facebook' | (string & {})
+export type SocialiteProviderName =
+    | 'github'
+    | 'google'
+    | 'microsoft'
+    | 'facebook'
+    | 'x'
+    | 'linkedin-openid'
+    | 'gitlab'
+    | 'bitbucket'
+    | 'slack-openid'
+    | (string & {})
 
 /** The query parameters social login sets itself, which `with()` may not. */
 const reserved = ['client_id', 'redirect_uri', 'response_type', 'scope', 'state', 'code_challenge', 'code_challenge_method', 'nonce']
@@ -276,9 +286,11 @@ export class SocialiteDriver {
             redirect_uri: login?.redirect ?? callbackUrl(this.name, this.#state.redirectUrl ?? client.redirect, request),
             client_id: client.clientId!,
         }
-        if (client.clientSecret !== null && client.clientSecret !== '') form.client_secret = client.clientSecret
+        const secret = client.clientSecret !== null && client.clientSecret !== '' ? client.clientSecret : null
+        const basic = spec.basicAuth && secret !== null ? { id: client.clientId!, secret } : null
+        if (secret !== null && basic === null) form.client_secret = secret
         if (login !== null && spec.pkce) form.code_verifier = login.verifier
-        const issued = await exchange(this.name, label, endpoints.token, form)
+        const issued = await exchange(this.name, label, endpoints.token, form, basic)
 
         let claims: Readonly<Record<string, unknown>> | null = null
         if (spec.openId) {
@@ -317,7 +329,7 @@ export class SocialiteDriver {
 /** Social login, with Laravel Socialite's names: `socialite.driver('github').redirect()`, then `.user()`. */
 export const socialite = Object.freeze({
     /**
-     * A provider's sign-in: `github`, `google`, `microsoft`, `facebook`, or one added with `app.socialite().extend()`. An unknown
+     * A provider's sign-in: `github`, `google`, `microsoft`, `facebook`, `x`, `linkedin-openid`, `gitlab`, `bitbucket`, `slack-openid`, or one added with `app.socialite().extend()`. An unknown
      * name, or a provider without a client ID, is a 404, since the name usually comes from the URL.
      */
     driver(name: SocialiteProviderName): SocialiteDriver {

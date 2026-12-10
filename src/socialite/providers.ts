@@ -1,11 +1,12 @@
 // How each provider signs users in: its endpoints, the scopes it asks for, and how its answer becomes a user. GitHub,
-// Google, Microsoft and Facebook are built in; `socialite.oauth2()` and `socialite.oidc()` describe any other.
+// Google, Microsoft, Facebook, X, LinkedIn, GitLab, Bitbucket and Slack are built in; `socialite.oauth2()` and
+// `socialite.oidc()` describe any other.
 import { createHmac } from 'node:crypto'
 import { config, type OAuthClientConfig } from '../config/index.ts'
 import type { Frozen } from '../support/index.ts'
 import { MimarError } from '../errors/index.ts'
 import { ProviderError } from './errors.ts'
-import { absoluteUrl, type Discovery, getJson, getObject, type IssuedTokens } from './flow.ts'
+import { absoluteUrl, type Discovery, getJson, getObject, type IssuedTokens, isObject } from './flow.ts'
 import type { SocialUserData } from './user.ts'
 
 /** Where a provider's sign-in happens. */
@@ -35,6 +36,8 @@ export interface ProviderSpec {
     readonly openId: boolean
     /** Whether the sign-in sends a PKCE challenge, and the exchange its verifier. */
     readonly pkce: boolean
+    /** Whether the exchange authenticates with a Basic header instead of the secret in the form. */
+    readonly basicAuth: boolean
     endpoints(context: ProviderContext): Promise<Endpoints>
     /** The issuers an ID token with these claims may come from. */
     issuers(claims: Readonly<Record<string, unknown>>, context: ProviderContext): Promise<readonly string[]>
@@ -104,6 +107,8 @@ export interface OAuth2ProviderOptions {
      * still ties the callback to the browser, but a code stolen from a callback URL could be used in another sign-in.
      */
     readonly pkce?: boolean
+    /** Whether the token exchange sends the client ID and secret in an `Authorization: Basic` header. Default false. */
+    readonly basicAuth?: boolean
     /**
      * Reads the user from the provider's API with the access token. Set `emailVerified` only from a field in which the
      * provider says the user owns the address.
@@ -121,8 +126,10 @@ export function oauth2Provider(options: OAuth2ProviderOptions): SocialiteProvide
             "socialite.oauth2() needs a user function that reads the user with the access token: user: (token) => http.withToken(token).get('https://…/me').",
         )
     }
-    if (options.pkce !== undefined && typeof options.pkce !== 'boolean') {
-        throw new MimarError('E_SOCIALITE_INVALID_PROVIDER', 'The pkce option of socialite.oauth2() is true or false.')
+    for (const option of ['pkce', 'basicAuth'] as const) {
+        if (options[option] !== undefined && typeof options[option] !== 'boolean') {
+            throw new MimarError('E_SOCIALITE_INVALID_PROVIDER', `The ${option} option of socialite.oauth2() is true or false.`)
+        }
     }
     const read = options.user
     return new SocialiteProvider({
@@ -130,6 +137,7 @@ export function oauth2Provider(options: OAuth2ProviderOptions): SocialiteProvide
         scopes: scopeList(options.scopes, [], 'socialite.oauth2()'),
         openId: false,
         pkce: options.pkce ?? true,
+        basicAuth: options.basicAuth ?? false,
         endpoints: async () => ({ authorize, token }),
         issuers: async () => [],
         user: (issued) => read(issued.accessToken),
@@ -158,6 +166,7 @@ export function oidcProvider(options: OidcProviderOptions): SocialiteProvider {
         scopes: scopeList(options.scopes, ['openid', 'profile', 'email'], 'socialite.oidc()'),
         openId: true,
         pkce: true,
+        basicAuth: false,
         endpoints: async (context) => {
             const found = await context.discover(issuer)
             return { authorize: found.authorize, token: found.token }
@@ -183,6 +192,7 @@ export const github = new SocialiteProvider({
     scopes: ['user:email'],
     openId: false,
     pkce: true,
+    basicAuth: false,
     endpoints: async () => ({
         authorize: 'https://github.com/login/oauth/authorize',
         token: 'https://github.com/login/oauth/access_token',
@@ -227,6 +237,7 @@ export const google = new SocialiteProvider({
     scopes: ['openid', 'profile', 'email'],
     openId: true,
     pkce: true,
+    basicAuth: false,
     endpoints: async () => ({ authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token' }),
     issuers: async () => ['https://accounts.google.com', 'accounts.google.com'],
     user: async (_issued, claims) => ({ ...standardUser(claims ?? {}), nickname: null }),
@@ -246,6 +257,7 @@ export function microsoft(tenant: string): SocialiteProvider {
         scopes: ['openid', 'profile', 'email'],
         openId: true,
         pkce: true,
+        basicAuth: false,
         endpoints: async () => ({ authorize: `${base}/authorize`, token: `${base}/token` }),
         issuers: async (claims) => {
             const tid = text(claims.tid)
@@ -283,6 +295,7 @@ export const facebook = new SocialiteProvider({
     scopes: ['email'],
     openId: false,
     pkce: false,
+    basicAuth: false,
     endpoints: async () => ({ authorize: 'https://www.facebook.com/v27.0/dialog/oauth', token: `${graph}/oauth/access_token` }),
     issuers: async () => [],
     user: async (issued, _claims, context) => {
@@ -303,6 +316,135 @@ export const facebook = new SocialiteProvider({
             emailVerified: false,
             avatar: id === '' ? null : `${graph}/${encodeURIComponent(id)}/picture?type=large`,
             raw: profile,
+        }
+    },
+})
+
+/** GitLab, on gitlab.com or a self-managed instance: OpenID Connect, set up from the instance's discovery document. */
+export function gitlab(host: string): SocialiteProvider {
+    const issuer = absoluteUrl(host, 'The GitLab host (GITLAB_HOST)').href.replace(/\/+$/, '')
+    return oidcProvider({ issuer, label: 'GitLab' })
+}
+
+/**
+ * LinkedIn's sign-in with OpenID Connect scopes. The user comes from its user info endpoint. LinkedIn documents neither
+ * PKCE nor a nonce for it, so the state alone ties the callback to the browser.
+ */
+export const linkedinOpenId = new SocialiteProvider({
+    label: 'LinkedIn',
+    scopes: ['openid', 'profile', 'email'],
+    openId: false,
+    pkce: false,
+    basicAuth: false,
+    endpoints: async () => ({
+        authorize: 'https://www.linkedin.com/oauth/v2/authorization',
+        token: 'https://www.linkedin.com/oauth/v2/accessToken',
+    }),
+    issuers: async () => [],
+    user: async (issued, _claims, context) => {
+        const info = await getObject(
+            context.name,
+            'LinkedIn',
+            'user info endpoint',
+            'https://api.linkedin.com/v2/userinfo',
+            issued.accessToken,
+        )
+        return { ...standardUser(info), nickname: null }
+    },
+})
+
+/** Slack's sign-in: OpenID Connect, with the user from the ID token. */
+export const slackOpenId = new SocialiteProvider({
+    label: 'Slack',
+    scopes: ['openid', 'profile', 'email'],
+    openId: true,
+    pkce: true,
+    basicAuth: false,
+    endpoints: async () => ({
+        authorize: 'https://slack.com/openid/connect/authorize',
+        token: 'https://slack.com/api/openid.connect.token',
+    }),
+    issuers: async () => ['https://slack.com'],
+    user: async (_issued, claims) => {
+        const values = claims ?? {}
+        return { ...standardUser(values), nickname: null, avatar: text(values['https://slack.com/user_image_512']) ?? text(values.picture) }
+    },
+})
+
+/**
+ * Bitbucket Cloud: OAuth 2.0, with the user from its API and the address from its emails API. Its token endpoint takes
+ * the client in a Basic header, and it documents no PKCE.
+ */
+export const bitbucket = new SocialiteProvider({
+    label: 'Bitbucket',
+    scopes: ['email'],
+    openId: false,
+    pkce: false,
+    basicAuth: true,
+    endpoints: async () => ({
+        authorize: 'https://bitbucket.org/site/oauth2/authorize',
+        token: 'https://bitbucket.org/site/oauth2/access_token',
+    }),
+    issuers: async () => [],
+    user: async (issued, _claims, context) => {
+        const profile = await getObject(context.name, 'Bitbucket', 'user API', 'https://api.bitbucket.org/2.0/user', issued.accessToken)
+        const links = isObject(profile.links) && isObject(profile.links.avatar) ? profile.links.avatar : {}
+        const user = {
+            id: text(profile.uuid) ?? '',
+            nickname: text(profile.username) ?? text(profile.nickname),
+            name: text(profile.display_name),
+            email: null,
+            emailVerified: false,
+            avatar: text(links.href),
+            raw: profile,
+        }
+        // Without the email scope, the emails API refuses and the user has no address.
+        let emails: Record<string, unknown> = {}
+        try {
+            emails = await getObject(
+                context.name,
+                'Bitbucket',
+                'emails API',
+                'https://api.bitbucket.org/2.0/user/emails',
+                issued.accessToken,
+            )
+        } catch (error) {
+            if (!(error instanceof ProviderError)) throw error
+        }
+        const values: unknown[] = Array.isArray(emails.values) ? emails.values : []
+        const primary = values.find((entry): entry is Record<string, unknown> => isObject(entry) && entry.is_primary === true)
+        const address = text(primary?.email)
+        return address === null ? user : { ...user, email: address, emailVerified: primary?.is_confirmed === true }
+    },
+})
+
+/**
+ * X: OAuth 2.0 with PKCE, with the user from its API. Its token endpoint takes the client in a Basic header. The address
+ * comes only with the `users.email` scope, as X's confirmed address.
+ */
+export const x = new SocialiteProvider({
+    label: 'X',
+    scopes: ['users.read', 'tweet.read'],
+    openId: false,
+    pkce: true,
+    basicAuth: true,
+    endpoints: async () => ({ authorize: 'https://x.com/i/oauth2/authorize', token: 'https://api.x.com/2/oauth2/token' }),
+    issuers: async () => [],
+    user: async (issued, _claims, context) => {
+        const me = new URL('https://api.x.com/2/users/me')
+        const email = issued.scopes.includes('users.email')
+        me.searchParams.set('user.fields', email ? 'profile_image_url,confirmed_email' : 'profile_image_url')
+        const answer = await getObject(context.name, 'X', 'user API', me.href, issued.accessToken)
+        const data = isObject(answer.data) ? answer.data : {}
+        const confirmed = text(data.confirmed_email)
+        return {
+            id: text(data.id) ?? '',
+            nickname: text(data.username),
+            name: text(data.name),
+            email: confirmed,
+            emailVerified: confirmed !== null,
+            avatar: text(data.profile_image_url),
+            raw: data,
         }
     },
 })

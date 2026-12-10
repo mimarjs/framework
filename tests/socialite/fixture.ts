@@ -59,6 +59,7 @@ export async function socialApp(provider: IdentityProviderClient, env: Record<st
                 clientSecret: values.string('IDP_CLIENT_SECRET') ?? null,
                 redirect: null,
             }
+            config.services.basic = { clientId: provider.clientId, clientSecret: provider.clientSecret, redirect: null }
             config.services.legacy = { clientId: provider.clientId, clientSecret: provider.clientSecret, redirect: null }
             config.services.plain = { clientId: provider.clientId, clientSecret: provider.clientSecret, redirect: '/login/plain/back' }
         },
@@ -72,6 +73,19 @@ export async function socialApp(provider: IdentityProviderClient, env: Record<st
                     authorizeUrl: `${provider.issuer}/authorize`,
                     tokenUrl: `${provider.issuer}/token`,
                     pkce: false,
+                    user: async (token) => {
+                        const response = await http.withToken(token).get(`${provider.issuer}/userinfo`)
+                        const claims = await response.json<Record<string, string>>()
+                        return { id: claims.sub!, nickname: claims.preferred_username, email: claims.email, emailVerified: false }
+                    },
+                }),
+            )
+            // OAuth 2.0 whose token endpoint takes the client in a Basic header.
+            app.socialite().extend('basic', () =>
+                socialite.oauth2({
+                    authorizeUrl: `${provider.issuer}/authorize`,
+                    tokenUrl: `${provider.issuer}/token`,
+                    basicAuth: true,
                     user: async (token) => {
                         const response = await http.withToken(token).get(`${provider.issuer}/userinfo`)
                         const claims = await response.json<Record<string, string>>()

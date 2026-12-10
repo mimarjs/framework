@@ -75,6 +75,10 @@ describe('services', () => {
         assert.deepEqual(empty.services.github, { clientId: null, clientSecret: null, redirect: null })
         assert.deepEqual(empty.services.microsoft, { clientId: null, clientSecret: null, redirect: null, tenant: 'common' })
         assert.deepEqual(empty.services.facebook, { clientId: null, clientSecret: null, redirect: null })
+        assert.deepEqual(empty.services.gitlab, { clientId: null, clientSecret: null, redirect: null, host: 'https://gitlab.com' })
+        for (const name of ['x', 'linkedin-openid', 'bitbucket', 'slack-openid']) {
+            assert.deepEqual(empty.services[name], { clientId: null, clientSecret: null, redirect: null }, name)
+        }
         const { config: built } = frameworkConfig(
             createEnv({
                 GITHUB_CLIENT_ID: 'github-id',
@@ -83,12 +87,16 @@ describe('services', () => {
                 GOOGLE_REDIRECT_URI: '/login/google/callback',
                 MICROSOFT_TENANT: 'organizations',
                 FACEBOOK_CLIENT_ID: 'facebook-id',
+                LINKEDIN_OPENID_CLIENT_ID: 'linkedin-id',
+                GITLAB_HOST: 'https://gitlab.example.com',
             }),
         )
         assert.deepEqual(built.services.github, { clientId: 'github-id', clientSecret: 'github-secret', redirect: null })
         assert.deepEqual(built.services.google, { clientId: 'google-id', clientSecret: null, redirect: '/login/google/callback' })
         assert.equal(built.services.microsoft.tenant, 'organizations')
         assert.equal(built.services.facebook.clientId, 'facebook-id')
+        assert.equal(built.services['linkedin-openid']?.clientId, 'linkedin-id')
+        assert.equal(built.services.gitlab.host, 'https://gitlab.example.com')
     })
 })
 

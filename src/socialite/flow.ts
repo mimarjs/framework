@@ -99,7 +99,7 @@ async function send(provider: string, label: string, what: string, request: () =
     }
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -116,15 +116,26 @@ function parseTokenResponse(body: string): Record<string, unknown> | null {
 
 const textOf = (value: unknown): string | null => (typeof value === 'string' && value !== '' ? value : null)
 
-/** Trades the callback's code for tokens at the token endpoint. */
+/** A client ID and secret sent in an `Authorization: Basic` header, as some token endpoints require. */
+export interface BasicClient {
+    readonly id: string
+    readonly secret: string
+}
+
+/**
+ * Trades the callback's code for tokens at the token endpoint. With `basic`, the client authenticates with a Basic
+ * header instead of a secret in the form. The ID and secret go in as they are, as the providers that need it expect.
+ */
 export async function exchange(
     provider: string,
     label: string,
     tokenUrl: string,
     form: Readonly<Record<string, string>>,
+    basic: BasicClient | null = null,
 ): Promise<IssuedTokens> {
     const what = 'token endpoint'
-    const response = await send(provider, label, what, () => http.timeout(requestTimeout).acceptJson().post(tokenUrl, { form }))
+    const client = basic === null ? http : http.withBasicAuth(basic.id, basic.secret)
+    const response = await send(provider, label, what, () => client.timeout(requestTimeout).acceptJson().post(tokenUrl, { form }))
     const body = await readLimited(provider, label, what, response)
     const parsed = parseTokenResponse(body)
     const error = textOf(parsed?.error)

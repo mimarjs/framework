@@ -32,7 +32,7 @@ async function rejects(work: () => unknown, code: string, message: string): Prom
 
 describe('providers by name', () => {
     test('an unknown provider, or a name that cannot be one, is a 404', async () => {
-        for (const path of ['/auth/gitlab/redirect', '/auth/github.com/redirect', '/auth/-github/redirect']) {
+        for (const path of ['/auth/gitea/redirect', '/auth/github.com/redirect', '/auth/-github/redirect']) {
             const response = await social.browser().withHeaders({ accept: 'application/json' }).get(path)
             assert.equal(response.status, 404, path)
         }

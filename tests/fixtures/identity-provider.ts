@@ -70,6 +70,8 @@ export class IdentityProvider {
     readonly tokenRequests: URLSearchParams[] = []
     /** The authorization requests received. */
     readonly authorizeRequests: URL[] = []
+    /** The Authorization header of each token request, or null. */
+    readonly tokenAuthorizations: (string | null)[] = []
     /** How many times the discovery document was read. */
     discoveries = 0
     readonly #codes = new Map<string, IssuedCode>()
@@ -137,7 +139,7 @@ export class IdentityProvider {
         }
         if (url.pathname === '/authorize') return this.#authorize(url, response)
         if (url.pathname === '/token' && request.method === 'POST')
-            return this.#token(new URLSearchParams(await readBody(request)), response)
+            return this.#token(new URLSearchParams(await readBody(request)), request.headers.authorization, response)
         if (url.pathname === '/userinfo') {
             const token = request.headers.authorization?.replace(/^Bearer /, '')
             if (token === undefined || !token.startsWith('access-')) return send(response, 401, { error: 'invalid_token' })
@@ -175,11 +177,20 @@ export class IdentityProvider {
         return response.end()
     }
 
-    #token(form: URLSearchParams, response: ServerResponse): ServerResponse {
+    #token(form: URLSearchParams, authorization: string | undefined, response: ServerResponse): ServerResponse {
         this.tokenRequests.push(form)
+        this.tokenAuthorizations.push(authorization ?? null)
         const refuse = (error: string, description: string) => send(response, 400, { error, error_description: description })
         if (form.get('grant_type') !== 'authorization_code') return refuse('unsupported_grant_type', 'Only authorization_code.')
-        if (form.get('client_id') !== this.clientId || form.get('client_secret') !== this.clientSecret) {
+        let client = { id: form.get('client_id'), secret: form.get('client_secret') }
+        // A Basic header carries the client ID and secret; one way at a time.
+        const basic = /^Basic (.+)$/i.exec(authorization ?? '')
+        if (basic !== null) {
+            if (client.secret !== null) return refuse('invalid_request', 'The client authenticated in more than one way.')
+            const [id = '', secret = ''] = Buffer.from(basic[1]!, 'base64').toString('utf8').split(':')
+            client = { id, secret }
+        }
+        if (client.id !== this.clientId || client.secret !== this.clientSecret) {
             return refuse('invalid_client', 'Client authentication failed.')
         }
         const code = this.#codes.get(form.get('code') ?? '')

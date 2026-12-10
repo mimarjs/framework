@@ -376,6 +376,14 @@ export interface ServicesConfig {
         tenant: string;
     };
     facebook: OAuthClientConfig;
+    x: OAuthClientConfig;
+    'linkedin-openid': OAuthClientConfig;
+    /** `host` is gitlab.com or a self-managed instance (GITLAB_HOST): `https://gitlab.example.com`. */
+    gitlab: OAuthClientConfig & {
+        host: string;
+    };
+    bitbucket: OAuthClientConfig;
+    'slack-openid': OAuthClientConfig;
     /** The providers added with `app.socialite().extend()`, by name. */
     [provider: string]: OAuthClientConfig;
 }

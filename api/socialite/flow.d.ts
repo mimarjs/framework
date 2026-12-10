@@ -20,8 +20,17 @@ export declare function sameSecret(a: string, b: string): boolean;
 export declare function absoluteUrl(url: unknown, what: string): URL;
 /** The body of a provider's answer as text, refused past `maxResponseBytes`. */
 export declare function readLimited(provider: string, label: string, what: string, response: HttpResponse): Promise<string>;
-/** Trades the callback's code for tokens at the token endpoint. */
-export declare function exchange(provider: string, label: string, tokenUrl: string, form: Readonly<Record<string, string>>): Promise<IssuedTokens>;
+export declare function isObject(value: unknown): value is Record<string, unknown>;
+/** A client ID and secret sent in an `Authorization: Basic` header, as some token endpoints require. */
+export interface BasicClient {
+    readonly id: string;
+    readonly secret: string;
+}
+/**
+ * Trades the callback's code for tokens at the token endpoint. With `basic`, the client authenticates with a Basic
+ * header instead of a secret in the form. The ID and secret go in as they are, as the providers that need it expect.
+ */
+export declare function exchange(provider: string, label: string, tokenUrl: string, form: Readonly<Record<string, string>>, basic?: BasicClient | null): Promise<IssuedTokens>;
 /** Gets JSON from a provider's API as the user, such as their profile. */
 export declare function getJson(provider: string, label: string, what: string, url: string, token: string, headers?: Readonly<Record<string, string>>): Promise<unknown>;
 /** Gets a JSON object from a provider's API; anything else is a ProviderError. */
