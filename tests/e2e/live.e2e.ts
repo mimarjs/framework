@@ -19,9 +19,12 @@ if (folder === undefined || !existsSync(join(folder, 'main.ts'))) {
     throw new Error('Set MIMAR_E2E_APP to the folder of an application made with create-mimar, built (npm run build) and migrated.')
 }
 const installed = /^BROADCAST_CONNECTION=reverb$/m.test(readFileSync(join(folder, '.env'), 'utf8'))
-const skip = installed
-    ? false
-    : 'the application broadcasts through no WebSocket server: run npx mimar reverb:install and npm install in it'
+// The page needs a signed-in user, so this runs on a starter kit; the base application has no sign-up.
+const skip = !existsSync(join(folder, 'app/http/handlers/auth/register.ts'))
+    ? 'the application has no sign-up: make it with create-mimar --starter react'
+    : installed
+      ? false
+      : 'the application broadcasts through no WebSocket server: run npx mimar reverb:install and npm install in it'
 
 const files: Record<string, string> = {
     'app/live-count.ts': `import { existsSync, readFileSync, writeFileSync } from 'node:fs'

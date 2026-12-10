@@ -10,10 +10,11 @@ Inspired by Laravel. Not affiliated with Laravel.
 
 ## Repositories
 
-Like Laravel, Mimar keeps the framework, the application skeleton, the guides and the installer apart:
+Like Laravel, Mimar keeps the framework, the base application, the starter kits, the guides and the installer apart:
 
 - **[mimarjs/framework](https://github.com/mimarjs/framework)**, this one: the `mimarjs` package, its benchmarks and the repository tools.
-- **[mimarjs/mimar](https://github.com/mimarjs/mimar)**: the application skeleton a new project starts from (`npx create-mimar@latest`), with its own history and tests.
+- **[mimarjs/mimar](https://github.com/mimarjs/mimar)**: the base application a new project starts from (`npx create-mimar@latest`): Inertia and React with the Welcome and Error pages, with its own history and tests.
+- **[mimarjs/react-starter-kit](https://github.com/mimarjs/react-starter-kit)**: the base application plus sign-in, registration, email verification, password reset, a dashboard and settings (`npx create-mimar@latest my-app --starter react`).
 - **[mimarjs/docs](https://github.com/mimarjs/docs)**: the guides. Each release of `mimarjs` carries a copy of the guides for its version.
 - **[mimarjs/installer](https://github.com/mimarjs/installer)**: the installer, published as `create-mimar`: `npx create-mimar@latest my-app`.
 - **[mimarjs/examples](https://github.com/mimarjs/examples)**: small applications built on the framework, tested against its `main` branch.

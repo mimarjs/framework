@@ -22,12 +22,13 @@ jobs:
             docs: ${{ steps.refs.outputs.docs }}
             installer: ${{ steps.refs.outputs.installer }}
             mimar: ${{ steps.refs.outputs.mimar }}
+            react-starter-kit: ${{ steps.refs.outputs.react-starter-kit }}
         steps:
             - id: refs
               env:
                   BRANCH: ${{ github.head_ref || github.ref_name }}
               run: |
-                  for repo in docs installer mimar; do
+                  for repo in docs installer mimar react-starter-kit; do
                       if git ls-remote --exit-code --heads "https://github.com/mimarjs/$repo" "$BRANCH" > /dev/null; then
                           echo "$repo=$BRANCH" >> "$GITHUB_OUTPUT"
                       fi
@@ -204,16 +205,26 @@ jobs:
             - run: pnpm exec playwright-core install --with-deps chromium
             - run: pnpm test:browser
 
-    # What a new user gets, end to end: create-mimar, from the installer and the starter on main and this commit, all
-    # packed as npm would publish them, makes an application in an empty folder; it builds and passes its own tests; then
-    # Chromium registers, verifies the address, signs out and in, moves between pages with Inertia, submits a form the
-    # server refuses and sees the field's error, and signs out (tests/e2e/starter.e2e.ts). With broadcasting set up by
-    # reverb:install, a job queued from another process broadcasts on the user's private channel through the WebSocket
-    # server, and a live prop on the page Chromium shows refreshes (tests/e2e/live.e2e.ts).
+    # What a new user gets, end to end: create-mimar, from the installer and the base application or the React kit on
+    # main and this commit, all packed as npm would publish them, makes an application in an empty folder; it builds and
+    # passes its own tests. Then Chromium opens the welcome page, the error page of an unknown address and goes home with
+    # Inertia (tests/e2e/welcome.e2e.ts). On the React kit it also registers, verifies the address, signs out and in,
+    # moves between pages with Inertia, submits a form the server refuses and sees the field's error, and signs out
+    # (tests/e2e/starter.e2e.ts); with broadcasting set up by reverb:install, a job queued from another process broadcasts
+    # on the user's private channel through the WebSocket server, and a live prop on the page Chromium shows refreshes
+    # (tests/e2e/live.e2e.ts).
     e2e:
-        name: End to end (create-mimar, Chromium)
+        name: End to end (create-mimar ${{ matrix.starter }}, Chromium)
         needs: refs
         runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - starter: none
+                      repository: mimar
+                    - starter: react
+                      repository: react-starter-kit
         steps:
             - uses: actions/checkout@v5
               with:
@@ -225,8 +236,8 @@ jobs:
                   path: installer
             - uses: actions/checkout@v5
               with:
-                  repository: mimarjs/mimar
-                  ref: ${{ needs.refs.outputs.mimar }}
+                  repository: mimarjs/${{ matrix.repository }}
+                  ref: ${{ needs.refs.outputs[matrix.repository] }}
                   path: starter
             - uses: pnpm/action-setup@v4
               with:
@@ -238,14 +249,15 @@ jobs:
                   check-latest: true
                   cache: pnpm
                   cache-dependency-path: framework/pnpm-lock.yaml
-            - name: Pack the framework and the installer, and archive the starter as GitHub serves a release
+            - name: Pack the framework and the installer, and archive the starter kit as GitHub serves a release
               run: |
                   (cd framework && pnpm install --frozen-lockfile && pnpm build && pnpm pack --pack-destination ..)
                   (cd installer && pnpm install --frozen-lockfile && pnpm pack --pack-destination ..)
                   git -C starter archive --prefix=mimar/ --output ../starter.tar.gz HEAD
             - name: Create the application, as create-mimar does
-              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --from starter.tar.gz --mimar "$(ls mimarjs-*.tgz)" --no-interaction
+              run: npm exec --yes --package="$PWD/$(ls create-mimar-*.tgz)" -- create-mimar my-app --starter ${{ matrix.starter }} --from starter.tar.gz --mimar "$(ls mimarjs-*.tgz)" --no-interaction
             - name: Set up broadcasting through the WebSocket server
+              if: matrix.starter == 'react'
               run: npx mimar reverb:install && npm install
               working-directory: my-app
             - run: npm run build
@@ -273,17 +285,19 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - run: pnpm test
 
-    # The starter application (mimarjs/mimar), installed against this commit packed as npm would publish it, and
-    # checked as a new application is: types, lint, the generated routes, the tests, the build, and npm audit at
-    # moderate or above. Then install:api adds the API, and the checks and tests run again.
+    # The base application (mimarjs/mimar) and the React kit (mimarjs/react-starter-kit), each installed against this
+    # commit packed as npm would publish it, and checked as a new application is: types, lint, the generated routes,
+    # the tests, the build, and npm audit at moderate or above. Then install:api adds the API, and the checks and tests
+    # run again.
     starter:
-        name: Starter (${{ matrix.os }})
+        name: Starter ${{ matrix.repository }} (${{ matrix.os }})
         needs: refs
         runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
             matrix:
                 os: [ubuntu-latest, windows-latest]
+                repository: [mimar, react-starter-kit]
         defaults:
             run:
                 shell: bash
@@ -294,8 +308,8 @@ jobs:
                   path: framework
             - uses: actions/checkout@v5
               with:
-                  repository: mimarjs/mimar
-                  ref: ${{ needs.refs.outputs.mimar }}
+                  repository: mimarjs/${{ matrix.repository }}
+                  ref: ${{ needs.refs.outputs[matrix.repository] }}
                   path: app
             - uses: pnpm/action-setup@v4
               with:
@@ -334,3 +348,31 @@ jobs:
                   npm run check
                   npx mimar types --check
                   npm test
+
+    # The kits copy the base application's code, as Laravel's kits do: every file of mimarjs/mimar is in each kit and the
+    # same there, apart from the few a kit changes by design (tools/check-starter-kits.ts lists them).
+    starter-kits:
+        name: Starter kits share the base application's files
+        needs: refs
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  path: framework
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/mimar
+                  ref: ${{ needs.refs.outputs.mimar }}
+                  path: mimar
+            - uses: actions/checkout@v5
+              with:
+                  repository: mimarjs/react-starter-kit
+                  ref: ${{ needs.refs.outputs.react-starter-kit }}
+                  path: react-starter-kit
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: "26.x"
+                  check-latest: true
+                  # The job installs nothing, and setup-node caches the packageManager's store by default.
+                  package-manager-cache: false
+            - run: node framework/tools/check-starter-kits.ts mimar react-starter-kit
