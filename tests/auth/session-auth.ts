@@ -21,9 +21,9 @@ const rememberCookie = 'mimar-session-remember'
 class CountingHasher extends Hasher {
     checks = 0
     readonly checked: string[] = []
-    override check(given: Password, hashed: PasswordHash | string): Promise<boolean> {
+    override check(given: Password, hashed: PasswordHash | string | null): Promise<boolean> {
         this.checks++
-        this.checked.push(hashed)
+        this.checked.push(hashed ?? '(none)')
         return super.check(given, hashed)
     }
 }
@@ -154,7 +154,7 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 const user = await createUser('ada@example.com')
                 instance.swap(Hasher, new Hasher('standard'))
                 await signIn(browser(), 'ada@example.com')
-                const stored = (await reload(user)).password
+                const stored = (await reload(user)).password!
                 assert.notEqual(stored, user.password)
                 assert.equal(new Hasher('standard').needsRehash(stored), false)
                 assert.equal(await new Hasher('standard').check(new Password(password), stored), true)
@@ -285,6 +285,53 @@ export function testSessionAuth(name: string, env: Record<string, string>): void
                 ;(await forged.get('/whoami')).assertJson({ check: false }).assertCookieExpired(rememberCookie)
                 const garbage = browser().withCookie(rememberCookie, 'not json')
                 ;(await garbage.get('/whoami')).assertJson({ check: false }).assertCookieExpired(rememberCookie)
+            })
+        })
+
+        describe('a user without a password', () => {
+            const createSocialUser = (email: string) =>
+                unit(() => User.create({ name: 'Ada', email, password: null, emailVerifiedAt: Temporal.Now.instant() }))
+
+            test('signs in another way, such as social login, and stays signed in, with a remember cookie too', async () => {
+                await createSocialUser('ada@example.com')
+                const client = browser()
+                const response = await client.post('/login/social', { json: { email: 'ada@example.com', remember: true } })
+                response.assertRedirect('/home')
+                ;(await client.get('/home')).assertOk().assertJson({ email: 'ada@example.com' })
+                const cookie = wireCookie(response, rememberCookie)
+                ;(await browser().withUnencryptedCookie(rememberCookie, cookie).get('/whoami')).assertJson({ check: true })
+            })
+
+            test('cannot sign in with a password: it fails like a wrong one, checking the stand-in, and nothing is reported', async () => {
+                await createSocialUser('ada@example.com')
+                const logged = await unit(async () => log.fake())
+                const hasher = instance.swap(Hasher, new CountingHasher('low'))
+                const client = browser().withIp('10.0.0.4')
+                const message = 'These credentials do not match our records.'
+                const unknown = await client.post('/login', { json: { email: 'nobody@example.com', password } })
+                unknown.assertUnprocessable().assertInvalid({ email: message })
+                const response = await client.post('/login', { json: { email: 'ada@example.com', password: '' } })
+                response.assertUnprocessable()
+                const guessed = await client.post('/login', { json: { email: 'ada@example.com', password } })
+                guessed.assertUnprocessable().assertInvalid({ email: message })
+                assert.deepEqual(guessed.json(), unknown.json())
+                assert.equal(hasher.checks, 2)
+                assert.deepEqual(hasher.checked, [hasher.checked[0], hasher.checked[0]])
+                await client.assertGuest()
+                logged.assertNotLogged('error', /cannot sign in/)
+            })
+
+            test('setting a password signs out its other sessions', async () => {
+                const user = await createSocialUser('ada@example.com')
+                const laptop = browser()
+                const phone = browser()
+                for (const client of [laptop, phone]) {
+                    ;(await client.post('/login/social', { json: { email: 'ada@example.com' } })).assertRedirect('/home')
+                }
+                ;(await laptop.post('/password', { json: { password: 'a-brand-new-password' } })).assertOk()
+                assert.equal(await new Hasher('low').check(new Password('a-brand-new-password'), (await reload(user)).password), true)
+                ;(await laptop.get('/whoami')).assertJson({ check: true })
+                ;(await phone.get('/whoami')).assertJson({ check: false })
             })
         })
 

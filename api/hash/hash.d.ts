@@ -29,15 +29,19 @@ export declare class Hasher {
     #private;
     constructor(cost?: HashCost);
     make(password: Password): Promise<PasswordHash>;
-    /** Whether `password` matches `hashed`. Reads the algorithm and parameters from the stored string. */
-    check(password: Password, hashed: PasswordHash | string): Promise<boolean>;
+    /**
+     * Whether `password` matches `hashed`. Reads the algorithm and parameters from the stored string. A user without a
+     * password (null) matches nothing, after the same work as a check, so the time taken does not tell such users apart.
+     */
+    check(password: Password, hashed: PasswordHash | string | null): Promise<boolean>;
     /** Whether `hashed` was made with another algorithm or other parameters than the current preset. */
     needsRehash(hashed: PasswordHash | string): boolean;
 }
 /** Password hashing with the current application's cost preset (HASH_COST). */
 export declare const hash: Readonly<{
     make: (password: Password) => Promise<PasswordHash>;
-    check: (password: Password, hashed: PasswordHash) => Promise<boolean>;
+    /** Whether `password` matches `hashed`. A user without a password (null) matches nothing. */
+    check: (password: Password, hashed: PasswordHash | null) => Promise<boolean>;
     needsRehash: (hashed: PasswordHash) => boolean;
 }>;
 export {};

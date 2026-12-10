@@ -8,11 +8,14 @@ import type { User } from './fixture.ts'
 declare const setup: AuthSetup
 
 class Visitor extends Model('visitors', { id: column.id(), email: column.string() }) {}
+class SocialMember extends Model('social_members', { id: column.id(), email: column.string(), password: column.password().nullable() }) {}
 class Member extends Model('members', { id: column.id(), username: column.string(), age: column.integer(), password: column.password() }) {}
 
 // @ts-expect-error — a model without a password column cannot sign in
 setup.session(Visitor)
 setup.session(Member, { username: 'username' })
+// A user who signs in with social login may have no password.
+setup.session(SocialMember)
 // @ts-expect-error — users sign in with a string column
 setup.session(Member, { username: 'age' })
 // @ts-expect-error — not a column of the model

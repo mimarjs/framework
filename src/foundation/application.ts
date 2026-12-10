@@ -56,6 +56,7 @@ import {
 import { type AnyFeature, FeatureManager, type FeatureStoreFactory, isFeature } from '../feature/index.ts'
 import { type BroadcastDriverFactory, BroadcastManager, broadcastingAuth, broadcastJob } from '../broadcast/index.ts'
 import { type AnyNotification, isNotification, type NotificationChannelFactory, NotificationManager } from '../notification/index.ts'
+import { SocialiteManager, type SocialiteProviderFactory } from '../socialite/index.ts'
 import { collectMigrations, type MigrationSource } from '../migrations/index.ts'
 import { checkModels, displayName, type FoundModel, isModel, type RuntimeModel } from '../model/index.ts'
 import {
@@ -257,6 +258,7 @@ export class Application implements ScopeApplication, Services {
     readonly #storageDrivers = new Map<string, DiskDriverFactory>()
     readonly #queueDrivers = new Map<string, QueueDriverFactory>()
     readonly #databaseDrivers = new Map<string, DatabaseDriverFactory>()
+    readonly #socialiteProviders = new Map<string, SocialiteProviderFactory>()
     readonly #headDefaults: HeadData[] = []
     readonly #migrationDirectories: string[] = []
     readonly #spanProcessors: SpanProcessor[] = []
@@ -716,6 +718,13 @@ export class Application implements ScopeApplication, Services {
                     basePath: this.basePath,
                 }),
             { internal: true },
+        )
+        container.singleton(
+            SocialiteManager,
+            () => new SocialiteManager({ providers: this.#socialiteProviders, config: config.services }),
+            {
+                internal: true,
+            },
         )
         container.singleton(
             NotificationManager,
@@ -1593,6 +1602,7 @@ export class Application implements ScopeApplication, Services {
             storage: () => ({ extend: (name, factory) => void this.#storageDrivers.set(name, factory) }),
             queue: () => ({ extend: (name, factory) => void this.#queueDrivers.set(name, factory) }),
             db: () => ({ extend: (name, factory) => void this.#databaseDrivers.set(name, factory) }),
+            socialite: () => ({ extend: (name, factory) => void this.#socialiteProviders.set(name, factory) }),
             head: () => ({ defaults: (data) => void this.#headDefaults.push(data) }),
             migrations: () => ({
                 add: (directory) => {

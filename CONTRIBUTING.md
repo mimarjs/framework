@@ -42,7 +42,7 @@ Modules are layered. A module imports only from lower layers; a same-layer impor
 | 2 Infrastructure  | `db`, `schema`, `redis`, `cache`, `storage`, `http-client`                                                     |
 | 3 Domain plumbing | `model`, `migrations`, `factory`, `pagination`, `queue`, `events`, `schedule`, `feature`                       |
 | 4 HTTP            | `http`, `routing`, `cookie`, `session`, `validation`, `view`, `vite`, `inertia`, `auth`, `broadcast`, `client` |
-| 5 Composed        | `mail`, `notification`, `workflow`, `reverb`                                                                   |
+| 5 Composed        | `mail`, `notification`, `workflow`, `reverb`, `socialite`                                                      |
 | 6 Foundation      | `foundation`, `testing`                                                                                        |
 
 A module with a `subpath` in `tools/layers.json` is public (`mimarjs/http`, `mimarjs/db`, …). The `exports` map of `package.json` must list exactly those, which `tools/check-exports.ts` checks.

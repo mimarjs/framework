@@ -7,9 +7,12 @@ export class User extends Model('users', {
     name: column.string(),
     email: column.string(),
     emailVerifiedAt: column.timestamp().nullable(),
-    password: column.password(),
+    // Nullable: a user who signed up with social login has no password.
+    password: column.password().nullable(),
     rememberToken: column.string().nullable().hidden(),
     admin: column.boolean().default(),
+    provider: column.string().nullable(),
+    providerId: column.string().nullable(),
     ...column.timestamps(),
 }) {
     override relations() {

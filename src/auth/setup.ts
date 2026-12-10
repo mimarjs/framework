@@ -4,10 +4,13 @@ import type { Handler } from '../http/index.ts'
 import type { AnyModel } from '../model/index.ts'
 import { type AuthPages, type ResetPasswordMailData, type SessionGuard, sessionGuard, type VerifyEmailMailData } from './manager.ts'
 
-/** A row that can sign in: it has an id and a password column. */
+/**
+ * A row that can sign in: it has an id and a password column. The column may be nullable, for users who sign in only
+ * through a social login provider.
+ */
 export interface Authenticatable {
     readonly id: number | string
-    readonly password: PasswordHash
+    readonly password: PasswordHash | null
 }
 
 /** The string columns of a row: what users may sign in with. */

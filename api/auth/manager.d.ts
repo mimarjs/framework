@@ -97,8 +97,12 @@ export declare class AuthManager {
      */
     reportUnreadableHash(guard: SessionGuard, id: string | number, cause: unknown): void;
 }
-/** A short digest of a password hash, kept in the session and the "remember me" cookie: a new password ends both. */
-export declare function passwordDigest(hash: string): string;
+/**
+ * A short digest of a password hash, kept in the session and the "remember me" cookie: a new password ends both. A user
+ * without a password (one who signed up through a social login provider) has the digest of an empty hash, so setting a
+ * password ends their sessions too.
+ */
+export declare function passwordDigest(hash: unknown): string;
 export declare function sameText(a: string, b: string): boolean;
 /** A new "remember me" token: 60 random characters. */
 export declare function newRememberToken(): string;

@@ -379,6 +379,36 @@ export interface AuthConfig {
     verifyExpires: Temporal.Duration
 }
 
+/** An OAuth client: what a social login provider's developer console gives an application. */
+export interface OAuthClientConfig {
+    /** The client ID (GITHUB_CLIENT_ID). Null: the provider is not set up, and its sign-in routes answer 404. */
+    clientId: string | null
+    /** The client secret (GITHUB_CLIENT_SECRET). */
+    clientSecret: string | null
+    /**
+     * The callback URL registered with the provider (GITHUB_REDIRECT_URI): a path, or a full URL on this site. Null:
+     * `/auth/<provider>/callback`.
+     */
+    redirect: string | null
+}
+
+/** Credentials for third-party services: the OAuth clients social login signs users in with. */
+export interface ServicesConfig {
+    github: OAuthClientConfig
+    google: OAuthClientConfig
+    /** `tenant` says who may sign in (MICROSOFT_TENANT): `common` (the default), `organizations`, `consumers` or a tenant ID. */
+    microsoft: OAuthClientConfig & { tenant: string }
+    facebook: OAuthClientConfig
+    x: OAuthClientConfig
+    'linkedin-openid': OAuthClientConfig
+    /** `host` is gitlab.com or a self-managed instance (GITLAB_HOST): `https://gitlab.example.com`. */
+    gitlab: OAuthClientConfig & { host: string }
+    bitbucket: OAuthClientConfig
+    'slack-openid': OAuthClientConfig
+    /** The providers added with `app.socialite().extend()`, by name. */
+    [provider: string]: OAuthClientConfig
+}
+
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
 export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable'
 export const sslModes: readonly SslMode[] = ['prefer', 'require', 'verify-full', 'disable']
@@ -435,6 +465,7 @@ export interface Config {
     queue: QueueConfig
     vite: ViteConfig
     inertia: InertiaConfig
+    services: ServicesConfig
 }
 
 /** The host of a URL, for the WebSocket server's allowed origins; `*` when it is not one. */
@@ -443,6 +474,15 @@ function originHost(url: string): string {
         return new URL(url).hostname || '*'
     } catch {
         return '*'
+    }
+}
+
+/** A provider's OAuth client from its variables: `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` and `GITHUB_REDIRECT_URI`. */
+function oauthClient(env: Env, prefix: string): OAuthClientConfig {
+    return {
+        clientId: env.string(`${prefix}_CLIENT_ID`) || null,
+        clientSecret: env.string(`${prefix}_CLIENT_SECRET`) || null,
+        redirect: env.string(`${prefix}_REDIRECT_URI`) || null,
     }
 }
 
@@ -563,6 +603,8 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
 
     const name = env.string('APP_NAME', 'Mimar')
     const url = env.string('APP_URL', 'http://localhost:8000')
+    const microsoft: ServicesConfig['microsoft'] = { ...oauthClient(env, 'MICROSOFT'), tenant: env.string('MICROSOFT_TENANT') || 'common' }
+    const gitlab: ServicesConfig['gitlab'] = { ...oauthClient(env, 'GITLAB'), host: env.string('GITLAB_HOST') || 'https://gitlab.com' }
     const config: Config = {
         app: {
             name,
@@ -831,6 +873,17 @@ export function frameworkConfig(env: Env): { config: Config; problems: ConfigPro
             ssrWorkers: env.number('INERTIA_SSR_WORKERS', Math.max(1, Math.min(4, availableParallelism() - 1))),
             ssrTimeout: env.duration('INERTIA_SSR_TIMEOUT', '2s'),
             ssrBundle: env.string('INERTIA_SSR_BUNDLE') || null,
+        },
+        services: {
+            github: oauthClient(env, 'GITHUB'),
+            google: oauthClient(env, 'GOOGLE'),
+            microsoft,
+            facebook: oauthClient(env, 'FACEBOOK'),
+            x: oauthClient(env, 'X'),
+            'linkedin-openid': oauthClient(env, 'LINKEDIN_OPENID'),
+            gitlab,
+            bitbucket: oauthClient(env, 'BITBUCKET'),
+            'slack-openid': oauthClient(env, 'SLACK_OPENID'),
         },
     }
     const ssrWorkers = config.inertia.ssrWorkers

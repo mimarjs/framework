@@ -197,6 +197,11 @@
             "types": "./dist/health/index.d.ts",
             "default": "./dist/health/index.js"
         },
+        "./socialite": {
+            "mimar-source": "./src/socialite/index.ts",
+            "types": "./dist/socialite/index.d.ts",
+            "default": "./dist/socialite/index.js"
+        },
         "./workflow": {
             "mimar-source": "./src/workflow/index.ts",
             "types": "./dist/workflow/index.d.ts",

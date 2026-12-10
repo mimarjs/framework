@@ -14,6 +14,7 @@ import type { NotificationChannelFactory } from '../notification/index.ts'
 import type { QueueDriverFactory } from '../queue/index.ts'
 import type { Routing } from '../routing/index.ts'
 import type { SessionStoreFactory } from '../session/index.ts'
+import type { SocialiteProviderFactory } from '../socialite/index.ts'
 import type { DiskDriverFactory } from '../storage/index.ts'
 import type { SpanProcessor } from '../tracing/index.ts'
 import type { HeadData } from '../view/index.ts'
@@ -76,6 +77,12 @@ export interface Registrar {
     storage(): Drivers<DiskDriverFactory>
     /** Database drivers by name, for a connection's `driver`: `app.db().extend('libsql', () => libsqlDriver())`. */
     db(): Drivers<DatabaseDriverFactory>
+    /**
+     * Social login providers by name, beside the built-in ones (GitHub, Google, Microsoft, Facebook, X, LinkedIn, GitLab, Bitbucket, Slack):
+     * `app.socialite().extend('gitlab', () => socialite.oidc({ issuer: 'https://gitlab.com' }))`. Their OAuth clients
+     * are `config().services[name]`.
+     */
+    socialite(): Drivers<SocialiteProviderFactory>
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): { defaults(data: HeadData): void }
     /**
