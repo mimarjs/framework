@@ -1,65 +1,176 @@
 // Type-checks the code samples in the guides.
 //
-// The guides live in the docs repository. Every fenced `ts` block in its Markdown files is written to a file inside
-// the docs fixture application (tests/fixtures/docs-app), where `mimarjs/*` resolves to the framework's
-// source and `app/*` to the fixture's own files (the fixture names itself `app`, as applications do), and the lot is
-// checked with tsc. A block that is deliberately partial carries the marker `<!-- snippet -->` on the line before its
-// opening fence and is skipped.
+// The guides live in the docs repository. Every fenced `ts` and `tsx` block in its Markdown files is written to a file
+// inside the docs fixture application (tests/fixtures/docs-app), where `mimarjs/*` resolves to the framework's source
+// and `app/*` to the fixture's own files (the fixture names itself `app`, as applications do), and the lot is checked
+// with tsc. Every `json` block must parse. No sample is skipped.
+//
+// A sample that shows part of a file gets the rest from a setup comment right before its fence, which readers do not
+// see (GitHub and the site hide HTML comments, and the package's copy of the guides leaves them out):
+//
+//     <!-- setup
+//     import type { Router } from 'mimarjs/routing'
+//     import * as posts from 'app/http/handlers/posts'
+//     declare const route: Router
+//     -->
+//     ```ts
+//     route.get('/posts', posts.index)
+//     ```
+//
+// The setup's code goes above the sample. A line `/* sample */` in it puts the sample there instead, for a sample that
+// sits inside something: a method of an object, a statement in a function, an element in JSX.
 //
 // The docs checkout is found through MIMAR_DOCS_PATH, else ../docs or ../mimarjs/docs. Without one, the check is skipped
-// with a note; with MIMAR_DOCS_PATH set (as in CI), a missing checkout is an error.
+// with a note; with MIMAR_DOCS_PATH set (as in CI), a missing checkout is an error. Guide names on the command line
+// (`node tools/check-docs.ts routing.md`) check those guides only.
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { docsCheckout, report, repositoryRoot, walk } from './lib.ts'
 
-export interface Sample {
-    file: string
+/** A line of a sample's file as tsc sees it, with where it is in the guide. */
+export interface SampleLine {
+    text: string
+    /** The line in the guide, from 1. */
     line: number
-    code: string
+    /** Whether it comes from the setup comment, which readers do not see. */
+    hidden: boolean
 }
 
-export function extractSamples(markdown: string, file: string): Sample[] {
-    const lines = markdown.split('\n')
+export interface Sample {
+    file: string
+    /** The guide line of the sample's first line of code. */
+    line: number
+    language: 'ts' | 'tsx'
+    /** What the guide shows. */
+    code: string
+    /** The file that is checked: the setup's lines and the sample's. */
+    lines: SampleLine[]
+}
+
+export interface Extracted {
+    samples: Sample[]
+    /** The number of `json` blocks, which parsed or are in `problems`. */
+    json: number
+    problems: string[]
+}
+
+const setupStart = '<!-- setup'
+const setupEnd = '-->'
+const samplePlace = '/* sample */'
+
+/** The samples in one guide, and what is wrong with its blocks: an unclosed fence, a json block that does not parse, a skipped sample. */
+export function extractSamples(markdown: string, file: string): Extracted {
+    const lines = markdown.replace(/\r\n/g, '\n').split('\n')
     const samples: Sample[] = []
+    const problems: string[] = []
+    let json = 0
+    let setup: { line: number; lines: SampleLine[] } | null = null
+
     for (let index = 0; index < lines.length; index++) {
-        const fence = /^(\s*)(`{3,})ts\s*$/.exec(lines[index]!)
-        if (!fence) continue
-        let previous = index - 1
-        while (previous >= 0 && lines[previous]!.trim() === '') previous--
-        const skip = previous >= 0 && lines[previous]!.trim() === '<!-- snippet -->'
-        const start = index + 1
-        let end = start
-        while (end < lines.length && lines[end]!.trim() !== fence[2]) end++
-        if (!skip) samples.push({ file, line: start + 1, code: lines.slice(start, end).join('\n') })
+        const text = lines[index]!
+        const trimmed = text.trim()
+        if (trimmed === '<!-- snippet -->') {
+            problems.push(`${file}:${index + 1} skips the sample after it, and every sample is checked: give it a setup comment instead.`)
+            continue
+        }
+        if (trimmed === setupStart) {
+            const start = index + 1
+            const body: SampleLine[] = []
+            index++
+            while (index < lines.length && lines[index]!.trim() !== setupEnd) {
+                body.push({ text: lines[index]!, line: index + 1, hidden: true })
+                index++
+            }
+            if (index >= lines.length) {
+                problems.push(`${file}:${start} opens a setup comment that no "${setupEnd}" line closes.`)
+                break
+            }
+            if (setup) problems.push(`${file}:${setup.line} has a setup comment that no code block follows.`)
+            setup = { line: start, lines: body }
+            continue
+        }
+
+        const fence = /^\s*(`{3,}|~{3,})([\w-]*)\s*$/.exec(text)
+        if (!fence) {
+            if (trimmed !== '' && setup) {
+                problems.push(`${file}:${setup.line} has a setup comment, but a ts or tsx block does not follow it.`)
+                setup = null
+            }
+            continue
+        }
+        const marker = fence[1]!
+        const language = fence[2]!
+        let end = index + 1
+        while (end < lines.length && lines[end]!.trim() !== marker) end++
+        if (end >= lines.length) {
+            problems.push(`${file}:${index + 1} opens a code block that is never closed.`)
+            break
+        }
+        const body = lines.slice(index + 1, end)
+        if (language === 'ts' || language === 'tsx') {
+            const code = body.map((line, offset) => ({ text: line, line: index + 2 + offset, hidden: false }))
+            let checked = code
+            if (setup) {
+                const place = setup.lines.findIndex((line) => line.text.trim() === samplePlace)
+                checked =
+                    place === -1 ? [...setup.lines, ...code] : [...setup.lines.slice(0, place), ...code, ...setup.lines.slice(place + 1)]
+            }
+            samples.push({ file, line: index + 2, language, code: body.join('\n'), lines: checked })
+        } else {
+            if (setup)
+                problems.push(`${file}:${setup.line} has a setup comment before a ${language || 'plain'} block; setup is for ts and tsx.`)
+            if (language === 'json') {
+                json++
+                try {
+                    JSON.parse(body.join('\n'))
+                } catch (error) {
+                    problems.push(`${file}:${index + 2} has a json block that does not parse: ${(error as Error).message}`)
+                }
+            }
+        }
+        setup = null
         index = end
     }
-    return samples
+    if (setup) problems.push(`${file}:${setup.line} has a setup comment that no code block follows.`)
+    return { samples, json, problems }
 }
 
 export interface CheckDocsOptions {
     root: string
     docs: string
     fixture: string
+    /** Check these guides only (paths relative to the docs checkout). */
+    only?: readonly string[]
+}
+
+export interface CheckDocsResult {
+    samples: number
+    json: number
+    problems: string[]
 }
 
 const header = 2 // lines written above each sample
 
-export function checkDocs({ root, docs, fixture }: CheckDocsOptions): { samples: number; problems: string[] } {
-    const samples = existsSync(docs)
-        ? walk(docs, (name) => name.endsWith('.md')).flatMap((file) => extractSamples(readFileSync(join(docs, file), 'utf8'), file))
-        : []
-    if (samples.length === 0) return { samples: 0, problems: [] }
+export function checkDocs({ root, docs, fixture, only }: CheckDocsOptions): CheckDocsResult {
+    const files = existsSync(docs) ? walk(docs, (name) => name.endsWith('.md')).filter((file) => !only || only.includes(file)) : []
+    const extracted = files.map((file) => extractSamples(readFileSync(join(docs, file), 'utf8'), file))
+    const samples = extracted.flatMap((guide) => guide.samples)
+    const json = extracted.reduce((sum, guide) => sum + guide.json, 0)
+    const problems = extracted.flatMap((guide) => guide.problems.map((problem) => `docs/${problem}`))
+    if (samples.length === 0) return { samples: 0, json, problems }
 
-    const output = join(fixture, '.docs-check')
+    // A partial run gets a folder of its own, so that it can run beside another.
+    const output = join(fixture, only ? `.docs-check-${process.pid}` : '.docs-check')
     rmSync(output, { recursive: true, force: true })
     mkdirSync(output, { recursive: true })
     const source = join(root, 'src')
     const generated = new Map<string, Sample>()
     samples.forEach((sample, index) => {
-        const name = `sample-${String(index + 1).padStart(3, '0')}.ts`
+        const name = `sample-${String(index + 1).padStart(3, '0')}.${sample.language}`
         generated.set(name, sample)
-        writeFileSync(join(output, name), `// ${sample.file}:${sample.line}\nexport {}\n${sample.code}\n`)
+        const text = sample.lines.map((line) => line.text).join('\n')
+        writeFileSync(join(output, name), `// ${sample.file}:${sample.line}\nexport {}\n${text}\n`)
     })
     writeFileSync(
         join(output, 'tsconfig.json'),
@@ -68,18 +179,27 @@ export function checkDocs({ root, docs, fixture }: CheckDocsOptions): { samples:
                 extends: join(root, 'tsconfig.base.json'),
                 compilerOptions: {
                     noEmit: true,
+                    jsx: 'react-jsx',
+                    types: ['node'],
                     typeRoots: [join(root, 'node_modules', '@types')],
                     noUnusedLocals: false,
                     paths: { mimarjs: [join(source, 'index.ts')], 'mimarjs/*': [join(source, '*', 'index.ts')] },
                 },
-                include: ['*.ts', join(fixture, 'app'), join(fixture, 'database'), join(fixture, 'routes')],
+                // Vite's client types, for import.meta.glob in the client entries the guides show.
+                include: [
+                    '*.ts',
+                    '*.tsx',
+                    join(fixture, 'app'),
+                    join(fixture, 'database'),
+                    join(fixture, 'routes'),
+                    join(root, 'node_modules', 'vite', 'client.d.ts'),
+                ],
             },
             null,
             4,
         ),
     )
 
-    const problems: string[] = []
     try {
         execFileSync(
             process.execPath,
@@ -92,21 +212,25 @@ export function checkDocs({ root, docs, fixture }: CheckDocsOptions): { samples:
     } catch (error) {
         const text = `${(error as { stdout?: string }).stdout ?? ''}${(error as { stderr?: string }).stderr ?? ''}`
         for (const line of text.split('\n').filter(Boolean)) {
-            const match = /([\w.-]+\.ts)\((\d+),(\d+)\): (.*)$/.exec(line)
+            const match = /([\w.-]+\.tsx?)\((\d+),(\d+)\): (.*)$/.exec(line)
             const sample = match ? generated.get(match[1]!) : undefined
             if (match && sample) {
-                problems.push(`docs/${sample.file}:${sample.line + Number(match[2]) - header - 1}:${match[3]} ${match[4]}`)
+                const at = sample.lines[Number(match[2]) - header - 1]
+                const where = at ? `${at.line}:${match[3]}${at.hidden ? ' (in its setup)' : ''}` : `${sample.line}`
+                problems.push(`docs/${sample.file}:${where} ${match[4]}`)
             } else {
                 problems.push(line.replace(`${relative(root, output)}/`, ''))
             }
         }
     }
-    return { samples: samples.length, problems }
+    if (only) rmSync(output, { recursive: true, force: true })
+    return { samples: samples.length, json, problems }
 }
 
 if (import.meta.main) {
     const root = repositoryRoot()
     const docs = docsCheckout(root)
+    const only = process.argv.slice(2).filter((argument) => argument.endsWith('.md'))
     if (docs === null || !existsSync(docs)) {
         if (process.env.MIMAR_DOCS_PATH) {
             report('check-docs', [`MIMAR_DOCS_PATH is ${process.env.MIMAR_DOCS_PATH}, but there is no docs checkout there.`], '')
@@ -114,11 +238,14 @@ if (import.meta.main) {
             console.log('check-docs: skipped, no docs checkout found (set MIMAR_DOCS_PATH, or clone mimarjs/docs next to this repository)')
         }
     } else {
-        const result = checkDocs({ root, docs, fixture: join(root, 'tests', 'fixtures', 'docs-app') })
-        report(
-            'check-docs',
-            result.problems,
-            `${result.samples} documentation sample${result.samples === 1 ? '' : 's'} in ${docs} type-check`,
-        )
+        const result = checkDocs({
+            root,
+            docs,
+            fixture: join(root, 'tests', 'fixtures', 'docs-app'),
+            ...(only.length > 0 ? { only } : {}),
+        })
+        const samples = `${result.samples} documentation sample${result.samples === 1 ? '' : 's'}`
+        const json = `${result.json} json block${result.json === 1 ? '' : 's'}`
+        report('check-docs', result.problems, `${samples} in ${docs} type-check, and ${json} parse`)
     }
 }

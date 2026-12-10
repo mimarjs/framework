@@ -8,11 +8,13 @@ import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { compareSnapshot, updateSnapshot } from './api-snapshot.ts'
 import { auditedPackages } from './audit.ts'
+import { checkApiDocs, documentedNames, exportedNames } from './check-api-docs.ts'
 import { checkDocs, extractSamples } from './check-docs.ts'
 import { checkExports } from './check-exports.ts'
 import { checkLayers, findImports } from './check-layers.ts'
 import { checkStarterKit } from './check-starter-kits.ts'
 import { exportsMap, makeRepository } from './fixture.ts'
+import { withoutComments } from './lib.ts'
 
 describe('check-layers', () => {
     test('a valid repository has no problems', () => {
@@ -295,17 +297,52 @@ describe('check-docs', () => {
         return { root, docs: join(directory, 'docs'), fixture: directory }
     }
 
-    test('extracts ts blocks and skips marked snippets', () => {
-        const samples = extractSamples(
-            '# A\n\n```ts\nconst a = 1\n```\n\n<!-- snippet -->\n```ts\npartial(\n```\n\n```js\nno\n```\n',
-            'a.md',
+    test('extracts ts and tsx blocks, and only those', () => {
+        const extracted = extractSamples('# A\n\n```ts\nconst a = 1\n```\n\n```tsx\nconst b = <p />\n```\n\n```js\nno\n```\n', 'a.md')
+        assert.deepEqual(
+            extracted.samples.map(({ line, language, code }) => ({ line, language, code })),
+            [
+                { line: 4, language: 'ts', code: 'const a = 1' },
+                { line: 8, language: 'tsx', code: 'const b = <p />' },
+            ],
         )
-        assert.deepEqual(samples, [{ file: 'a.md', line: 4, code: 'const a = 1' }])
+        assert.deepEqual(extracted.problems, [])
+    })
+
+    test('a setup comment goes above the sample, or around it at /* sample */', () => {
+        const above = extractSamples('<!-- setup\ndeclare const a: number\n-->\n\n```ts\na + 1\n```\n', 'a.md').samples[0]!
+        assert.equal(above.code, 'a + 1')
+        assert.deepEqual(above.lines, [
+            { text: 'declare const a: number', line: 2, hidden: true },
+            { text: 'a + 1', line: 6, hidden: false },
+        ])
+        const around = extractSamples('<!-- setup\nfunction f() {\n/* sample */\n}\n-->\n```ts\nreturn 1\n```\n', 'a.md').samples[0]!
+        assert.deepEqual(
+            around.lines.map((line) => line.text),
+            ['function f() {', 'return 1', '}'],
+        )
+    })
+
+    test('a skipped sample, a misplaced setup, an unclosed block and broken json are problems', () => {
+        assert.deepEqual(extractSamples('<!-- snippet -->\n```ts\npartial(\n```\n', 'a.md').problems, [
+            'a.md:1 skips the sample after it, and every sample is checked: give it a setup comment instead.',
+        ])
+        assert.deepEqual(extractSamples('<!-- setup\nconst a = 1\n-->\nText.\n', 'a.md').problems, [
+            'a.md:1 has a setup comment, but a ts or tsx block does not follow it.',
+        ])
+        assert.deepEqual(extractSamples('<!-- setup\nconst a = 1\n-->\n```bash\nls\n```\n', 'a.md').problems, [
+            'a.md:1 has a setup comment before a bash block; setup is for ts and tsx.',
+        ])
+        assert.deepEqual(extractSamples('```ts\nconst a = 1\n', 'a.md').problems, ['a.md:1 opens a code block that is never closed.'])
+        const json = extractSamples('```json\n{ "a": 1, }\n```\n\n```json\n{ "b": 2 }\n```\n', 'a.md')
+        assert.equal(json.json, 2)
+        assert.equal(json.problems.length, 1)
+        assert.match(json.problems[0]!, /^a\.md:2 has a json block that does not parse: /)
     })
 
     test('correct samples pass, using the fixture application', () => {
         const result = checkDocs(docs("# Guide\n\n```ts\nimport { answer } from 'app/answer'\nconst doubled: number = answer * 2\n```\n"))
-        assert.deepEqual(result, { samples: 1, problems: [] })
+        assert.deepEqual(result, { samples: 1, json: 0, problems: [] })
     })
 
     test('a sample with a type error fails, pointing at the guide line', () => {
@@ -314,6 +351,93 @@ describe('check-docs', () => {
         )
         assert.equal(result.samples, 1)
         assert.match(result.problems[0]!, /^docs\/guide\.md:7:7 error TS2322: Type 'number' is not assignable to type 'string'\./)
+    })
+
+    test('an error in the setup names the setup line', () => {
+        const result = checkDocs(
+            docs("# Guide\n\n<!-- setup\nimport { answer } from 'app/answer'\nconst wrong: string = answer\n-->\n```ts\nwrong\n```\n"),
+        )
+        assert.match(result.problems[0]!, /^docs\/guide\.md:5:7 \(in its setup\) error TS2322:/)
+    })
+
+    test('a partial run checks the named guides only', () => {
+        const options = docs('# Guide\n\n```ts\nconst wrong: string = 1\n```\n')
+        writeFileSync(join(options.docs, 'other.md'), '# Other\n\n```ts\nconst fine: number = 1\n```\n')
+        assert.deepEqual(checkDocs({ ...options, only: ['other.md'] }), { samples: 1, json: 0, problems: [] })
+    })
+})
+
+describe('copy-docs', () => {
+    test('the copy leaves out HTML comments, but not those inside code blocks', () => {
+        const guide = '# A\n\n<!-- setup\nconst a = 1\n-->\n```ts\na\n```\n\n<!-- one line -->\n```html\n<!-- kept -->\n```\n'
+        assert.equal(withoutComments(guide), '# A\n\n```ts\na\n```\n\n```html\n<!-- kept -->\n```\n')
+    })
+})
+
+describe('check-api-docs', () => {
+    const folders: string[] = []
+
+    after(() => {
+        for (const directory of folders) rmSync(directory, { recursive: true, force: true })
+    })
+
+    function repository(files: Record<string, string>): string {
+        const directory = mkdtempSync(join(tmpdir(), 'mimar-api-docs-'))
+        folders.push(directory)
+        for (const [file, text] of Object.entries(files)) {
+            mkdirSync(dirname(join(directory, file)), { recursive: true })
+            writeFileSync(join(directory, file), text)
+        }
+        return directory
+    }
+
+    test('reads the names each declaration file exports, following export *', () => {
+        const directory = repository({
+            'api/cache/index.d.ts':
+                "export { cache, type CacheStore as Store } from './cache.ts';\nexport * from './lock.ts';\nexport * as drivers from './drivers.ts';\n",
+            'api/cache/lock.d.ts':
+                '/** A lock. */\nexport declare class Lock {\n}\nexport interface LockOptions {\n}\nexport type Owner = string;\n',
+        })
+        assert.deepEqual(exportedNames(join(directory, 'api', 'cache', 'index.d.ts')), [
+            'Lock',
+            'LockOptions',
+            'Owner',
+            'Store',
+            'cache',
+            'drivers',
+        ])
+    })
+
+    test('counts names in code blocks and code spans, not in prose or hidden setup', () => {
+        const directory = repository({
+            'docs/cache.md':
+                '# Cache\n\nCall `cache.get(key)` or read about Lock.\n\n<!-- setup\ndeclare const hidden: 1\n-->\n```ts\nconst store: CacheStore = remember()\n```\n',
+            'docs/README.md': '`readme`\n',
+        })
+        const names = documentedNames(join(directory, 'docs'))
+        for (const name of ['cache', 'get', 'key', 'CacheStore', 'remember']) assert.ok(names.has(name), name)
+        for (const name of ['Lock', 'hidden', 'readme']) assert.ok(!names.has(name), name)
+    })
+
+    test('lists, per entry, each export that no guide shows', () => {
+        const directory = repository({
+            'package.json': JSON.stringify({
+                name: 'mimarjs',
+                exports: {
+                    '.': { types: './dist/index.d.ts' },
+                    './cache': { types: './dist/cache/index.d.ts' },
+                },
+            }),
+            'api/index.d.ts': 'export declare function env(): string;\n',
+            'api/cache/index.d.ts': 'export declare const cache: {};\nexport declare class CacheManager {\n}\n',
+            'docs/cache.md': '# Cache\n\n`cache` and `env`.\n',
+        })
+        const result = checkApiDocs(directory, join(directory, 'docs'))
+        assert.equal(result.exports, 3)
+        assert.deepEqual(result.problems, [
+            'mimarjs/cache: `CacheManager`',
+            "Each export above appears in no guide. Show it in the guide for its module, in that guide's Reference section at least.",
+        ])
     })
 })
 
