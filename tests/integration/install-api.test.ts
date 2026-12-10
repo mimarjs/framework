@@ -231,6 +231,88 @@ describe('install:api', () => {
         assert.match(output, /fail 0/)
     })
 
+    test("with the starter kits' two-factor columns, the token route asks for a code too; the result passes tsc, Biome and its tests", async () => {
+        const root = skeleton({
+            'app/models/user.ts': [
+                "import { column, Model } from 'mimarjs/model'",
+                '',
+                "export class User extends Model('users', {",
+                '    id: column.id(),',
+                '    name: column.string(),',
+                '    email: column.string(),',
+                '    password: column.password(),',
+                '    twoFactorSecret: column.encrypted().nullable(),',
+                '    twoFactorRecoveryCodes: column.encrypted<string[]>().nullable(),',
+                '    twoFactorConfirmedAt: column.timestamp().nullable(),',
+                '    ...column.timestamps(),',
+                '}) {}',
+                '',
+            ].join('\n'),
+            'database/migrations/2026_01_01_000001_add_two_factor_columns_to_users_table.ts': [
+                "import { defineMigration, schema } from 'mimarjs/schema'",
+                '',
+                'export default defineMigration(async () => {',
+                "    await schema.alter('users', (table) => {",
+                "        table.text('two_factor_secret').nullable()",
+                "        table.text('two_factor_recovery_codes').nullable()",
+                "        table.timestamp('two_factor_confirmed_at').nullable()",
+                '    })',
+                '})',
+                '',
+            ].join('\n'),
+        })
+        const result = await installApi(root)
+        result.assertSuccessful()
+        assert.match(
+            result.output,
+            /Users with two-factor authentication on \(app\/models\/user\.ts\) send a code from their authenticator app, or a recoveryCode, as well\.\nNext: /,
+        )
+        const handler = read(root, 'app/http/handlers/api/tokens.ts')
+        assert.match(handler, /twoFactor\.verify\(user\.twoFactorSecret, form\.code \?\? ''\)/)
+        assert.match(handler, /twoFactor\.redeemRecoveryCode\(/)
+
+        const tsc = spawnSync(
+            process.execPath,
+            [join(framework, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit', '-p', join(root, 'tsconfig.json')],
+            { encoding: 'utf8' },
+        )
+        assert.equal(tsc.status, 0, `tsc found errors in the application:\n${tsc.stdout}${tsc.stderr}`)
+        const biome = spawnSync(
+            process.execPath,
+            [
+                join(framework, 'node_modules', '@biomejs', 'biome', 'bin', 'biome'),
+                'check',
+                `--config-path=${framework}`,
+                '--error-on-warnings',
+                '--colors=off',
+                ...['app/http', 'tests/feature'].map((path) => join(root, path)),
+            ],
+            { encoding: 'utf8' },
+        )
+        assert.equal(biome.status, 0, `Biome would change the written files:\n${biome.stdout}${biome.stderr}`)
+
+        const { code, output } = await mimarTest(root)
+        assert.equal(code, 0, output)
+        assert.match(output, /pass 9/)
+        assert.match(output, /fail 0/)
+    })
+
+    test('two-factor columns in a comment, or only some of them, get the handler without the code', async () => {
+        const model = (columns: string) =>
+            `import { column, Model } from 'mimarjs/model'\n\nexport class User extends Model('users', {\n    id: column.id(),\n${columns}}) {}\n`
+        for (const columns of [
+            '    // twoFactorSecret: column.encrypted().nullable(),\n    // twoFactorRecoveryCodes: column.encrypted<string[]>().nullable(),\n    // twoFactorConfirmedAt: column.timestamp().nullable(),\n',
+            '    twoFactorConfirmedAt: column.timestamp().nullable(),\n',
+        ]) {
+            const root = skeleton({ 'app/models/user.ts': model(columns) })
+            const result = await installApi(root)
+            result.assertSuccessful()
+            assert.doesNotMatch(result.output, /two-factor/)
+            assert.doesNotMatch(read(root, 'app/http/handlers/api/tokens.ts'), /twoFactor/)
+            assert.doesNotMatch(read(root, 'tests/feature/api/tokens.test.ts'), /twoFactor/)
+        }
+    })
+
     test('run again, it refuses and changes nothing; with --force it replaces the files and keeps the migration', async () => {
         const root = skeleton()
         ;(await installApi(root)).assertSuccessful()
