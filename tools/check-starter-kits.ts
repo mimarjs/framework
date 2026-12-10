@@ -4,10 +4,10 @@
 //
 // Every file the base application tracks must be in each kit and be the same there, except the few a kit changes by
 // design: its routes, its welcome page, and what it tells people and agents about itself. A kit whose pages use another
-// library than the base application's has its own page files as well: the pages and their entry points, the Vite and
-// Biome settings, and the packages for them in package.json, whose other fields stay the same. The kits' other files,
-// their server, are the same in every kit: each kit is compared with the first one named. CI runs it on checkouts of
-// the same-named branches.
+// library than the base application's has its own page files as well: the pages and their entry points, the Vite,
+// Svelte and Biome settings, and the packages for them in package.json, whose other fields stay the same. The kits'
+// other files, their server, are the same in every kit: each kit is compared with the first one named. CI runs it on
+// checkouts of the same-named branches.
 //
 //   node tools/check-starter-kits.ts <base> <kit>...     exits 1 and lists each difference
 import { spawnSync } from 'node:child_process'
@@ -33,6 +33,7 @@ const pageFiles: readonly string[] = [
     'biome.json',
     'package.json',
     'resources/views/app.ts',
+    'svelte.config.js',
     'vite.config.ts',
 ]
 
