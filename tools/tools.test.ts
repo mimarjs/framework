@@ -9,7 +9,7 @@ import { after, describe, test } from 'node:test'
 import { compareSnapshot, updateSnapshot } from './api-snapshot.ts'
 import { auditedPackages } from './audit.ts'
 import { checkApiDocs, documentedNames, exportedNames } from './check-api-docs.ts'
-import { checkDocs, extractSamples } from './check-docs.ts'
+import { checkDocs, extractSamples, isBrowserCode } from './check-docs.ts'
 import { checkExports } from './check-exports.ts'
 import { checkLayers, findImports } from './check-layers.ts'
 import { checkStarterKit } from './check-starter-kits.ts'
@@ -358,6 +358,25 @@ describe('check-docs', () => {
             docs("# Guide\n\n<!-- setup\nimport { answer } from 'app/answer'\nconst wrong: string = answer\n-->\n```ts\nwrong\n```\n"),
         )
         assert.match(result.problems[0]!, /^docs\/guide\.md:5:7 \(in its setup\) error TS2322:/)
+    })
+
+    test('browser code is told apart from server code', () => {
+        assert.equal(isBrowserCode('const a = <p />', 'tsx'), true)
+        assert.equal(isBrowserCode("import { router } from '@inertiajs/react'", 'ts'), true)
+        assert.equal(isBrowserCode("import { echo } from '@laravel/echo-react'", 'ts'), true)
+        assert.equal(isBrowserCode("const pages = import.meta.glob('./pages/**/*.tsx')", 'ts'), true)
+        assert.equal(isBrowserCode("import { route } from 'mimarjs/routing'", 'ts'), false)
+    })
+
+    test('browser code is checked with the DOM, server code without it', () => {
+        const result = checkDocs(
+            docs(
+                '# Guide\n\n```tsx\nexport const title: string = document.title\n```\n\n```ts\nexport const title: string = document.title\n```\n',
+            ),
+        )
+        assert.equal(result.samples, 2)
+        assert.equal(result.problems.length, 1)
+        assert.match(result.problems[0]!, /^docs\/guide\.md:8:\d+ error TS\d+: Cannot find name 'document'/)
     })
 
     test('a partial run checks the named guides only', () => {

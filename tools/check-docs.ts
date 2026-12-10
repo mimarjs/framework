@@ -1,9 +1,11 @@
 // Type-checks the code samples in the guides.
 //
 // The guides live in the docs repository. Every fenced `ts` and `tsx` block in its Markdown files is written to a file
-// inside the docs fixture application (tests/fixtures/docs-app), where `mimarjs/*` resolves to the framework's source
-// and `app/*` to the fixture's own files (the fixture names itself `app`, as applications do), and the lot is checked
-// with tsc. Every `json` block must parse. No sample is skipped.
+// inside the docs fixture application (tests/fixtures/docs-app), where `app/*` resolves to the fixture's own files (the
+// fixture names itself `app`, as applications do), and the lot is checked with tsc, in two projects as an application
+// has them: server code as Node runs it, with `mimarjs/*` resolving to the framework's source; browser code (a tsx
+// sample, or one that uses the Inertia or Echo client or import.meta.glob) as Vite bundles it, with the DOM's types and
+// `mimarjs/*` resolving to the declarations the package ships (api/). Every `json` block must parse. No sample is skipped.
 //
 // A sample that shows part of a file gets the rest from a setup comment right before its fence, which readers do not
 // see (GitHub and the site hide HTML comments, and the package's copy of the guides leaves them out):
@@ -152,6 +154,14 @@ export interface CheckDocsResult {
 
 const header = 2 // lines written above each sample
 
+/**
+ * Whether a sample is code for the browser, which Vite bundles: a component (tsx), or code that uses the Inertia or Echo
+ * client or Vite's import.meta.glob.
+ */
+export function isBrowserCode(code: string, language: string): boolean {
+    return language === 'tsx' || /from '(@inertiajs\/|laravel-echo|@laravel\/echo-)|import\.meta\.glob/.test(code)
+}
+
 export function checkDocs({ root, docs, fixture, only }: CheckDocsOptions): CheckDocsResult {
     const files = existsSync(docs) ? walk(docs, (name) => name.endsWith('.md')).filter((file) => !only || only.includes(file)) : []
     const extracted = files.map((file) => extractSamples(readFileSync(join(docs, file), 'utf8'), file))
@@ -163,63 +173,79 @@ export function checkDocs({ root, docs, fixture, only }: CheckDocsOptions): Chec
     // A partial run gets a folder of its own, so that it can run beside another.
     const output = join(fixture, only ? `.docs-check-${process.pid}` : '.docs-check')
     rmSync(output, { recursive: true, force: true })
-    mkdirSync(output, { recursive: true })
     const source = join(root, 'src')
     const generated = new Map<string, Sample>()
+    const vite = join(root, 'node_modules', 'vite', 'client.d.ts')
+    // Server code is checked as Node runs it, against the framework's source. Browser code (pages, the client entries) is
+    // checked as Vite bundles it, against the declarations the package ships (the API snapshot), the way an application's
+    // resources/js/tsconfig.json does: the server source does not type-check with the browser's DOM types.
+    const projects = [
+        {
+            folder: output,
+            browser: false,
+            compilerOptions: { paths: { mimarjs: [join(source, 'index.ts')], 'mimarjs/*': [join(source, '*', 'index.ts')] } },
+            include: [join(fixture, 'app'), join(fixture, 'bootstrap'), join(fixture, 'database'), join(fixture, 'routes'), vite],
+        },
+        {
+            folder: join(output, 'browser'),
+            browser: true,
+            compilerOptions: {
+                module: 'esnext',
+                moduleResolution: 'bundler',
+                lib: ['es2024', 'esnext.temporal', 'dom', 'dom.iterable'],
+                paths: { mimarjs: [join(root, 'api', 'index.d.ts')], 'mimarjs/*': [join(root, 'api', '*', 'index.d.ts')] },
+            },
+            // As in an application: bootstrap/app.ts for what Register says, and the fixture's declarations for packages the
+            // framework does not install. The rest comes in by import.
+            include: [join(fixture, 'bootstrap', 'app.ts'), join(fixture, 'app', 'ambient'), vite],
+        },
+    ]
+    for (const project of projects) mkdirSync(project.folder, { recursive: true })
     samples.forEach((sample, index) => {
         const name = `sample-${String(index + 1).padStart(3, '0')}.${sample.language}`
         generated.set(name, sample)
         const text = sample.lines.map((line) => line.text).join('\n')
-        writeFileSync(join(output, name), `// ${sample.file}:${sample.line}\nexport {}\n${text}\n`)
+        const folder = projects.find((project) => project.browser === isBrowserCode(text, sample.language))!.folder
+        writeFileSync(join(folder, name), `// ${sample.file}:${sample.line}\nexport {}\n${text}\n`)
     })
-    writeFileSync(
-        join(output, 'tsconfig.json'),
-        JSON.stringify(
-            {
-                extends: join(root, 'tsconfig.base.json'),
-                compilerOptions: {
-                    noEmit: true,
-                    jsx: 'react-jsx',
-                    types: ['node'],
-                    typeRoots: [join(root, 'node_modules', '@types')],
-                    noUnusedLocals: false,
-                    paths: { mimarjs: [join(source, 'index.ts')], 'mimarjs/*': [join(source, '*', 'index.ts')] },
-                },
-                // Vite's client types, for import.meta.glob in the client entries the guides show.
-                include: [
-                    '*.ts',
-                    '*.tsx',
-                    join(fixture, 'app'),
-                    join(fixture, 'database'),
-                    join(fixture, 'routes'),
-                    join(root, 'node_modules', 'vite', 'client.d.ts'),
-                ],
-            },
-            null,
-            4,
-        ),
-    )
 
-    try {
-        execFileSync(
-            process.execPath,
-            [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', join(output, 'tsconfig.json'), '--pretty', 'false'],
-            {
-                encoding: 'utf8',
-                stdio: 'pipe',
-            },
+    for (const project of projects) {
+        writeFileSync(
+            join(project.folder, 'tsconfig.json'),
+            JSON.stringify(
+                {
+                    extends: join(root, 'tsconfig.base.json'),
+                    compilerOptions: {
+                        noEmit: true,
+                        jsx: 'react-jsx',
+                        typeRoots: [join(root, 'node_modules', '@types')],
+                        noUnusedLocals: false,
+                        ...project.compilerOptions,
+                    },
+                    include: ['*.ts', '*.tsx', ...project.include],
+                },
+                null,
+                4,
+            ),
         )
-    } catch (error) {
-        const text = `${(error as { stdout?: string }).stdout ?? ''}${(error as { stderr?: string }).stderr ?? ''}`
-        for (const line of text.split('\n').filter(Boolean)) {
-            const match = /([\w.-]+\.tsx?)\((\d+),(\d+)\): (.*)$/.exec(line)
-            const sample = match ? generated.get(match[1]!) : undefined
-            if (match && sample) {
-                const at = sample.lines[Number(match[2]) - header - 1]
-                const where = at ? `${at.line}:${match[3]}${at.hidden ? ' (in its setup)' : ''}` : `${sample.line}`
-                problems.push(`docs/${sample.file}:${where} ${match[4]}`)
-            } else {
-                problems.push(line.replace(`${relative(root, output)}/`, ''))
+        try {
+            execFileSync(
+                process.execPath,
+                [join(root, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', join(project.folder, 'tsconfig.json'), '--pretty', 'false'],
+                { encoding: 'utf8', stdio: 'pipe' },
+            )
+        } catch (error) {
+            const text = `${(error as { stdout?: string }).stdout ?? ''}${(error as { stderr?: string }).stderr ?? ''}`
+            for (const line of text.split('\n').filter(Boolean)) {
+                const match = /([\w.-]+\.tsx?)\((\d+),(\d+)\): (.*)$/.exec(line)
+                const sample = match ? generated.get(match[1]!) : undefined
+                if (match && sample) {
+                    const at = sample.lines[Number(match[2]) - header - 1]
+                    const where = at ? `${at.line}:${match[3]}${at.hidden ? ' (in its setup)' : ''}` : `${sample.line}`
+                    problems.push(`docs/${sample.file}:${where} ${match[4]}`)
+                } else {
+                    problems.push(line.replace(`${relative(root, project.folder)}/`, ''))
+                }
             }
         }
     }
