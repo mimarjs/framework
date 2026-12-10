@@ -355,6 +355,29 @@ export interface AuthConfig {
     /** How long an email verification link works. */
     verifyExpires: Temporal.Duration;
 }
+/** An OAuth client: what a social login provider's developer console gives an application. */
+export interface OAuthClientConfig {
+    /** The client ID (GITHUB_CLIENT_ID). Null: the provider is not set up, and its sign-in routes answer 404. */
+    clientId: string | null;
+    /** The client secret (GITHUB_CLIENT_SECRET). */
+    clientSecret: string | null;
+    /**
+     * The callback URL registered with the provider (GITHUB_REDIRECT_URI): a path, or a full URL on this site. Null:
+     * `/auth/<provider>/callback`.
+     */
+    redirect: string | null;
+}
+/** Credentials for third-party services: the OAuth clients social login signs users in with. */
+export interface ServicesConfig {
+    github: OAuthClientConfig;
+    google: OAuthClientConfig;
+    /** `tenant` says who may sign in (MICROSOFT_TENANT): `common` (the default), `organizations`, `consumers` or a tenant ID. */
+    microsoft: OAuthClientConfig & {
+        tenant: string;
+    };
+    /** The providers added with `app.socialite().extend()`, by name. */
+    [provider: string]: OAuthClientConfig;
+}
 /** How a database connection uses TLS. `prefer` tries TLS and falls back; `verify-full` also checks the certificate. */
 export type SslMode = 'prefer' | 'require' | 'verify-full' | 'disable';
 export declare const sslModes: readonly SslMode[];
@@ -408,6 +431,7 @@ export interface Config {
     queue: QueueConfig;
     vite: ViteConfig;
     inertia: InertiaConfig;
+    services: ServicesConfig;
 }
 /** A problem with the configuration that is not a single variable's value. */
 export type ConfigProblem = EnvProblem;

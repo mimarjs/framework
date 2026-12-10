@@ -163,9 +163,16 @@ export class AuthManager {
     }
 }
 
-/** A short digest of a password hash, kept in the session and the "remember me" cookie: a new password ends both. */
-export function passwordDigest(hash: string): string {
-    return createHash('sha256').update(hash).digest('base64url').slice(0, 22)
+/**
+ * A short digest of a password hash, kept in the session and the "remember me" cookie: a new password ends both. A user
+ * without a password (one who signed up through a social login provider) has the digest of an empty hash, so setting a
+ * password ends their sessions too.
+ */
+export function passwordDigest(hash: unknown): string {
+    return createHash('sha256')
+        .update(typeof hash === 'string' ? hash : '')
+        .digest('base64url')
+        .slice(0, 22)
 }
 
 export function sameText(a: string, b: string): boolean {

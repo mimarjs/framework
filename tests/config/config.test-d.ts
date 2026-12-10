@@ -22,3 +22,10 @@ defineConfig('log', (log) => {
     // @ts-expect-error — the section's own types apply
     log.level = 'loud'
 })
+
+defineConfig('services', (services, env) => {
+    services.github.redirect = '/login/github/callback'
+    services.gitlab = { clientId: env.string('GITLAB_CLIENT_ID') || null, clientSecret: null, redirect: null }
+    // @ts-expect-error — a provider's client takes its ID, secret and callback
+    services.bitbucket = { key: 'x' }
+})

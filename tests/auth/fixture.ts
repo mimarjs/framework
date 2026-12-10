@@ -14,7 +14,8 @@ export class User extends Model('auth_users', {
     id: column.id(),
     name: column.string(),
     email: column.string(),
-    password: column.password(),
+    // Nullable: a user who signs in with social login may have no password.
+    password: column.password().nullable(),
     rememberToken: column.string().nullable().hidden(),
     emailVerifiedAt: column.timestamp().nullable(),
     ...column.timestamps(),
@@ -33,7 +34,7 @@ export async function createUsersTable(): Promise<void> {
         table.id()
         table.string('name')
         table.string('email').unique()
-        table.string('password')
+        table.string('password').nullable()
         table.rememberToken()
         table.timestamp('email_verified_at').nullable()
         table.timestamps()
@@ -65,6 +66,16 @@ async function login(request: HttpRequest) {
     await auth.attempt({ email: data.email, password: data.password }, { remember: data.remember === true })
     await rateLimit.clear(key)
     return auth.redirectIntended(home)
+}
+
+const SocialLogin = input({ email: v.string().required().email(), remember: v.boolean() }).authorize(anyone)
+
+/** Signs a user in without a password, as a social login callback does once the provider vouches for the user. */
+async function socialLogin(request: HttpRequest) {
+    const data = await request.validate(SocialLogin)
+    const user = await User.query().where('email', data.email).firstOrFail()
+    await auth.login(user, { remember: data.remember === true })
+    return redirect('/home')
 }
 
 async function logout() {
@@ -138,6 +149,7 @@ const apiToken = authVia(async function apiToken(request) {
 export function web(route: Router): void {
     route.get('/login', showLogin).middleware(guest())
     route.post('/login', login).middleware(guest())
+    route.post('/login/social', socialLogin).middleware(guest())
     route.post('/logout', logout)
     route.get('/home', home).middleware(authenticate())
     route.get('/dashboard', () => text('dashboard')).middleware(authenticate(), verified())

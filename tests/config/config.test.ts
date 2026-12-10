@@ -69,6 +69,26 @@ describe('framework sections', () => {
     })
 })
 
+describe('services', () => {
+    test('the social login providers are read from the environment, and are not set up without them', () => {
+        const { config: empty } = frameworkConfig(createEnv({}))
+        assert.deepEqual(empty.services.github, { clientId: null, clientSecret: null, redirect: null })
+        assert.deepEqual(empty.services.microsoft, { clientId: null, clientSecret: null, redirect: null, tenant: 'common' })
+        const { config: built } = frameworkConfig(
+            createEnv({
+                GITHUB_CLIENT_ID: 'github-id',
+                GITHUB_CLIENT_SECRET: 'github-secret',
+                GOOGLE_CLIENT_ID: 'google-id',
+                GOOGLE_REDIRECT_URI: '/login/google/callback',
+                MICROSOFT_TENANT: 'organizations',
+            }),
+        )
+        assert.deepEqual(built.services.github, { clientId: 'github-id', clientSecret: 'github-secret', redirect: null })
+        assert.deepEqual(built.services.google, { clientId: 'google-id', clientSecret: null, redirect: '/login/google/callback' })
+        assert.equal(built.services.microsoft.tenant, 'organizations')
+    })
+})
+
 describe('session cookie settings', () => {
     const problems = (env: Record<string, string>) =>
         frameworkConfig(createEnv(env)).problems.filter((problem) => problem.key.startsWith('SESSION_'))

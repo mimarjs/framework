@@ -70,12 +70,12 @@ export function keyOf(guard: SessionGuard, user: UserRow): string | number {
 
 /** The session's record of a signed-in user. */
 export function loginRecord(guard: SessionGuard, user: UserRow): SessionLogin {
-    return { id: keyOf(guard, user), password: passwordDigest(user.password as string) }
+    return { id: keyOf(guard, user), password: passwordDigest(user.password) }
 }
 
 /** The "remember me" cookie's value: the user's id, their remember token and the password digest. */
 export function rememberValue(guard: SessionGuard, user: UserRow, token: string): string {
-    return JSON.stringify([keyOf(guard, user), token, passwordDigest(user.password as string)])
+    return JSON.stringify([keyOf(guard, user), token, passwordDigest(user.password)])
 }
 
 /** Writes the remember token's hash without touching `updatedAt`, as Laravel does. */
@@ -124,11 +124,13 @@ async function login(user: object, options: { remember?: boolean } = {}): Promis
 }
 
 /**
- * The user's stored password hash, or null when the hasher cannot read it (empty, a placeholder, another algorithm's
- * hash): such an account has no usable password. That is reported, once per user.
+ * The user's stored password hash, or null when there is none (an account made through a social login provider) or the
+ * hasher cannot read it (empty, a placeholder, another algorithm's hash): such an account has no usable password. An
+ * unreadable hash is reported, once per user.
  */
 function readableHash(auth: AuthManager, guard: SessionGuard, hasher: Hasher, user: UserRow): PasswordHash | null {
     const stored = user.password
+    if (stored === null) return null
     let cause: unknown
     if (typeof stored === 'string') {
         try {

@@ -125,8 +125,15 @@ export class Hasher {
         return `$argon2id$v=19$m=${memory},t=${passes},p=${parallelism}$${unpadded(salt)}$${unpadded(tag)}` as PasswordHash
     }
 
-    /** Whether `password` matches `hashed`. Reads the algorithm and parameters from the stored string. */
-    async check(password: Password, hashed: PasswordHash | string): Promise<boolean> {
+    /**
+     * Whether `password` matches `hashed`. Reads the algorithm and parameters from the stored string. A user without a
+     * password (null) matches nothing, after the same work as a check, so the time taken does not tell such users apart.
+     */
+    async check(password: Password, hashed: PasswordHash | string | null): Promise<boolean> {
+        if (hashed === null) {
+            await derive('argon2id', password.expose(), randomBytes(16), this.#parameters, 32)
+            return false
+        }
         const parsed = parse(hashed)
         const tag = await derive(parsed.algorithm, password.expose(), parsed.salt, parsed, parsed.hash.length)
         return tag.length === parsed.hash.length && timingSafeEqual(tag, parsed.hash)
@@ -152,6 +159,7 @@ function hasher(helper: string): Hasher {
 /** Password hashing with the current application's cost preset (HASH_COST). */
 export const hash = Object.freeze({
     make: (password: Password): Promise<PasswordHash> => hasher('hash.make()').make(password),
-    check: (password: Password, hashed: PasswordHash): Promise<boolean> => hasher('hash.check()').check(password, hashed),
+    /** Whether `password` matches `hashed`. A user without a password (null) matches nothing. */
+    check: (password: Password, hashed: PasswordHash | null): Promise<boolean> => hasher('hash.check()').check(password, hashed),
     needsRehash: (hashed: PasswordHash): boolean => hasher('hash.needsRehash()').needsRehash(hashed),
 })

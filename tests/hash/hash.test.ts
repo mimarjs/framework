@@ -95,3 +95,9 @@ test('a Password cannot be logged, serialized or printed by accident', () => {
     assert.equal(inspect({ password }), '{ password: [Password] }')
     assert.equal(password.expose(), 'hunter2')
 })
+
+test('a user without a password matches no password, after the same work as a check', async () => {
+    const hasher = new Hasher('low')
+    assert.equal(await hasher.check(new Password(''), null), false)
+    assert.equal(await hasher.check(new Password('anything'), null), false)
+})

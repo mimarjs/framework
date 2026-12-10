@@ -19,7 +19,7 @@ async function find(guard: SessionGuard, id: unknown): Promise<Row | null> {
 }
 
 function digestMatches(user: Row, digest: unknown): boolean {
-    return typeof digest === 'string' && typeof user.password === 'string' && sameText(passwordDigest(user.password), digest)
+    return typeof digest === 'string' && sameText(passwordDigest(user.password), digest)
 }
 
 /** The user the session names, when their password is still the one they signed in with. */
