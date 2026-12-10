@@ -1,6 +1,8 @@
 // Helpers for the HTTP client's tests: a test application to send from, and a local server to send to.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { createTestApp, type TestApplication, type TestOverrides } from 'mimarjs/testing'
 import { app as fixture } from '../fixtures/app/bootstrap.ts'
 
@@ -65,4 +67,14 @@ export async function closedPort(): Promise<number> {
     const { port } = server.address() as AddressInfo
     await new Promise<void>((resolve) => server.close(() => resolve()))
     return port
+}
+
+/** Collects garbage and lets finalizers run, as a busy process might between receiving a response and reading it. */
+export async function collectGarbage(): Promise<void> {
+    setFlagsFromString('--expose-gc')
+    const gc = runInNewContext('gc') as () => void
+    for (let turn = 0; turn < 5; turn++) {
+        gc()
+        await new Promise((resolve) => setImmediate(resolve))
+    }
 }

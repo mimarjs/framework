@@ -6,7 +6,7 @@ import { describe, test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ConnectionError, HttpClientError, type HttpClientRequestEvent, HttpResponse, http, TimeoutError } from 'mimarjs/http-client'
 import { openScope } from '../../src/scope/index.ts'
-import { closedPort, echo, type Handler, inApp, json, withServer } from './support.ts'
+import { closedPort, collectGarbage, echo, type Handler, inApp, json, withServer } from './support.ts'
 
 interface Echo {
     method: string
@@ -168,6 +168,20 @@ describe('responses', () => {
                 assert.equal((await response.bytes()).byteLength, 14)
             })
         })
+    })
+
+    test('a body read after a garbage collection is all there', async () => {
+        // Fetch cancels the unread body of a Response that is collected, so the response keeps it until the body is read.
+        await withServer(
+            (request, response) => void response.end(request.url),
+            async (origin) => {
+                await inApp(async () => {
+                    const response = await http.get(`${origin}/later`)
+                    await collectGarbage()
+                    assert.equal(await response.text(), '/later')
+                })
+            },
+        )
     })
 
     test('json() on a body that is not JSON says so', async () => {

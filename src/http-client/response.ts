@@ -39,7 +39,8 @@ export class HttpResponse {
     readonly #method: string
     readonly #lifecycle: BodyLifecycle
     readonly #limit: number | null
-    #body: ReadableStream<Uint8Array> | null
+    /** The transport's response: its body, and the owner that keeps the body from being cancelled before it is read. */
+    readonly #source: TransportResponse
     #reading: Promise<Uint8Array> | null = null
     #buffered: Uint8Array | null = null
     #streamed = false
@@ -50,7 +51,7 @@ export class HttpResponse {
         this.ok = response.status >= 200 && response.status < 300
         this.headers = response.headers
         this.url = response.url
-        this.#body = response.body
+        this.#source = response
         this.#method = internals.method
         this.#lifecycle = internals.lifecycle
         this.#limit = internals.limit
@@ -103,7 +104,7 @@ export class HttpResponse {
         if (this.#streamed) throw this.#usedError('stream()')
         if (this.#reading !== null) throw this.#usedError('stream()', 'bytes(), text() or json() is already reading its body')
         this.#streamed = true
-        const reader = this.#body!.getReader()
+        const reader = this.#source.body!.getReader()
         const lifecycle = this.#lifecycle
         const touch = lifecycle.streaming()
         const limit = this.#limit
@@ -159,11 +160,11 @@ export class HttpResponse {
         if (this.#buffered !== null || this.#streamed || this.#reading !== null) return
         this.#streamed = true
         this.#lifecycle.done()
-        await this.#body?.cancel().catch(() => {})
+        await this.#source.body?.cancel().catch(() => {})
     }
 
     async #readAll(): Promise<Uint8Array> {
-        const reader = this.#body!.getReader()
+        const reader = this.#source.body!.getReader()
         const chunks: Uint8Array[] = []
         let total = 0
         try {
