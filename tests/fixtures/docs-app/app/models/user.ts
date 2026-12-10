@@ -1,7 +1,9 @@
-import { column, hasMany, Model } from 'mimarjs/model'
+import { belongsToMany, column, hasMany, hasManyThrough, hasOne, Model } from 'mimarjs/model'
+import { Order, Profile, Role } from 'app/models/blog'
+import { Comment } from 'app/models/comment'
 import { Post } from 'app/models/post'
 
-/** The user model the auth guides use. */
+/** The application's users: the auth guides' columns, and a relationship of every kind for the models guides. */
 export class User extends Model('users', {
     id: column.id(),
     name: column.string(),
@@ -16,7 +18,16 @@ export class User extends Model('users', {
     ...column.timestamps(),
 }) {
     override relations() {
-        return { posts: hasMany(() => Post) }
+        return {
+            posts: hasMany(() => Post, { foreignKey: 'userId' }),
+            writtenPosts: hasMany(() => Post, { foreignKey: 'editorId', localKey: 'id' }),
+            orders: hasMany(() => Order),
+            profile: hasOne(() => Profile),
+            latestOrder: hasOne(() => Order, { ofMany: 'latest' }),
+            largestOrder: hasOne(() => Order, { ofMany: { max: 'total' } }),
+            roles: belongsToMany(() => Role, { pivot: { table: 'role_user', foreignKey: 'user_id', relatedKey: 'role_id' } }),
+            comments: hasManyThrough(() => Comment, 'posts.comments'),
+        }
     }
 
     isAdmin(): boolean {
