@@ -94,6 +94,12 @@ export declare class Application implements ScopeApplication, Services {
     get discovered(): readonly Discovery[];
     /** The files of the config folder that define or change configuration, for `mimar about`. */
     get configFiles(): readonly string[];
+    /** The sections the files of the config folder define, with the names they are exported as, for `mimar config:show`. */
+    get configSections(): readonly {
+        name: string;
+        file: string;
+        section: ConfigSection<unknown>;
+    }[];
     /** The sections providers added to `mimar about`, in the order they were added. */
     get aboutSections(): readonly {
         section: string;
@@ -115,6 +121,8 @@ export declare class Application implements ScopeApplication, Services {
     get modelsFolder(): string | false;
     /** The application's handlers folder, relative to its root, or false when discovery of handlers is off. */
     get handlersFolder(): string | false;
+    /** The application's config folder, relative to its root, or false when discovery of config files is off. */
+    get configFolder(): string | false;
     /** The application's migrations folder, relative to its root, or false when discovery of migrations is off. */
     get migrationsFolder(): string | false;
     /** The migrations of the application and its packages, in the order they run. Found at boot; imported only to run. */
