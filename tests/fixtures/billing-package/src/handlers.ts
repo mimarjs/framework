@@ -4,7 +4,7 @@ import { anyone, input, v } from 'mimarjs/validation'
 import { BillingClient } from './client.ts'
 import type { InvoiceView } from './views.ts'
 
-const Charge = input({ amount: v.number().required() }).authorize(anyone)
+const Charge = input({ amount: v.number().required(), invoice: v.string().rule('invoiceNumber') }).authorize(anyone)
 
 /** The portal page; exported, so the application links to it with route(portal). */
 export async function portal(_request: HttpRequest) {

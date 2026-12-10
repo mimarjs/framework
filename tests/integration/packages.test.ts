@@ -77,6 +77,19 @@ describe('a package installed in an application', () => {
         assert.deepEqual(JSON.parse(about.output).billing, { gateway: 'sandbox' })
     })
 
+    test('its validation rule checks the inputs that name it, with its message in the languages it gives', async () => {
+        const app = await createTestApp(setup.create(), { env })
+        const refused = (await app.post('/billing/charge', { json: { amount: 5, invoice: 'nope' } })).assertUnprocessable()
+        assert.deepEqual((refused.json() as { errors: unknown }).errors, { invoice: ['The invoice field must be an invoice number.'] })
+        assert.deepEqual((await app.post('/billing/charge', { json: { amount: 5, invoice: 'INV-7' } })).assertOk().json(), { charged: 5 })
+
+        const french = await createTestApp(setup.create(), { env: { ...env, APP_LOCALE: 'fr' } })
+        const refusedInFrench = await french.post('/billing/charge', { json: { amount: 5, invoice: 'nope' } })
+        assert.deepEqual((refusedInFrench.json() as { errors: unknown }).errors, {
+            invoice: ['Le champ invoice doit être un numéro de facture.'],
+        })
+    })
+
     test('its definitions are registered under its name, and its command and schedule run', async () => {
         const app = await createTestApp(setup.create(), { env })
         const source = 'app.add() in the "billing" provider'

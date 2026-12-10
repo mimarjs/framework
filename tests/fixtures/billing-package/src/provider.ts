@@ -16,6 +16,7 @@ import {
 } from './definitions.ts'
 import { billingCacheStore } from './drivers.ts'
 import { charge, invoicePage, portal, webhook } from './handlers.ts'
+import { invoiceNumber } from './rules.ts'
 import { type InvoiceView, invoiceView } from './views.ts'
 
 /** Marks every web response, so a test can see the package's middleware ran. */
@@ -78,6 +79,9 @@ export function billing(options: BillingOptions = {}): Provider {
             app.cache().extend('billing', billingCacheStore)
             app.exceptions().render(PaymentDeclinedError, (error) => json({ message: error.message }, 402))
             app.head().defaults({ meta: [{ name: 'billing', content: 'on' }] })
+            app.validation()
+                .rule('invoiceNumber', invoiceNumber)
+                .messages('fr', { invoiceNumber: 'Le champ :attribute doit être un numéro de facture.' })
             app.about('Billing', { Gateway: 'sandbox' })
         },
 

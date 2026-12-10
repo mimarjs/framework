@@ -17,6 +17,7 @@ import type { SessionStoreFactory } from '../session/index.ts'
 import type { SocialiteProviderFactory } from '../socialite/index.ts'
 import type { DiskDriverFactory } from '../storage/index.ts'
 import type { SpanProcessor } from '../tracing/index.ts'
+import type { ValidationRegistrar } from '../validation/index.ts'
 import type { HeadData } from '../view/index.ts'
 import type { WorkflowStoreFactory } from '../workflow/index.ts'
 import type { Draft, Frozen, Key } from '../support/index.ts'
@@ -85,6 +86,11 @@ export interface Registrar {
     socialite(): Drivers<SocialiteProviderFactory>
     /** The head metadata every page starts from: `app.head().defaults({ titleTemplate: '%s · Acme' })`. */
     head(): { defaults(data: HeadData): void }
+    /**
+     * Validation rules by name, messages in other languages and the password defaults:
+     * `app.validation().rule('vatNumber', { message, passes }).messages('fr', fr).passwords(() => v.password().min(12))`.
+     */
+    validation(): ValidationRegistrar
     /**
      * Migrations a package ships: `app.migrations().add(new URL('../database/migrations', import.meta.url))`. They run
      * with the application's, ordered by name.
