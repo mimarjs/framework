@@ -5,6 +5,7 @@ import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { HttpError } from '../errors/index.ts'
+import { responseBody } from '../support/index.ts'
 import { serializeCookie } from './cookies.ts'
 import { HttpResponse } from './response.ts'
 import { toWire } from './wire.ts'
@@ -145,7 +146,8 @@ export function toWebResponse(response: HttpResponse, head: boolean, signal: Abo
     if (empty) return new Response(null, { status: response.statusCode, headers })
     if (body.kind === 'file')
         return new Response(Readable.toWeb(createReadStream(body.path)) as ReadableStream, { status: response.statusCode, headers })
-    if (body.kind === 'web') return new Response(body.response.body, { status: response.statusCode, headers })
+    // The new Response keeps the handler's until its body is read: fetch cancels the unread body of a collected Response.
+    if (body.kind === 'web') return new Response(responseBody(body.response), { status: response.statusCode, headers })
     if (body.kind === 'stream') {
         const stream = new ReadableStream<Uint8Array>({
             async start(controller) {

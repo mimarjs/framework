@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
-import { connect } from 'node:net'
+import { createServer, request as httpRequest } from 'node:http'
+import { type AddressInfo, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -23,6 +23,7 @@ import { back, events, HttpResponse, json, redirect, stream, text } from '../../
 import { statusOf } from '../../src/http/render.ts'
 import { HttpServer } from '../../src/http/server.ts'
 import type { Middleware } from '../../src/http/types.ts'
+import { collectGarbage } from '../fixtures/gc.ts'
 
 /** A folder for the tests' files: a public folder, and a file next to it that must never be served. */
 const folder = mkdtempSync(join(tmpdir(), 'mimar-kernel-'))
@@ -646,6 +647,23 @@ describe('safety limits', () => {
         const slow = await call('/slow')
         assert.equal(slow.status, 503)
         assert.equal(aborted, true)
+    })
+
+    test("a mounted handler's fetch response keeps its body through a garbage collection", async () => {
+        // Fetch cancels the unread body of a Response that is collected. The kernel answers with a new Response around that
+        // body, so it keeps the handler's Response until the body is read.
+        const upstream = createServer((_request, response) => void response.end('from upstream'))
+        await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+        const { port } = upstream.address() as AddressInfo
+        try {
+            const { call } = kernel((route) => route.mount('/proxy', () => fetch(`http://127.0.0.1:${port}/`)))
+            const response = await call('/proxy/page')
+            await collectGarbage()
+            assert.equal(await response.text(), 'from upstream')
+        } finally {
+            upstream.closeAllConnections()
+            await new Promise<void>((resolve) => upstream.close(() => resolve()))
+        }
     })
 
     test('request.stream() keeps to the route body limit, and gives the body once', async () => {
