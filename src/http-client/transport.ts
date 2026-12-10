@@ -24,6 +24,11 @@ export interface TransportResponse {
     /** The URL that answered, after any redirects. */
     readonly url: string
     readonly body: ReadableStream<Uint8Array> | null
+    /**
+     * What must stay reachable while the body waits to be read. Fetch cancels the unread body of a `Response` that is
+     * garbage collected, which leaves an empty body to read later, so the fetch transport gives its `Response` here.
+     */
+    readonly owner?: object
 }
 
 export type Transport = (request: TransportRequest) => Promise<TransportResponse>
@@ -48,6 +53,7 @@ export const fetchTransport: Transport = async (request) => {
         headers: response.headers,
         url: response.url === '' ? request.url.href : response.url,
         body: response.body,
+        owner: response,
     }
 }
 

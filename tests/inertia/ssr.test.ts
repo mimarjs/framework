@@ -43,6 +43,16 @@ export default async function render(page) {
         return new Promise(() => {})
     }
     if (mode === 'slow') await new Promise((resolve) => setTimeout(resolve, 250))
+    if (mode === 'held') {
+        await new Promise((resolve) => {
+            const channel = new BroadcastChannel('mimar-ssr-held')
+            channel.onmessage = () => {
+                channel.close()
+                resolve()
+            }
+            channel.postMessage('started')
+        })
+    }
     if (mode === 'wrong') return { body: 42 }
     return {
         head: ['<title data-inertia="title">' + title + '</title>', '<meta name="description" content="From the page" data-inertia="description">'],
@@ -70,6 +80,37 @@ function ssrApp(env: Record<string, string> = {}, options: InertiaOptions = {}):
 const errors = (logs: LogFake) => logs.records.filter((record) => record.level === 'error').length
 const rendered = (response: TestResponse) => response.text.includes('data-server-rendered="true"')
 const thread = (response: TestResponse) => Number(/thread (\d+)/.exec(response.text)?.[1])
+
+/**
+ * The test's end of the channel a `held` render waits on: the render says when it has started, and finishes when the
+ * test releases it. A worker renders one page at a time, so a release finishes the page its worker is rendering.
+ */
+function heldRenders() {
+    const channel = new BroadcastChannel('mimar-ssr-held')
+    const starts: PromiseWithResolvers<void>[] = []
+    const nth = (index: number) => (starts[index] ??= Promise.withResolvers<void>())
+    let arrived = 0
+    let awaited = 0
+    channel.onmessage = () => nth(arrived++).resolve()
+    return {
+        /** Resolves once the next held render has started. */
+        started: () => nth(awaited++).promise,
+        release: () => channel.postMessage('release'),
+        close: () => channel.close(),
+    }
+}
+
+/** Resolves when the next page goes to a render worker: from then it is in the pool, rendering or waiting its turn. */
+function nextWorkerRender(): Promise<void> {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    const handler = (message: unknown) => {
+        if ((message as ViewRenderEvent).via !== 'worker') return
+        viewRenderChannel.start.unsubscribe(handler)
+        resolve()
+    }
+    viewRenderChannel.start.subscribe(handler)
+    return promise
+}
 
 /** The browser's mount element, with the page embedded: what a first visit gets without server rendering. */
 function leftToBrowser(response: TestResponse): void {
@@ -170,16 +211,43 @@ describe('rendering in workers', () => {
         assert.notEqual(thread(third), thread(second))
     })
 
-    test('pages wait their turn for a worker, and a page that waits too long goes to the browser', async () => {
-        // Each render takes 250 ms: the second page waits 250 ms for the worker, the third 500 ms.
+    test('pages wait their turn for a worker, and a page that waits too long goes to the browser', { timeout: 10_000 }, async (t) => {
         const app = await start({ INERTIA_SSR_TIMEOUT: '400ms' })
         const logs = app.resolve(LogManager).fake()
-        const responses = await Promise.all([app.get('/?mode=slow'), app.get('/?mode=slow')])
-        assert.ok(responses.every(rendered))
-        assert.equal(new Set(responses.map(thread)).size, 1, 'one worker rendered both')
-        const queued = await Promise.all([app.get('/?mode=slow'), app.get('/?mode=slow'), app.get('/?mode=slow')])
-        assert.equal(queued.filter(rendered).length, 2, 'the third waited longer than 400 ms')
-        logs.assertLogged('error', /Server-side rendering of Home waited longer than 400 ms \(INERTIA_SSR_TIMEOUT\) for a render worker/)
+        // The worker starts first, so its start is no part of any page's wait.
+        const warm = await app.get('/')
+        assert.ok(rendered(warm))
+        // From here the pool's timeouts move only with the test, and a held render finishes only when it is released.
+        t.mock.timers.enable({ apis: ['setTimeout'] })
+        const held = heldRenders()
+        const send = async (path: string) => {
+            const reached = nextWorkerRender()
+            const response = app.get(path)
+            await reached
+            return { response }
+        }
+        try {
+            const first = await send('/?mode=held')
+            const second = await send('/?mode=held')
+            const third = await send('/')
+            await held.started()
+            t.mock.timers.tick(399)
+            held.release()
+            assert.ok(rendered(await first.response))
+            // The second page waited 399 ms for the worker; its render has the whole timeout from now.
+            await held.started()
+            t.mock.timers.tick(1)
+            leftToBrowser(await third.response)
+            logs.assertLogged(
+                'error',
+                /Server-side rendering of Home waited longer than 400 ms \(INERTIA_SSR_TIMEOUT\) for a render worker/,
+            )
+            held.release()
+            assert.ok(rendered(await second.response))
+            assert.equal(new Set([warm, await first.response, await second.response].map(thread)).size, 1, 'one worker rendered them')
+        } finally {
+            held.close()
+        }
     })
 
     test('a missing bundle is reported once, and every page goes to the browser', async () => {
