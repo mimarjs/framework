@@ -1,9 +1,10 @@
-// The application a new user gets with a starter kit, end to end. CI makes it with create-mimar from this commit, the
-// installer and the kit, all packed as npm would publish them, builds it and runs its tests, then passes its folder in
-// MIMAR_E2E_APP. Here the application serves itself (`node main.ts serve`) and Chromium uses it as a person would:
-// registers, opens the verification link from the logged mail, signs out and in again, moves between pages with
-// Inertia, submits a form the server refuses and sees the field's error, and signs out. The base application has no
-// sign-in, so on it this test is skipped; welcome.e2e.ts covers what every application has.
+// The application a new user gets with a starter kit, end to end: the same test for the React, Vue and Svelte kits, so
+// it finds what it uses by label, role and text, never by a kit's markup. CI makes the application with create-mimar
+// from this commit, the installer and the kit, all packed as npm would publish them, builds it and runs its tests, then
+// passes its folder in MIMAR_E2E_APP. Here the application serves itself (`node main.ts serve`) and Chromium uses it as
+// a person would: registers, opens the verification link from the logged mail, signs out and in again, moves between
+// pages with Inertia, submits a form the server refuses and sees the field's error, and signs out. The base
+// application has no sign-in, so on it this test is skipped; welcome.e2e.ts covers what every application has.
 import assert from 'node:assert/strict'
 import { type ChildProcess, spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -19,7 +20,7 @@ if (folder === undefined || !existsSync(join(folder, 'main.ts'))) {
 }
 const skip = existsSync(join(folder, 'app/http/handlers/auth/register.ts'))
     ? false
-    : 'the application has no sign-up: make it with create-mimar --starter react'
+    : 'the application has no sign-up: make it with create-mimar --starter react, vue or svelte'
 
 let server: ChildProcess
 let output = ''

@@ -1,9 +1,10 @@
 // Broadcasting end to end, in the application a new user gets with `npx mimar reverb:install` run in it (CI does both;
-// see starter.e2e.ts). A copy of the application gains an event broadcast on the user's private channel, a job that
-// changes a count and dispatches it, and a page whose count is a live prop. Then the application, a queue worker and the
-// WebSocket server run as separate processes, as `mimar dev` runs them; Chromium signs up and opens the page, whose Echo
-// subscribes to the channel through /broadcasting/auth; the job is queued from another process, and the count on the
-// page refreshes with a partial reload, without a page load.
+// see starter.e2e.ts), with any of the starter kits. A copy of the application gains an event broadcast on the user's
+// private channel, a job that changes a count and dispatches it, and a page whose count is a live prop, written in the
+// kit's language (React, Vue or Svelte). Then the application, a queue worker and the WebSocket server run as separate
+// processes, as `mimar dev` runs them; Chromium signs up and opens the page, whose Echo subscribes to the channel
+// through /broadcasting/auth; the job is queued from another process, and the count on the page refreshes with a
+// partial reload, without a page load.
 import assert from 'node:assert/strict'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -21,10 +22,51 @@ if (folder === undefined || !existsSync(join(folder, 'main.ts'))) {
 const installed = /^BROADCAST_CONNECTION=reverb$/m.test(readFileSync(join(folder, '.env'), 'utf8'))
 // The page needs a signed-in user, so this runs on a starter kit; the base application has no sign-up.
 const skip = !existsSync(join(folder, 'app/http/handlers/auth/register.ts'))
-    ? 'the application has no sign-up: make it with create-mimar --starter react'
+    ? 'the application has no sign-up: make it with create-mimar --starter react, vue or svelte'
     : installed
       ? false
       : 'the application broadcasts through no WebSocket server: run npx mimar reverb:install and npm install in it'
+
+/** The page that shows the live count, in each kit's language, by the extension of its pages. */
+const livePages: Record<string, string> = {
+    tsx: `export default function Live({ userId, count }: { userId: number; count: number }) {
+    return (
+        <main>
+            <h1>Live</h1>
+            <p>
+                User <span data-user>{userId}</span>
+            </p>
+            <p>
+                Count: <output aria-label="Count">{count}</output>
+            </p>
+        </main>
+    )
+}
+`,
+    vue: `<script setup lang="ts">
+defineProps<{ userId: number; count: number }>()
+</script>
+
+<template>
+    <main>
+        <h1>Live</h1>
+        <p>User <span data-user>{{ userId }}</span></p>
+        <p>Count: <output aria-label="Count">{{ count }}</output></p>
+    </main>
+</template>
+`,
+    svelte: `<script lang="ts">
+    let { userId, count }: { userId: number; count: number } = $props()
+</script>
+
+<main>
+    <h1>Live</h1>
+    <p>User <span data-user>{userId}</span></p>
+    <p>Count: <output aria-label="Count">{count}</output></p>
+</main>
+`,
+}
+const pageExtension = Object.keys(livePages).find((extension) => existsSync(join(folder, `resources/js/pages/Welcome.${extension}`)))
 
 const files: Record<string, string> = {
     'app/live-count.ts': `import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -70,20 +112,6 @@ export function show(_request: HttpRequest) {
         userId,
         count: inertia.live(() => readCount()).on(CountChanged, { userId }),
     })
-}
-`,
-    'resources/js/pages/Live.tsx': `export default function Live({ userId, count }: { userId: number; count: number }) {
-    return (
-        <main>
-            <h1>Live</h1>
-            <p>
-                User <span data-user>{userId}</span>
-            </p>
-            <p>
-                Count: <output aria-label="Count">{count}</output>
-            </p>
-        </main>
-    )
 }
 `,
     'database/migrations/2026_12_07_000000_create_jobs_table.ts': `import { queue } from 'mimarjs/queue'
@@ -161,7 +189,9 @@ before(async () => {
     copy = realpathSync(mkdtempSync(join(tmpdir(), 'mimar-e2e-live-')))
     cpSync(folder, copy, { recursive: true, filter: (source) => !/[\\/]node_modules$/.test(source) })
     symlinkSync(join(folder, 'node_modules'), join(copy, 'node_modules'), 'junction')
-    for (const [file, text] of Object.entries(files)) {
+    if (pageExtension === undefined) throw new Error('The application has no resources/js/pages/Welcome.tsx, .vue or .svelte.')
+    const pages = { ...files, [`resources/js/pages/Live.${pageExtension}`]: livePages[pageExtension]! }
+    for (const [file, text] of Object.entries(pages)) {
         mkdirSync(dirname(join(copy, file)), { recursive: true })
         writeFileSync(join(copy, file), text)
     }
